@@ -9,7 +9,6 @@ use unbound_theme::{
     AccentBrand, DateFormatPreference, DateTimeRegionPolicy, TimeClockPreference,
     TimeSecondsPreference,
 };
-use unbound_widgets::{ButtonDesc, ButtonSize, ButtonVariant};
 
 use crate::module::BuiltinSettingsModule;
 
@@ -1094,17 +1093,6 @@ pub fn format_hex_rgb(rgb: u32) -> String {
     format!("#{:06X}", rgb & 0x00FF_FFFF)
 }
 
-pub(crate) fn segment_button(label: impl Into<String>, active: bool) -> ButtonDesc {
-    ButtonDesc::label(label)
-        .variant(if active {
-            ButtonVariant::Primary
-        } else {
-            ButtonVariant::Secondary
-        })
-        .size(ButtonSize::Sm)
-        .selected(active)
-}
-
 /// 返回品牌强调色的英文显示名。
 pub(crate) const fn accent_brand_name(brand: AccentBrand) -> &'static str {
     match brand {
@@ -1320,6 +1308,20 @@ pub const SETTINGS_SHORTCUTS_IMPORT_OPEN_KEY: u64 = encode_action_key(KIND_SHORT
 /// 最近使用强调色右键菜单确定性节点键。
 pub const SETTINGS_ACCENT_RECENT_CONTEXT_MENU_KEY: u64 = const_fnv1a_hash(
     "unbound_settings.appearance.accent_recent_context_menu",
+    0,
+    0,
+);
+
+/// 最近使用背景图片卡片右键菜单确定性节点键。
+pub const SETTINGS_BG_RECENT_PICTURE_CONTEXT_MENU_KEY: u64 = const_fnv1a_hash(
+    "unbound_settings.background.recent_picture_context_menu",
+    0,
+    0,
+);
+
+/// 最近使用背景图片横向缩略图历史条滚动容器确定性节点键。
+pub const SETTINGS_BG_RECENT_PICTURE_STRIP_SCROLL_KEY: u64 = const_fnv1a_hash(
+    "unbound_settings.background.recent_picture_strip_scroll",
     0,
     0,
 );

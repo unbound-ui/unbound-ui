@@ -1,7 +1,8 @@
 //! 个性化背景内置模块（顶部预览卡 + 3 个平铺分节：窗口后景材质 / 背景内容 / 页面背景模式）。
 
-use unbound_app::mix_key;
+use unbound_abi::{Dim, RawNodeDesc};
 use unbound_app::settings::{SettingsIconSlot, SettingsPage, SettingsSection};
+use unbound_app::{ScrollViewConfig, mix_key};
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
 use unbound_settings_core::SettingsStore;
@@ -13,8 +14,10 @@ use unbound_theme::{
 use unbound_widgets::text_input::ValidationState;
 use unbound_widgets::{
     AlertDesc, ButtonDesc, ButtonSize, ButtonVariant, ColorFormat, ColorPickerDesc,
-    ColorPickerState, PathPickerDesc, SelectDesc, Severity, SliderDesc, SwitchDesc, TextInputDesc,
-    TooltipDesc,
+    ColorPickerState, PathPickerDesc, RECENT_ASSET_STRIP_DEFAULT_GAP,
+    RECENT_ASSET_STRIP_DEFAULT_HEIGHT, RecentAssetCardDesc, RecentAssetCardWidget,
+    RecentAssetStatus, ScrollPersistence, SelectDesc, Severity, SliderDesc, SwitchDesc,
+    TextInputDesc, TooltipDesc,
 };
 
 use crate::event::{SettingsEvent, SettingsViewState};
@@ -309,70 +312,137 @@ pub(super) fn render_background_module(
                                         }
                                     });
                                     if !current_bg.recent_pictures.is_empty() {
-                                        inner.row_wrap(mix_key(mod_key, 0x310), 6.0, |wrap| {
-                                            for (idx, path) in
-                                                current_bg.recent_pictures.iter().enumerate()
-                                            {
-                                                let selected = current_bg.picture_path.as_deref()
-                                                    == Some(path.as_str());
-                                                let k = encode_action_key(
-                                                    KIND_BG_RECENT_PICTURE,
-                                                    idx as u32,
-                                                );
-                                                let rm_k =
-                                                    settings_bg_recent_picture_remove_key(idx);
-                                                let label = format_recent_picture_label(
-                                                    path,
-                                                    &current_bg.recent_pictures,
-                                                );
-                                                let mut next_bg = current_bg.clone();
-                                                next_bg.mode = BackgroundMode::Picture;
-                                                next_bg.picture_source = BackgroundSource::Custom;
-                                                next_bg.picture_path = Some(path.clone());
-                                                next_bg.push_recent_picture(path.clone());
-                                                wrap.row_start(
-                                                    mix_key(mod_key, 0x311 + idx as u64),
-                                                    2.0,
-                                                    |cell| {
-                                                        cell.unscoped(|ui| {
-                                                            ui.button_action(
-                                                                k,
-                                                                segment_button(
-                                                                    label.clone(),
-                                                                    selected,
-                                                                ),
-                                                                SettingsEvent::BackgroundChanged(
-                                                                    next_bg,
-                                                                ),
-                                                            );
-                                                            ui.tooltip_for(
-                                                                k,
-                                                                TooltipDesc::labeled(
-                                                                    Rect::ZERO,
-                                                                    Rect::ZERO,
+                                        view_state
+                                            .recent_picture_thumbnails
+                                            .prune_to(&current_bg.recent_pictures);
+                                        inner.unscoped(|ui| {
+                                            let mut scroll_desc = RawNodeDesc::container()
+                                                .width(Dim::percent(100.0))
+                                                .height(Dim::px(RECENT_ASSET_STRIP_DEFAULT_HEIGHT));
+                                            scroll_desc.flex_shrink = 0.0;
+                                            let scroll_cfg = ScrollViewConfig::horizontal()
+                                                .layout(scroll_desc)
+                                                .persistence(ScrollPersistence::Ephemeral);
+                                            ui.scroll_view(
+                                                SETTINGS_BG_RECENT_PICTURE_STRIP_SCROLL_KEY,
+                                                scroll_cfg,
+                                                |strip| {
+                                                    let row_desc = RawNodeDesc::container()
+                                                        .row()
+                                                        .height(Dim::percent(100.0))
+                                                        .gap(RECENT_ASSET_STRIP_DEFAULT_GAP);
+                                                    strip.container(
+                                                        mix_key(mod_key, 0x310),
+                                                        row_desc,
+                                                        |cards| {
+                                                            for (idx, path) in current_bg
+                                                                .recent_pictures
+                                                                .iter()
+                                                                .enumerate()
+                                                            {
+                                                                let selected = current_bg
+                                                                    .picture_path
+                                                                    .as_deref()
+                                                                    == Some(path.as_str());
+                                                                let k = encode_action_key(
+                                                                    KIND_BG_RECENT_PICTURE,
+                                                                    idx as u32,
+                                                                );
+                                                                let rm_k =
+                                                                    settings_bg_recent_picture_remove_key(
+                                                                        idx,
+                                                                    );
+                                                                let label =
+                                                                    format_recent_picture_label(
+                                                                        path,
+                                                                        &current_bg.recent_pictures,
+                                                                    );
+                                                                let (status, resolved_thumb) =
+                                                                    view_state
+                                                                        .recent_picture_thumbnails
+                                                                        .poll_and_resolve(
+                                                                            path, cards,
+                                                                        );
+                                                                let mut next_bg =
+                                                                    current_bg.clone();
+                                                                next_bg.mode =
+                                                                    BackgroundMode::Picture;
+                                                                next_bg.picture_source =
+                                                                    BackgroundSource::Custom;
+                                                                next_bg.picture_path =
+                                                                    Some(path.clone());
+                                                                next_bg.push_recent_picture(
                                                                     path.clone(),
-                                                                ),
-                                                            );
-                                                            ui.button_action(
-                                                                rm_k,
-                                                                ButtonDesc::icon_btn("")
-                                                                    .with_shell_icon(
-                                                                        FluentIcon::Close,
+                                                                );
+                                                                let tooltip_text = if status
+                                                                    == RecentAssetStatus::Missing
+                                                                {
+                                                                    format!(
+                                                                        "{path} — {}",
+                                                                        strings.background_recent_missing_tooltip
                                                                     )
-                                                                    .with_accessible_name(format!(
-                                                                        "{} {label}",
-                                                                        strings.network_mirror_remove
-                                                                    ))
-                                                                    .variant(ButtonVariant::Subtle)
-                                                                    .size(ButtonSize::Sm),
-                                                                SettingsEvent::RecentPictureRemoved {
-                                                                    index: idx,
-                                                                },
-                                                            );
-                                                        });
-                                                    },
-                                                );
-                                            }
+                                                                } else {
+                                                                    path.clone()
+                                                                };
+                                                                let card_desc =
+                                                                    RecentAssetCardDesc::new(
+                                                                        Rect::ZERO,
+                                                                        label.clone(),
+                                                                    )
+                                                                    .with_tooltip_path(
+                                                                        path.clone(),
+                                                                    )
+                                                                    .with_resolved_thumbnail(
+                                                                        resolved_thumb,
+                                                                    )
+                                                                    .with_status(status)
+                                                                    .with_selected(selected)
+                                                                    .with_missing_badge_label(
+                                                                        strings.background_recent_missing_badge,
+                                                                    )
+                                                                    .with_remove_accessible_label(
+                                                                        format!(
+                                                                            "{} {label}",
+                                                                            strings.network_mirror_remove
+                                                                        ),
+                                                                    )
+                                                                    .with_remove_node(rm_k);
+                                                                let rm_ctrl = cards
+                                                                    .ctx
+                                                                    .control_state(
+                                                                        rm_k, false, false,
+                                                                    );
+                                                                cards.bind_action(
+                                                                    k,
+                                                                    SettingsEvent::BackgroundChanged(
+                                                                        next_bg,
+                                                                    ),
+                                                                );
+                                                                cards.bind_action(
+                                                                    rm_k,
+                                                                    SettingsEvent::RecentPictureRemoved {
+                                                                        index: idx,
+                                                                    },
+                                                                );
+                                                                cards.add(
+                                                                    k,
+                                                                    RecentAssetCardWidget::new(
+                                                                        card_desc, rm_ctrl,
+                                                                    ),
+                                                                );
+                                                                cards.tooltip_for(
+                                                                    k,
+                                                                    TooltipDesc::labeled(
+                                                                        Rect::ZERO,
+                                                                        Rect::ZERO,
+                                                                        tooltip_text,
+                                                                    ),
+                                                                );
+                                                            }
+                                                        },
+                                                    );
+                                                },
+                                            );
                                         });
                                     }
                                 });
@@ -1456,5 +1526,240 @@ mod tests {
         let k1 = settings_bg_recent_picture_remove_key(1);
         assert_ne!(k0, k1);
         assert_ne!(k0, SETTINGS_BG_RECENT_PICTURE_CLEAR_KEY);
+        assert_ne!(k0, SETTINGS_BG_RECENT_PICTURE_CONTEXT_MENU_KEY);
+        assert_ne!(k0, SETTINGS_BG_RECENT_PICTURE_STRIP_SCROLL_KEY);
+    }
+
+    #[test]
+    fn recent_picture_context_menu_resolves_guards_drift_and_stays_mutually_exclusive() {
+        use crate::event::{
+            activate_recent_picture_context_menu_action, apply_event,
+            dismiss_recent_picture_context_menu, open_recent_accent_context_menu,
+            open_recent_picture_context_menu, resolve_recent_picture_context_target,
+        };
+        use crate::state::store_set_background_settings;
+        use unbound_math::Vec2;
+
+        let mut store = SettingsStore::new();
+        let mut bg = store_background_settings(&store);
+        bg.recent_pictures = vec![
+            "/wallpapers/first.png".to_owned(),
+            "/wallpapers/second.png".to_owned(),
+        ];
+        store_set_background_settings(&mut store, &bg);
+
+        let card0 = encode_action_key(KIND_BG_RECENT_PICTURE, 0);
+        let card1 = encode_action_key(KIND_BG_RECENT_PICTURE, 1);
+        assert_eq!(
+            resolve_recent_picture_context_target(card0, &store),
+            Some((0, "/wallpapers/first.png".to_owned()))
+        );
+        assert_eq!(
+            resolve_recent_picture_context_target(card1, &store),
+            Some((1, "/wallpapers/second.png".to_owned()))
+        );
+        assert_eq!(
+            resolve_recent_picture_context_target(SETTINGS_BG_RECENT_PICTURE_CLEAR_KEY, &store),
+            None
+        );
+
+        let mut view_state = SettingsViewState::new();
+        open_recent_accent_context_menu(
+            &mut view_state,
+            (0, 0x112233),
+            Vec2::new(10.0, 10.0),
+            None,
+        );
+        assert!(view_state.accent_recent_context_menu.is_open());
+
+        open_recent_picture_context_menu(
+            &mut view_state,
+            (1, "/wallpapers/second.png".to_owned()),
+            Vec2::new(40.0, 80.0),
+            Some(card1),
+        );
+        assert!(view_state.bg_recent_picture_context_menu.is_open());
+        assert!(
+            !view_state.accent_recent_context_menu.is_open(),
+            "opening recent picture menu must close recent accent menu"
+        );
+
+        // 列表发生漂移时拒绝误删。
+        let mut drifted = store_background_settings(&store);
+        drifted.recent_pictures = vec![
+            "/wallpapers/first.png".to_owned(),
+            "/wallpapers/other.png".to_owned(),
+        ];
+        store_set_background_settings(&mut store, &drifted);
+        assert_eq!(
+            activate_recent_picture_context_menu_action(&mut view_state, &store, 0),
+            None
+        );
+        assert!(!view_state.bg_recent_picture_context_menu.is_open());
+
+        // 正常命中目标后返回移除事件并保留撤销快照。
+        open_recent_picture_context_menu(
+            &mut view_state,
+            (1, "/wallpapers/other.png".to_owned()),
+            Vec2::new(40.0, 80.0),
+            Some(card1),
+        );
+        let ev = activate_recent_picture_context_menu_action(&mut view_state, &store, 0);
+        assert_eq!(ev, Some(SettingsEvent::RecentPictureRemoved { index: 1 }));
+        apply_event(&mut store, &mut view_state, &ev.unwrap());
+        assert_eq!(
+            store_background_settings(&store).recent_pictures,
+            vec!["/wallpapers/first.png".to_owned()]
+        );
+        assert_eq!(
+            view_state.last_deleted_recent_pictures,
+            Some(vec![
+                "/wallpapers/first.png".to_owned(),
+                "/wallpapers/other.png".to_owned(),
+            ])
+        );
+        assert!(!dismiss_recent_picture_context_menu(&mut view_state));
+    }
+
+    #[test]
+    fn recent_picture_focused_delete_and_backspace_remove_entry() {
+        use crate::event::open_recent_picture_context_menu;
+        use crate::module::{BuiltinSettingsModule, SettingsModuleId, SettingsRegistry};
+        use crate::state::store_set_background_settings;
+        use crate::view::{
+            NoopSettingsHooks, SettingsActionDecoder, SettingsKeyOutcome, SettingsViewConfig,
+        };
+        use unbound_app::i18n::Locale;
+        use unbound_app::{
+            AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome,
+            Modifiers, ViewBuilder,
+        };
+        use unbound_math::Vec2;
+
+        struct RecentPictureFocusApp;
+        impl Application for RecentPictureFocusApp {
+            type State = (SettingsStore, SettingsViewState, SettingsRegistry);
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+                let mut store = SettingsStore::default();
+                let mut bg = store_background_settings(&store);
+                bg.mode = BackgroundMode::Picture;
+                bg.picture_source = BackgroundSource::Custom;
+                bg.recent_pictures = vec![
+                    "/wallpapers/a.png".to_owned(),
+                    "/wallpapers/b.png".to_owned(),
+                ];
+                store_set_background_settings(&mut store, &bg);
+                let vs = SettingsViewState {
+                    active_module: SettingsModuleId::Builtin(BuiltinSettingsModule::Background),
+                    ..SettingsViewState::default()
+                };
+                (store, vs, SettingsRegistry::with_default_modules())
+            }
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let mut vs = state.1.clone();
+                let mut hooks = NoopSettingsHooks;
+                let _ = crate::view::render_settings_view(
+                    ui,
+                    0x2782_0001,
+                    &SettingsViewConfig::default(),
+                    &state.0,
+                    &mut vs,
+                    &state.2,
+                    &mut hooks,
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(RecentPictureFocusApp, Vec2::new(1280.0, 800.0));
+        rt.frame(0.016);
+        let mut store = SettingsStore::default();
+        let mut bg = store_background_settings(&store);
+        bg.recent_pictures = vec![
+            "/wallpapers/a.png".to_owned(),
+            "/wallpapers/b.png".to_owned(),
+        ];
+        store_set_background_settings(&mut store, &bg);
+        let mut view_state = rt.state().1.clone();
+        let registry = rt.state().2.clone();
+
+        // Escape 关闭已打开的最近背景图片右键菜单。
+        open_recent_picture_context_menu(
+            &mut view_state,
+            (0, "/wallpapers/a.png".to_owned()),
+            Vec2::new(10.0, 20.0),
+            None,
+        );
+        let esc = SettingsActionDecoder::handle_key_event_for_state(
+            AppKey::Escape,
+            Modifiers::default(),
+            &store,
+            &mut view_state,
+            &registry,
+            rt.context(),
+            Locale::EnUs,
+        );
+        assert_eq!(esc, SettingsKeyOutcome::Consumed);
+        assert!(!view_state.bg_recent_picture_context_menu.is_open());
+        assert_eq!(view_state.bg_recent_picture_context_target, None);
+
+        // 聚焦历史缩略图卡片时按 Delete / Backspace 返回删除事件。
+        let card1 = encode_action_key(KIND_BG_RECENT_PICTURE, 1);
+        rt.focus_node(Some(card1));
+        for key in [AppKey::Delete, AppKey::Backspace] {
+            let outcome = SettingsActionDecoder::handle_key_event_for_state(
+                key,
+                Modifiers::default(),
+                &store,
+                &mut view_state,
+                &registry,
+                rt.context(),
+                Locale::EnUs,
+            );
+            assert_eq!(
+                outcome,
+                SettingsKeyOutcome::Event(SettingsEvent::RecentPictureRemoved { index: 1 })
+            );
+        }
+
+        // 带修饰键或越界索引时不触发删除。
+        let ctrl_del = SettingsActionDecoder::handle_key_event_for_state(
+            AppKey::Delete,
+            Modifiers {
+                ctrl: true,
+                ..Modifiers::default()
+            },
+            &store,
+            &mut view_state,
+            &registry,
+            rt.context(),
+            Locale::EnUs,
+        );
+        assert_eq!(ctrl_del, SettingsKeyOutcome::Ignored);
+
+        let mut single_pic_store = SettingsStore::default();
+        let mut single_bg = store_background_settings(&single_pic_store);
+        single_bg.recent_pictures = vec!["/wallpapers/a.png".to_owned()];
+        store_set_background_settings(&mut single_pic_store, &single_bg);
+        let oob_del = SettingsActionDecoder::handle_key_event_for_state(
+            AppKey::Delete,
+            Modifiers::default(),
+            &single_pic_store,
+            &mut view_state,
+            &registry,
+            rt.context(),
+            Locale::EnUs,
+        );
+        assert_eq!(oob_del, SettingsKeyOutcome::Ignored);
     }
 }

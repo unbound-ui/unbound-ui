@@ -794,6 +794,12 @@ pub struct SettingsViewState {
     pub accent_recent_context_menu: ContextMenuState,
     /// 打开最近使用强调色右键菜单时锁定的目标 `(index, rgb)`（防止菜单打开期间列表变动删错色块）。
     pub accent_recent_context_target: Option<(usize, u32)>,
+    /// 最近使用背景图片缩略图卡片右键菜单的实时状态（纯内存 UI 瞬态）。
+    pub bg_recent_picture_context_menu: ContextMenuState,
+    /// 打开最近使用背景图片右键菜单时锁定的目标 `(index, path)`（防止菜单打开期间列表变动删错图片）。
+    pub bg_recent_picture_context_target: Option<(usize, String)>,
+    /// 最近使用背景图片的异步缩略图缓存（仅内存缓存，绝不阻塞 UI 线程）。
+    pub recent_picture_thumbnails: crate::recent_picture_thumbs::RecentPictureThumbnailCache,
 }
 
 impl Default for SettingsViewState {
@@ -916,6 +922,10 @@ impl Default for SettingsViewState {
             shortcuts_import_error: None,
             accent_recent_context_menu: ContextMenuState::new(),
             accent_recent_context_target: None,
+            bg_recent_picture_context_menu: ContextMenuState::new(),
+            bg_recent_picture_context_target: None,
+            recent_picture_thumbnails:
+                crate::recent_picture_thumbs::RecentPictureThumbnailCache::new(),
         }
     }
 }
@@ -1014,6 +1024,9 @@ impl PartialEq for SettingsViewState {
             && self.accent_recent_context_menu.is_open()
                 == other.accent_recent_context_menu.is_open()
             && self.accent_recent_context_target == other.accent_recent_context_target
+            && self.bg_recent_picture_context_menu.is_open()
+                == other.bg_recent_picture_context_menu.is_open()
+            && self.bg_recent_picture_context_target == other.bg_recent_picture_context_target
     }
 }
 
@@ -1039,8 +1052,9 @@ pub fn open_recent_accent_context_menu(
     anchor: Vec2,
     target_node_key: Option<u64>,
 ) {
-    // 与侧边栏右键菜单保持互斥，打开前先关闭侧栏菜单。
+    // 与侧边栏及最近背景图右键菜单保持互斥，打开前先关闭其它菜单。
     view_state.sidebar_reorder.close_context_menu();
+    dismiss_recent_picture_context_menu(view_state);
     view_state.accent_recent_context_target = Some(target);
     view_state
         .accent_recent_context_menu
@@ -1082,6 +1096,70 @@ pub fn activate_recent_accent_context_menu_action(
         return None;
     }
     Some(SettingsEvent::RecentAccentColorRemoved { index })
+}
+
+/// 将节点键解析为最近使用背景图片缩略图卡片右键菜单目标 `(index, path)`。
+#[must_use]
+pub fn resolve_recent_picture_context_target(
+    node_key: u64,
+    store: &SettingsStore,
+) -> Option<(usize, String)> {
+    let (kind, payload) = crate::view::keys::decode_action_key(node_key)?;
+    if kind != crate::view::keys::KIND_BG_RECENT_PICTURE {
+        return None;
+    }
+    let index = payload as usize;
+    let bg = crate::state::store_background_settings(store);
+    let path = bg.recent_pictures.get(index)?.clone();
+    Some((index, path))
+}
+
+/// 打开最近使用背景图片卡片右键菜单，并与侧栏/强调色右键菜单保持互斥。
+pub fn open_recent_picture_context_menu(
+    view_state: &mut SettingsViewState,
+    target: (usize, String),
+    anchor: Vec2,
+    target_node_key: Option<u64>,
+) {
+    view_state.sidebar_reorder.close_context_menu();
+    dismiss_recent_accent_context_menu(view_state);
+    view_state.bg_recent_picture_context_target = Some(target);
+    view_state
+        .bg_recent_picture_context_menu
+        .open_at(anchor, target_node_key.unwrap_or(0), None);
+}
+
+/// 关闭最近使用背景图片卡片右键菜单并清空目标上下文。
+pub fn dismiss_recent_picture_context_menu(view_state: &mut SettingsViewState) -> bool {
+    let was_open = view_state.bg_recent_picture_context_menu.is_open()
+        || view_state.bg_recent_picture_context_target.is_some();
+    if view_state.bg_recent_picture_context_menu.is_open() {
+        view_state
+            .bg_recent_picture_context_menu
+            .close(ContextClose::Escape);
+    }
+    view_state.bg_recent_picture_context_target = None;
+    was_open
+}
+
+/// 激活最近使用背景图片卡片右键菜单项：校验 `(index, path)` 防漂移后关闭菜单并返回移除事件。
+pub fn activate_recent_picture_context_menu_action(
+    view_state: &mut SettingsViewState,
+    store: &SettingsStore,
+    item_index: usize,
+) -> Option<SettingsEvent> {
+    let target = view_state.bg_recent_picture_context_target.clone();
+    dismiss_recent_picture_context_menu(view_state);
+    if item_index != 0 {
+        return None;
+    }
+    let (index, expected_path) = target?;
+    let bg = crate::state::store_background_settings(store);
+    let current_path = bg.recent_pictures.get(index)?;
+    if current_path != &expected_path {
+        return None;
+    }
+    Some(SettingsEvent::RecentPictureRemoved { index })
 }
 
 impl SettingsViewState {
