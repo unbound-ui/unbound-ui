@@ -273,6 +273,15 @@ impl PointerState {
         self.click_count
     }
 
+    #[inline]
+    fn sanitize_position(position: Vec2, fallback: Vec2) -> Vec2 {
+        if position.x.is_finite() && position.y.is_finite() {
+            position
+        } else {
+            fallback
+        }
+    }
+
     /// 在 `target` 上按下按键。
     pub fn on_down(
         &mut self,
@@ -281,6 +290,7 @@ impl PointerState {
         button: PointerButton,
         now: f64,
     ) -> Option<PointerEvent> {
+        let position = Self::sanitize_position(position, self.position);
         self.position = position;
         self.buttons.set(button, true);
         if button == PointerButton::Left && self.is_left_click_in_cooldown(now) {
@@ -325,16 +335,33 @@ impl PointerState {
         if button == PointerButton::Left {
             // 正常放行新的左键按下时自愈清零残余冷却抑制标记，避免前序配对释放丢失导致卡死。
             self.suppressed_left_chatter_down = false;
+            let dt = now - self.last_click_time;
+            let window = if self.config.double_click_window.is_finite() {
+                self.config.double_click_window.max(0.0)
+            } else {
+                0.0
+            };
+            let slop = if self.config.double_click_slop.is_finite() {
+                self.config.double_click_slop.max(0.0)
+            } else {
+                0.0
+            };
             let repeat = target.is_some()
                 && target == self.last_click_target
-                && now - self.last_click_time <= self.config.double_click_window
-                && (position - self.last_click_position).length() <= self.config.double_click_slop;
+                && dt.is_finite()
+                && dt >= 0.0
+                && dt <= window
+                && (position - self.last_click_position).length_squared() <= slop * slop;
             self.click_count = if repeat {
                 (self.click_count + 1).min(3)
             } else {
                 1
             };
-            self.last_click_time = now;
+            self.last_click_time = if now.is_finite() {
+                now
+            } else {
+                f64::NEG_INFINITY
+            };
             self.last_click_position = position;
             self.last_click_target = target;
         }
@@ -354,10 +381,18 @@ impl PointerState {
     /// 指针移动。每次最多返回一个事件：发生状态转换的那一帧上报
     /// `DragStart` 而非 `Drag`，使消费方不会同时收到两者。
     pub fn on_move(&mut self, position: Vec2) -> Option<PointerEvent> {
+        if !position.x.is_finite() || !position.y.is_finite() {
+            return None;
+        }
         let delta = position - self.position;
         self.position = position;
         if let Some(target) = self.pressed {
             if !self.dragging {
+                let drag_slop = if self.config.drag_slop.is_finite() {
+                    self.config.drag_slop.max(0.0)
+                } else {
+                    0.0
+                };
                 // Left, middle, and right buttons can cross the drag threshold;
                 // navigation side buttons stay non-draggable.
                 if let Some(button) = self.press_button
@@ -365,7 +400,7 @@ impl PointerState {
                         button,
                         PointerButton::Left | PointerButton::Middle | PointerButton::Right
                     )
-                    && (position - self.down_position).length() >= self.config.drag_slop
+                    && (position - self.down_position).length_squared() >= drag_slop * drag_slop
                 {
                     self.dragging = true;
                     return Some(PointerEvent::DragStart {
@@ -404,6 +439,7 @@ impl PointerState {
     /// 返回 `Up` 事件；若该按压从未演变为拖拽，则紧随其后返回 `Click`
     /// （若为连续第二次点击，则附带 `DoubleClick`）。
     pub fn on_up(&mut self, position: Vec2, button: PointerButton, now: f64) -> Vec<PointerEvent> {
+        let position = Self::sanitize_position(position, self.position);
         self.position = position;
         self.buttons.set(button, false);
         if button == PointerButton::Left && self.suppressed_left_chatter_down {
@@ -1346,5 +1382,27 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    #[test]
+    fn pointer_state_guards_non_finite_positions_and_clock_rollback() {
+        let mut p = state();
+        let pos = Vec2::new(20.0, 30.0);
+        let _ = p.on_down(Some(1), pos, PointerButton::Left, 10.0);
+        // Malformed NaN/Inf move is dropped without poisoning stored position.
+        assert_eq!(p.on_move(Vec2::new(f32::NAN, 30.0)), None);
+        assert_eq!(p.on_move(Vec2::new(20.0, f32::INFINITY)), None);
+        assert_eq!(p.position(), pos);
+
+        // Non-finite release falls back to last valid position.
+        let up = p.on_up(Vec2::new(f32::NAN, f32::NAN), PointerButton::Left, 10.1);
+        assert!(matches!(up[0], PointerEvent::Up { position, .. } if position == pos));
+
+        // Clock rollback (now < last_click_time) must not trigger a spurious double-click.
+        let second = p.on_down(Some(1), pos, PointerButton::Left, 9.9);
+        assert!(matches!(
+            second,
+            Some(PointerEvent::Down { click_count: 1, .. })
+        ));
     }
 }

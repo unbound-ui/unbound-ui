@@ -149,7 +149,11 @@ impl Keymap {
     /// 覆盖序列前缀保持预备状态的时长。
     #[must_use]
     pub fn with_sequence_window(mut self, seconds: f64) -> Self {
-        self.sequence_window = seconds.max(0.0);
+        self.sequence_window = if seconds.is_finite() {
+            seconds.max(0.0)
+        } else {
+            Self::DEFAULT_SEQUENCE_WINDOW
+        };
         self
     }
 
@@ -202,7 +206,8 @@ impl Keymap {
     /// 因此测试中每次按键均可传入 `0.0`。
     pub fn feed(&mut self, chord: KeyChord, context: Option<&str>, now: f64) -> Option<u64> {
         if let Some(pending) = self.pending.take() {
-            if now - pending.started <= self.sequence_window {
+            let dt = now - pending.started;
+            if dt.is_finite() && dt >= 0.0 && dt <= self.sequence_window {
                 let hit = self
                     .bindings
                     .iter()
@@ -225,31 +230,39 @@ impl Keymap {
             return Some(action);
         }
 
-        let arms_sequence = self.bindings.iter().any(|binding| {
-            binding.prefix == Some(chord) && Self::context_matches(binding.context, context)
-        });
-        if arms_sequence {
-            self.pending = Some(PendingSequence {
-                prefix: chord,
-                started: now,
+        if now.is_finite() {
+            let arms_sequence = self.bindings.iter().any(|binding| {
+                binding.prefix == Some(chord) && Self::context_matches(binding.context, context)
             });
+            if arms_sequence {
+                self.pending = Some(PendingSequence {
+                    prefix: chord,
+                    started: now,
+                });
+            }
         }
         None
     }
 
     /// 单组和弦匹配：精确上下文优先于全局绑定；
-    /// 同一作用域内，最近注册的绑定优先。
+    /// 同一作用域内，最近注册的绑定优先（单趟逆序扫描）。
     fn match_single(&self, chord: KeyChord, context: Option<&str>) -> Option<u64> {
-        let exact = self.bindings.iter().rev().find(|binding| {
-            binding.prefix.is_none()
-                && binding.chord == chord
-                && binding.context.is_some()
-                && Self::context_matches(binding.context, context)
-        });
-        let global = self.bindings.iter().rev().find(|binding| {
-            binding.prefix.is_none() && binding.chord == chord && binding.context.is_none()
-        });
-        exact.or(global).map(|binding| binding.action)
+        let mut global_fallback = None;
+        for binding in self.bindings.iter().rev() {
+            if binding.prefix.is_some() || binding.chord != chord {
+                continue;
+            }
+            match binding.context {
+                Some(_) if Self::context_matches(binding.context, context) => {
+                    return Some(binding.action);
+                }
+                None if global_fallback.is_none() => {
+                    global_fallback = Some(binding.action);
+                }
+                _ => {}
+            }
+        }
+        global_fallback
     }
 
     fn context_matches(binding: Option<&'static str>, active: Option<&str>) -> bool {
@@ -352,5 +365,27 @@ mod tests {
         keymap.bind(other, None, 9);
         assert_eq!(keymap.feed(prefix, None, 0.0), None);
         assert_eq!(keymap.feed(other, None, 0.1), Some(9));
+    }
+
+    #[test]
+    fn keymap_guards_non_finite_timestamps_and_clock_rollback() {
+        let mut keymap = Keymap::new().with_sequence_window(f64::NAN);
+        let prefix = KeyChord::character('k').with_ctrl();
+        let chord = KeyChord::character('s').with_ctrl();
+        keymap.bind_sequence(prefix, chord, None, 77);
+
+        // Non-finite timestamp must not arm a poisoned pending sequence.
+        assert_eq!(keymap.feed(prefix, None, f64::NAN), None);
+        assert_eq!(keymap.pending(), None);
+
+        // Clock rollback (now < started) must not satisfy the sequence window.
+        assert_eq!(keymap.feed(prefix, None, 5.0), None);
+        assert_eq!(keymap.pending(), Some(prefix));
+        assert_eq!(keymap.feed(chord, None, 4.9), None);
+        assert_eq!(keymap.pending(), None);
+
+        // Normal forward timestamp still matches with default fallback window.
+        assert_eq!(keymap.feed(prefix, None, 5.0), None);
+        assert_eq!(keymap.feed(chord, None, 5.5), Some(77));
     }
 }

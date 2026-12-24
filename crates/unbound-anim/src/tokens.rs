@@ -569,7 +569,8 @@ impl MotionPolicy {
         if !dt.is_finite() || dt <= 0.0 || self.should_snap_for(category, essential) {
             return 0.0;
         }
-        dt * self.category(category).clamped_speed_scale()
+        let scaled = dt * self.category(category).clamped_speed_scale();
+        if scaled.is_finite() { scaled } else { f32::MAX }
     }
 
     /// 计算基础时长令牌在指定动效分类下的生效时长（秒）。
@@ -1344,5 +1345,13 @@ mod tests {
         assert!(normal.step(f32::NAN, MotionPolicy::normal()));
         assert!(normal.step(f32::INFINITY, MotionPolicy::normal()));
         assert_eq!(normal.elapsed, 0.0);
+    }
+
+    #[test]
+    fn effective_dt_clamps_finite_overflow_when_speed_scale_gt_one() {
+        let fast = MotionPolicy::new(false, 2.0);
+        let dt = fast.effective_dt_for(MotionCategory::Movement, f32::MAX);
+        assert!(dt.is_finite());
+        assert_eq!(dt, f32::MAX);
     }
 }

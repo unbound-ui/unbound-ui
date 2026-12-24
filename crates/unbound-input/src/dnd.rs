@@ -55,10 +55,15 @@ impl DragPayload {
     }
 }
 
+/// Upper bound on concurrent drag payloads tracked in [`PayloadArena`].
+const MAX_PAYLOAD_ARENA_SLOTS: usize = 4_096;
+
 /// 活跃拖拽载荷的 arena 存储区。
 #[derive(Clone, Debug, Default)]
 pub struct PayloadArena {
     entries: Vec<Option<DragPayload>>,
+    free_slots: Vec<usize>,
+    live_count: usize,
 }
 
 impl PayloadArena {
@@ -67,18 +72,18 @@ impl PayloadArena {
         Self::default()
     }
 
-    /// 存入载荷并返回其 ID。
+    /// 存入载荷并返回其 ID（容量耗尽时返回 `0`）。
     pub fn insert(&mut self, payload: DragPayload) -> u64 {
-        if let Some((index, slot)) = self
-            .entries
-            .iter_mut()
-            .enumerate()
-            .find(|(_, slot)| slot.is_none())
-        {
-            *slot = Some(payload);
+        if let Some(index) = self.free_slots.pop() {
+            self.entries[index] = Some(payload);
+            self.live_count += 1;
             return index as u64 + 1;
         }
+        if self.entries.len() >= MAX_PAYLOAD_ARENA_SLOTS {
+            return 0;
+        }
         self.entries.push(Some(payload));
+        self.live_count += 1;
         self.entries.len() as u64
     }
 
@@ -93,23 +98,28 @@ impl PayloadArena {
     /// 但底层槽位会被回收，因此长时间拖拽会话不会导致内存持续增长。
     pub fn remove(&mut self, id: u64) -> Option<DragPayload> {
         let index = usize::try_from(id).ok()?.checked_sub(1)?;
-        self.entries.get_mut(index)?.take()
+        let removed = self.entries.get_mut(index)?.take()?;
+        self.live_count -= 1;
+        self.free_slots.push(index);
+        Some(removed)
     }
 
     /// 清空所有载荷（拖拽已离开窗口）。
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.free_slots.clear();
+        self.live_count = 0;
     }
 
-    /// 当前存活的载荷数量。
+    /// 当前存活的载荷数量（O(1)）。
     #[must_use]
-    pub fn len(&self) -> usize {
-        self.entries.iter().filter(|slot| slot.is_some()).count()
+    pub const fn len(&self) -> usize {
+        self.live_count
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+    pub const fn is_empty(&self) -> bool {
+        self.live_count == 0
     }
 }
 
@@ -223,5 +233,25 @@ mod tests {
         assert!(!DragPayload::text("x").is_empty());
         assert!(!DragPayload::files(vec![PathBuf::from("a")]).is_empty());
         assert_eq!(DragPayload::files(vec![PathBuf::from("a")]).len(), 1);
+    }
+
+    #[test]
+    fn payload_arena_enforces_capacity_and_tracks_live_count_across_double_remove() {
+        let mut arena = PayloadArena::new();
+        for _ in 0..MAX_PAYLOAD_ARENA_SLOTS {
+            let id = arena.insert(DragPayload::text("item"));
+            assert_ne!(id, 0);
+        }
+        assert_eq!(arena.len(), MAX_PAYLOAD_ARENA_SLOTS);
+        // Overflow insert returns 0 and leaves live_count bounded.
+        assert_eq!(arena.insert(DragPayload::text("overflow")), 0);
+        assert_eq!(arena.len(), MAX_PAYLOAD_ARENA_SLOTS);
+
+        // Removing once frees a slot; removing the same ID twice is a no-op.
+        assert!(arena.remove(1).is_some());
+        assert!(arena.remove(1).is_none());
+        assert_eq!(arena.len(), MAX_PAYLOAD_ARENA_SLOTS - 1);
+        assert_eq!(arena.insert(DragPayload::text("reused")), 1);
+        assert_eq!(arena.len(), MAX_PAYLOAD_ARENA_SLOTS);
     }
 }

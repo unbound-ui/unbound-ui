@@ -1013,14 +1013,19 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
 
     /// 刷新超时状态：序列超时、双击等待超时、长按阈值到达。
     fn flush_timeouts(&mut self, now: f64, out: &mut Vec<ShortcutMatch<A>>) {
+        if !now.is_finite() {
+            return;
+        }
         if let Some(pending) = &self.pending_sequence {
-            if now - pending.started > self.config.sequence_window {
+            let dt = now - pending.started;
+            if !dt.is_finite() || dt < 0.0 || dt > self.config.sequence_window {
                 self.pending_sequence = None;
             }
         }
 
         if let Some(tap) = &self.pending_tap {
-            if now - tap.down_time > self.config.double_tap_window {
+            let dt = now - tap.down_time;
+            if !dt.is_finite() || dt < 0.0 || dt > self.config.double_tap_window {
                 let tap = self.pending_tap.take().expect("checked Some");
                 if let Some(press_b) = tap.deferred_press {
                     out.push(ShortcutMatch {
@@ -1041,8 +1046,10 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
         }
 
         if let Some(active) = &mut self.active_press {
+            let dt = now - active.down_time;
             if !active.consumed_by_hold_or_drag
-                && (now - active.down_time) >= self.config.hold_threshold
+                && dt.is_finite()
+                && dt >= self.config.hold_threshold
             {
                 if let Some(hold_b) = active.hold_candidate.take() {
                     active.consumed_by_hold_or_drag = true;
@@ -1059,6 +1066,9 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
     }
 
     fn handle_move(&mut self, position: Vec2, out: &mut Vec<ShortcutMatch<A>>) {
+        if !position.x.is_finite() || !position.y.is_finite() {
+            return;
+        }
         let Some(active) = &mut self.active_press else {
             return;
         };
@@ -1066,13 +1076,24 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
             return;
         }
         let delta = position - active.down_pos;
-        if delta.length() > self.config.click_slop {
+        let dist_sq = delta.length_squared();
+        let click_slop = if self.config.click_slop.is_finite() {
+            self.config.click_slop.max(0.0)
+        } else {
+            0.0
+        };
+        if dist_sq > click_slop * click_slop {
             active.exceeded_click_slop = true;
             // 指针位移超出点击容差后已进入拖拽交互，必须撤销长按候选，
             // 防止拖拽后按住不动达到 hold_threshold 时误触发 Hold。
             active.hold_candidate = None;
         }
-        if delta.length() < self.config.drag_slop {
+        let drag_slop = if self.config.drag_slop.is_finite() {
+            self.config.drag_slop.max(0.0)
+        } else {
+            0.0
+        };
+        if dist_sq < drag_slop * drag_slop {
             return;
         }
         if let Some(idx) = active
@@ -1136,11 +1157,23 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
             return;
         }
 
+        if !position.x.is_finite() || !position.y.is_finite() {
+            return;
+        }
+
         // 检查是否命中同一和弦的 DoubleTap 等待窗口。
         if let Some(tap) = self.pending_tap.take() {
+            let dt = now - tap.down_time;
+            let double_tap_slop = if self.config.double_tap_slop.is_finite() {
+                self.config.double_tap_slop.max(0.0)
+            } else {
+                0.0
+            };
             if tap.chord == chord
-                && (now - tap.down_time) <= self.config.double_tap_window
-                && (position - tap.pos).length() <= self.config.double_tap_slop
+                && dt.is_finite()
+                && dt >= 0.0
+                && dt <= self.config.double_tap_window
+                && (position - tap.pos).length_squared() <= double_tap_slop * double_tap_slop
             {
                 let candidates = self.resolve_single_candidates(chord, context_stack);
                 if let Some(dt) = candidates
@@ -1178,7 +1211,7 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
         let candidates = self.resolve_single_candidates(chord, context_stack);
         if candidates.is_empty() {
             // 若无单步绑定，检查是否可开启多步序列。
-            if self.has_sequence_starting_with(chord, context_stack) {
+            if now.is_finite() && self.has_sequence_starting_with(chord, context_stack) {
                 self.pending_sequence = Some(PendingSequenceState {
                     steps: smallvec![chord],
                     started: now,
@@ -1337,14 +1370,26 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
             return;
         }
 
+        let click_slop = if self.config.click_slop.is_finite() {
+            self.config.click_slop.max(0.0)
+        } else {
+            0.0
+        };
+        let safe_pos = if position.x.is_finite() && position.y.is_finite() {
+            position
+        } else {
+            active.down_pos
+        };
         let within_click_slop = !active.exceeded_click_slop
-            && (position - active.down_pos).length() <= self.config.click_slop;
+            && position.x.is_finite()
+            && position.y.is_finite()
+            && (position - active.down_pos).length_squared() <= click_slop * click_slop;
 
         if active.competes_with_double_tap {
             // 需要等待 DoubleTap 时间窗结束才能决定是 Click/Press 还是 DoubleTap。
             self.pending_tap = Some(PendingTapState {
                 chord: matched_chord,
-                pos: position,
+                pos: safe_pos,
                 down_time: active.down_time,
                 deferred_click: if within_click_slop {
                     active.click_candidate
@@ -1388,7 +1433,8 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
         let Some(mut pending) = self.pending_sequence.take() else {
             return false;
         };
-        if now - pending.started > self.config.sequence_window {
+        let dt = now - pending.started;
+        if !dt.is_finite() || dt < 0.0 || dt > self.config.sequence_window {
             return false;
         }
         pending.steps.push(chord);
@@ -2604,5 +2650,72 @@ mod tests {
         assert_eq!(engine.try_bind(ctrl_tab, None), Ok(()));
         assert_eq!(engine.try_bind(chord_then_tab, None), Ok(()));
         assert_eq!(engine.bindings().len(), 3);
+    }
+
+    #[test]
+    fn shortcut_engine_guards_non_finite_positions_and_clock_rollback() {
+        let mut engine = ShortcutEngine::new();
+        let chord = InputChord::character('g');
+        engine.bind(ShortcutBinding::new(
+            InputSequence::single(chord),
+            TriggerPhase::DoubleTap,
+            None,
+            "double_g",
+        ));
+        engine.bind(ShortcutBinding::new(
+            InputSequence::single(chord),
+            TriggerPhase::Click,
+            None,
+            "click_g",
+        ));
+
+        // Non-finite press position is ignored without poisoning active_press.
+        assert!(
+            engine
+                .process(
+                    ShortcutInputEvent::Press {
+                        chord,
+                        position: Vec2::new(f32::NAN, 0.0),
+                        now: 1.0,
+                    },
+                    &[],
+                )
+                .is_empty()
+        );
+
+        // Valid press + NaN move + valid release still arms pending_tap cleanly.
+        let _ = engine.process(
+            ShortcutInputEvent::Press {
+                chord,
+                position: Vec2::new(10.0, 10.0),
+                now: 2.0,
+            },
+            &[],
+        );
+        let _ = engine.process(
+            ShortcutInputEvent::Move {
+                position: Vec2::new(f32::INFINITY, 10.0),
+                now: 2.01,
+            },
+            &[],
+        );
+        let _ = engine.process(
+            ShortcutInputEvent::Release {
+                chord,
+                position: Vec2::new(10.0, 10.0),
+                now: 2.05,
+            },
+            &[],
+        );
+        // Clock rollback must flush the deferred click rather than firing DoubleTap.
+        let matches = engine.process(
+            ShortcutInputEvent::Press {
+                chord,
+                position: Vec2::new(10.0, 10.0),
+                now: 1.5,
+            },
+            &[],
+        );
+        assert!(matches.iter().all(|m| m.phase != TriggerPhase::DoubleTap));
     }
 }

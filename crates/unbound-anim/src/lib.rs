@@ -465,10 +465,16 @@ pub struct Animation {
     pub generation: u32,
 }
 
+/// Upper bound on concurrently tracked springs inside [`Animator`] to guard
+/// against unbounded growth from runaway callers.
+const MAX_ANIMATOR_SPRINGS: usize = 16_384;
+
 /// 动画器：原地压缩的扁平弹簧数组。
 #[derive(Debug)]
 pub struct Animator {
     animations: Vec<Animation>,
+    /// O(1) index mapping `(node, channel)` to its slot in `animations`.
+    index: std::collections::HashMap<(u64, Channel), usize>,
     /// 上一步仍在运动的弹簧数量（用于驱动帧调度）。
     active_count: u32,
     /// 统一治理所有弹簧的全局动效策略（减弱动画瞬切与速率倍率）。
@@ -490,6 +496,7 @@ impl Animator {
     pub fn new() -> Self {
         Self {
             animations: Vec::new(),
+            index: std::collections::HashMap::new(),
             active_count: 0,
             policy: MotionPolicy::normal(),
             moving_frames: 0,
@@ -554,11 +561,18 @@ impl Animator {
     #[inline]
     fn assert_active_count_sync(&self) {
         #[cfg(debug_assertions)]
-        debug_assert_eq!(
-            self.active_count,
-            self.recompute_active_count(),
-            "Animator active_count out of sync with live springs"
-        );
+        {
+            debug_assert_eq!(
+                self.active_count,
+                self.recompute_active_count(),
+                "Animator active_count out of sync with live springs"
+            );
+            debug_assert_eq!(
+                self.index.len(),
+                self.animations.len(),
+                "Animator index out of sync with animations vec"
+            );
+        }
     }
 
     /// 仍在运动的弹簧数（O(1) 读取维护中的活跃计数，新动画首次 `step` 前同样准确）。
@@ -583,11 +597,8 @@ impl Animator {
         let (stiffness, damping) = preset.config();
         let clean_to = if to.is_finite() { to } else { 0.0 };
 
-        if let Some(existing) = self
-            .animations
-            .iter_mut()
-            .find(|a| a.node == node && a.channel == channel)
-        {
+        if let Some(&slot) = self.index.get(&(node, channel)) {
+            let existing = &mut self.animations[slot];
             let was_active = !existing.spring.is_settled();
             existing.category = category;
             existing.spring.stiffness = stiffness;
@@ -605,7 +616,7 @@ impl Animator {
                     existing.spring.target = to;
                     existing.spring.velocity = 0.0;
                 }
-            } else if should_snap {
+            } else if should_snap || !to.is_finite() {
                 existing.spring.snap_to(clean_to);
             } else {
                 existing.spring.set_target(to);
@@ -617,6 +628,10 @@ impl Animator {
                 _ => {}
             }
             self.assert_active_count_sync();
+            return;
+        }
+
+        if self.animations.len() >= MAX_ANIMATOR_SPRINGS {
             return;
         }
 
@@ -638,7 +653,7 @@ impl Animator {
                 spring.target = to;
                 spring.velocity = 0.0;
             }
-        } else if should_snap {
+        } else if should_snap || !to.is_finite() {
             spring.snap_to(clean_to);
         } else {
             spring.set_target(to);
@@ -646,6 +661,7 @@ impl Animator {
         if !spring.is_settled() {
             self.active_count += 1;
         }
+        let idx = self.animations.len();
         self.animations.push(Animation {
             node,
             channel,
@@ -653,6 +669,7 @@ impl Animator {
             spring,
             generation: 0,
         });
+        self.index.insert((node, channel), idx);
         self.assert_active_count_sync();
     }
 
@@ -686,10 +703,9 @@ impl Animator {
     /// 获取通道当前值（若正在动画中）。
     #[must_use]
     pub fn value(&self, node: u64, channel: Channel) -> Option<f32> {
-        self.animations
-            .iter()
-            .find(|a| a.node == node && a.channel == channel)
-            .map(|a| a.spring.value)
+        self.index
+            .get(&(node, channel))
+            .map(|&slot| self.animations[slot].spring.value)
     }
 
     /// 推进所有弹簧。已静止的动画会被移除，使数组长度仅与*运动中*节点数成正比，
@@ -711,7 +727,12 @@ impl Animator {
                 active += 1;
                 i += 1;
             } else {
-                self.animations.swap_remove(i);
+                let removed = self.animations.swap_remove(i);
+                self.index.remove(&(removed.node, removed.channel));
+                if i < self.animations.len() {
+                    let swapped = &self.animations[i];
+                    self.index.insert((swapped.node, swapped.channel), i);
+                }
             }
         }
         self.active_count = active;
@@ -731,6 +752,7 @@ impl Animator {
 
     pub fn clear(&mut self) {
         self.animations.clear();
+        self.index.clear();
         self.active_count = 0;
         self.assert_active_count_sync();
     }
@@ -1490,5 +1512,78 @@ mod tests {
         assert_eq!(animator.value(1, Channel::TranslateX), Some(40.0));
         animator.step(1.0 / 60.0);
         assert!(animator.is_empty());
+    }
+
+    #[test]
+    fn animate_sanitizes_non_finite_target_and_maintains_o1_index_across_compaction() {
+        let mut animator = Animator::new();
+        animator.animate(
+            10,
+            Channel::Opacity,
+            MotionCategory::SurfaceFade,
+            SpringPreset::Gentle,
+            f32::NAN,
+        );
+        assert_eq!(animator.value(10, Channel::Opacity), Some(0.0));
+        assert_eq!(animator.active_animations(), 0);
+
+        animator.animate(
+            20,
+            Channel::TranslateX,
+            MotionCategory::Movement,
+            SpringPreset::Gentle,
+            100.0,
+        );
+        animator.animate(
+            30,
+            Channel::TranslateY,
+            MotionCategory::Movement,
+            SpringPreset::Gentle,
+            200.0,
+        );
+        // Updating an active spring with an infinite target snaps cleanly to 0.0.
+        animator.animate(
+            20,
+            Channel::TranslateX,
+            MotionCategory::Movement,
+            SpringPreset::Gentle,
+            f32::INFINITY,
+        );
+        assert_eq!(animator.value(20, Channel::TranslateX), Some(0.0));
+
+        // Step compacts settled entries (10 & 20) while keeping 30 indexed and active.
+        animator.step(1.0 / 60.0);
+        assert_eq!(animator.value(10, Channel::Opacity), None);
+        assert_eq!(animator.value(20, Channel::TranslateX), None);
+        assert!(animator.value(30, Channel::TranslateY).is_some());
+        assert_eq!(animator.len(), 1);
+    }
+
+    #[test]
+    fn animator_enforces_capacity_cap_while_updating_existing_entries() {
+        let mut animator = Animator::new();
+        for id in 0..(MAX_ANIMATOR_SPRINGS as u64 + 32) {
+            animator.animate(
+                id,
+                Channel::TranslateX,
+                MotionCategory::Movement,
+                SpringPreset::Gentle,
+                10.0,
+            );
+        }
+        assert_eq!(animator.len(), MAX_ANIMATOR_SPRINGS);
+        assert_eq!(
+            animator.value(MAX_ANIMATOR_SPRINGS as u64 + 1, Channel::TranslateX),
+            None
+        );
+        // Updating an already-tracked key still succeeds at capacity.
+        animator.animate(
+            0,
+            Channel::TranslateX,
+            MotionCategory::Movement,
+            SpringPreset::Gentle,
+            f32::NAN,
+        );
+        assert_eq!(animator.value(0, Channel::TranslateX), Some(0.0));
     }
 }
