@@ -353,7 +353,7 @@ impl<A: Application> AppRuntime<A> {
         ZResolver::ensure_portal_hit_layer(&mut out, desc.z.max(entry.z_base));
         let high_contrast = self.ctx.theme == unbound_theme::ThemeKind::HighContrast;
         if desc.motion == unbound_widgets::OverlayMotionKind::PopupSlide {
-            crate::overlay_motion::with_popup_slide_scope_with_z(
+            crate::overlay_motion::with_popup_slide_scope_with_group(
                 &mut self.overlay_motion,
                 &mut self.collector,
                 self.ctx.motion_policy,
@@ -362,6 +362,10 @@ impl<A: Application> AppRuntime<A> {
                 unbound_anim::SlideEdge::FromTop,
                 entry.z_base,
                 unbound_anim::GhostPolicy::Snapshot,
+                Some(crate::overlay_motion::OverlayMotionGroup {
+                    root_key: entry.key,
+                    depth: 0,
+                }),
                 |collector| {
                     push_resolved_widget_output(
                         collector,
@@ -464,32 +468,33 @@ impl<A: Application> AppRuntime<A> {
         let mut parent_scroll_y = scroll_offset.y;
         let mut path_prefix = Vec::with_capacity(open_submenu_path.len());
         for (depth, &item_idx) in open_submenu_path.iter().enumerate() {
-            let Some(parent_item) = parent_desc.items.get(item_idx) else {
+            if item_idx >= parent_desc.items.len() {
                 break;
-            };
-            let sub_items_owned: Vec<unbound_widgets::MenuItem> =
-                if parent_item.needs_lazy_submenu_load() {
-                    let placeholder_id = parent_item
-                        .id
-                        .as_ref()
-                        .map(|id| format!("{}.__loading", id.as_str()))
-                        .unwrap_or_else(|| "__lazy_submenu_loading".to_owned());
-                    vec![unbound_widgets::MenuItem::loading_placeholder(
-                        placeholder_id,
-                        "Loading...",
-                    )]
-                } else if let Some(items) = parent_item
-                    .submenu
-                    .as_ref()
-                    .filter(|items| !items.is_empty())
-                {
-                    items.clone()
-                } else {
-                    break;
-                };
+            }
             let parent_item_rect = parent_desc
                 .item_rect(item_idx)
                 .translate(Vec2::new(0.0, -parent_scroll_y));
+            let Some(parent_item) = parent_desc.items.get_mut(item_idx) else {
+                break;
+            };
+            let sub_items_owned: Vec<unbound_widgets::MenuItem> = if parent_item
+                .needs_lazy_submenu_load()
+            {
+                let placeholder_id = parent_item
+                    .id
+                    .as_ref()
+                    .map(|id| format!("{}.__loading", id.as_str()))
+                    .unwrap_or_else(|| "__lazy_submenu_loading".to_owned());
+                vec![unbound_widgets::MenuItem::loading_placeholder(
+                    placeholder_id,
+                    "Loading...",
+                )]
+            } else if let Some(items) = parent_item.submenu.take().filter(|items| !items.is_empty())
+            {
+                items
+            } else {
+                break;
+            };
             path_prefix.push(item_idx);
             let sub_width = unbound_widgets::measure_menu_width(&sub_items_owned, 180.0, 360.0);
             let mut sub_desc = unbound_widgets::MenuDesc::context_menu(
@@ -528,7 +533,7 @@ impl<A: Application> AppRuntime<A> {
             // 二级及更深层级联子菜单默认统一启用 `PopupSlide` + `SlideEdge::FromTop` 滑出动效，
             // 并将面板与子项热区归属至根菜单节点，确保轻关闭不会误判子菜单为外部点击。
             let sub_high_contrast = self.ctx.theme == unbound_theme::ThemeKind::HighContrast;
-            crate::overlay_motion::with_popup_slide_scope_with_z(
+            crate::overlay_motion::with_popup_slide_scope_with_group(
                 &mut self.overlay_motion,
                 &mut self.collector,
                 self.ctx.motion_policy,
@@ -537,6 +542,10 @@ impl<A: Application> AppRuntime<A> {
                 unbound_anim::SlideEdge::FromTop,
                 sub_desc.z,
                 unbound_anim::GhostPolicy::Snapshot,
+                Some(crate::overlay_motion::OverlayMotionGroup {
+                    root_key: entry.key,
+                    depth: submenu_depth,
+                }),
                 |collector| {
                     push_resolved_widget_output_with_owner(
                         collector,

@@ -1954,7 +1954,7 @@ impl CrashRecordStore {
         let mut records = self.load_local();
         records.retain(|r| r.id != record.id);
         records.push(record);
-        records.sort_by(|a, b| b.timestamp_unix_secs.cmp(&a.timestamp_unix_secs));
+        records.sort_by_key(|r| std::cmp::Reverse(r.timestamp_unix_secs));
         if records.len() > self.max_records {
             records.truncate(self.max_records);
         }
@@ -1973,7 +1973,7 @@ impl CrashRecordStore {
             return Vec::new();
         };
         let mut records: Vec<CrashRecord> = serde_json::from_str(&raw).unwrap_or_default();
-        records.sort_by(|a, b| b.timestamp_unix_secs.cmp(&a.timestamp_unix_secs));
+        records.sort_by_key(|r| std::cmp::Reverse(r.timestamp_unix_secs));
         records
     }
 
@@ -1988,7 +1988,7 @@ impl CrashRecordStore {
                 }
             }
         }
-        merged.sort_by(|a, b| b.timestamp_unix_secs.cmp(&a.timestamp_unix_secs));
+        merged.sort_by_key(|r| std::cmp::Reverse(r.timestamp_unix_secs));
         merged
     }
 
