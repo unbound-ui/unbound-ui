@@ -13,6 +13,15 @@ use zune_jpeg::zune_core::options::DecoderOptions;
 /// PNG 文件头魔数。
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
+/// 单张输入图像字节流体积上限（64 MiB），防止恶意超大文件触发 OOM。
+pub(crate) const MAX_IMAGE_INPUT_BYTES: usize = 64 * 1024 * 1024;
+/// 单边最大像素尺寸上限（16384 px），拦截超大维度畸形文件头。
+const MAX_IMAGE_DIMENSION: u32 = 16_384;
+/// 单张图像最大总像素数上限（64M 像素 ≈ 256 MiB RGBA8），防止解压缩炸弹。
+const MAX_IMAGE_PIXELS: u64 = 64_000_000;
+/// PNG 解码器内部内存配额上限（256 MiB）。
+const MAX_PNG_DECODE_BYTES: usize = 256 * 1024 * 1024;
+
 /// 轻量 RGBA8 图像容器（每像素 4 字节：`[R, G, B, A]`，按行优先存储）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RgbaImage {
@@ -320,24 +329,22 @@ fn resize_vertical_triangle(src: &RgbaImage, dst_height: u32) -> RgbaImage {
 
     let mut data = vec![0u8; width.saturating_mul(dst_h).saturating_mul(4)];
     let stride = width * 4;
+    // 复用单行累加缓冲并按源行顺序连续扫描，消除逐像素跨行大步幅访存导致的缓存抖动。
+    let mut row_acc = vec![0.0f64; stride];
 
     for (y, tap) in taps.ranges.iter().enumerate() {
         let tap_weights = &taps.weights[tap.weight_start..tap.weight_start + tap.len];
-        let dst_row = &mut data[y * stride..(y + 1) * stride];
-        for x in 0..width {
-            let mut acc = [0.0f64; 4];
-            let x_off = x * 4;
-            for (offset, &weight) in tap_weights.iter().enumerate() {
-                let p_idx = (tap.src_start + offset) * stride + x_off;
-                acc[0] += f64::from(src.data[p_idx]) * weight;
-                acc[1] += f64::from(src.data[p_idx + 1]) * weight;
-                acc[2] += f64::from(src.data[p_idx + 2]) * weight;
-                acc[3] += f64::from(src.data[p_idx + 3]) * weight;
+        row_acc.fill(0.0);
+        for (offset, &weight) in tap_weights.iter().enumerate() {
+            let src_start = (tap.src_start + offset) * stride;
+            let src_row = &src.data[src_start..src_start + stride];
+            for (acc, &sample) in row_acc.iter_mut().zip(src_row.iter()) {
+                *acc += f64::from(sample) * weight;
             }
-            dst_row[x_off] = acc[0].clamp(0.0, 255.0).round() as u8;
-            dst_row[x_off + 1] = acc[1].clamp(0.0, 255.0).round() as u8;
-            dst_row[x_off + 2] = acc[2].clamp(0.0, 255.0).round() as u8;
-            dst_row[x_off + 3] = acc[3].clamp(0.0, 255.0).round() as u8;
+        }
+        let dst_row = &mut data[y * stride..(y + 1) * stride];
+        for (dst, &acc) in dst_row.iter_mut().zip(row_acc.iter()) {
+            *dst = acc.clamp(0.0, 255.0).round() as u8;
         }
     }
 
@@ -348,10 +355,35 @@ fn resize_vertical_triangle(src: &RgbaImage, dst_height: u32) -> RgbaImage {
     }
 }
 
+/// 校验解码前的图像尺寸与总像素数是否在安全边界内。
+fn validate_image_dimensions(width: u32, height: u32, codec: &str) -> Result<(), String> {
+    if width == 0 || height == 0 {
+        return Err(format!("{codec} image has zero dimensions"));
+    }
+    if width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION {
+        return Err(format!(
+            "{codec} dimensions {width}x{height} exceed limit {MAX_IMAGE_DIMENSION}"
+        ));
+    }
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    if pixels > MAX_IMAGE_PIXELS {
+        return Err(format!(
+            "{codec} pixel count {pixels} exceeds limit {MAX_IMAGE_PIXELS}"
+        ));
+    }
+    Ok(())
+}
+
 /// 按文件内容魔数嗅探并解码 PNG 或 JPEG 图像为 RGBA8。
 ///
 /// Windows `TranscodedWallpaper` 等壁纸文件没有扩展名，因此只根据文件头判断格式。
 pub(crate) fn decode_image(bytes: &[u8]) -> Result<RgbaImage, String> {
+    if bytes.len() > MAX_IMAGE_INPUT_BYTES {
+        return Err(format!(
+            "wallpaper image size {} exceeds limit {MAX_IMAGE_INPUT_BYTES} bytes",
+            bytes.len()
+        ));
+    }
     if bytes.starts_with(PNG_SIGNATURE) {
         return decode_png(bytes);
     }
@@ -383,17 +415,27 @@ pub fn decode_and_resize_thumbnail_png(bytes: &[u8], max_dim: u32) -> Result<Vec
 }
 
 fn decode_png(bytes: &[u8]) -> Result<RgbaImage, String> {
-    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    let mut decoder = png::Decoder::new_with_limits(
+        Cursor::new(bytes),
+        png::Limits {
+            bytes: MAX_PNG_DECODE_BYTES,
+        },
+    );
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder
         .read_info()
         .map_err(|error| format!("png header decode failed: {error}"))?;
-    let mut buf = vec![
-        0u8;
-        reader
-            .output_buffer_size()
-            .ok_or("png buffer size overflow")?
-    ];
+    let header_info = reader.info();
+    validate_image_dimensions(header_info.width, header_info.height, "png")?;
+    let output_len = reader
+        .output_buffer_size()
+        .ok_or("png buffer size overflow")?;
+    if output_len > MAX_PNG_DECODE_BYTES {
+        return Err(format!(
+            "png decoded buffer size {output_len} exceeds limit {MAX_PNG_DECODE_BYTES}"
+        ));
+    }
+    let mut buf = vec![0u8; output_len];
     let info = reader
         .next_frame(&mut buf)
         .map_err(|error| format!("png frame decode failed: {error}"))?;
@@ -440,8 +482,22 @@ fn decode_png(bytes: &[u8]) -> Result<RgbaImage, String> {
 }
 
 fn decode_jpeg(bytes: &[u8]) -> Result<RgbaImage, String> {
-    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let options = DecoderOptions::default()
+        .jpeg_set_out_colorspace(ColorSpace::RGBA)
+        .set_max_width(MAX_IMAGE_DIMENSION as usize)
+        .set_max_height(MAX_IMAGE_DIMENSION as usize);
     let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    decoder
+        .decode_headers()
+        .map_err(|error| format!("jpeg header decode failed: {error:?}"))?;
+    let header_info = decoder
+        .info()
+        .ok_or_else(|| "jpeg decoder produced no image info".to_string())?;
+    validate_image_dimensions(
+        u32::from(header_info.width),
+        u32::from(header_info.height),
+        "jpeg",
+    )?;
     let pixels = decoder
         .decode()
         .map_err(|error| format!("jpeg decode failed: {error:?}"))?;
@@ -526,5 +582,71 @@ mod tests {
         let zero = img.resize_triangle(0, 6);
         assert_eq!(zero.dimensions(), (0, 6));
         assert!(zero.as_bytes().is_empty());
+    }
+
+    #[test]
+    fn decode_image_rejects_decompression_bomb_png_header() {
+        // 构造声明 65535x65535 维度的极小 PNG 文件头，验证在分配像素缓冲前即被拦截。
+        let mut fake_png = Vec::new();
+        fake_png.extend_from_slice(PNG_SIGNATURE);
+        fake_png.extend_from_slice(&13u32.to_be_bytes());
+        let mut ihdr = Vec::with_capacity(17);
+        ihdr.extend_from_slice(b"IHDR");
+        ihdr.extend_from_slice(&65535u32.to_be_bytes());
+        ihdr.extend_from_slice(&65535u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let mut crc: u32 = 0xFFFF_FFFF;
+        for &b in &ihdr {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if (crc & 1) != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        crc = !crc;
+        fake_png.extend_from_slice(&ihdr);
+        fake_png.extend_from_slice(&crc.to_be_bytes());
+        // 附带空 IDAT 块使 png::Decoder::read_info 完成头部解析，从而触发维度/上限校验。
+        fake_png.extend_from_slice(&0u32.to_be_bytes());
+        fake_png.extend_from_slice(b"IDAT");
+        let mut idat_crc: u32 = 0xFFFF_FFFF;
+        for &b in b"IDAT" {
+            idat_crc ^= u32::from(b);
+            for _ in 0..8 {
+                idat_crc = if (idat_crc & 1) != 0 {
+                    (idat_crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    idat_crc >> 1
+                };
+            }
+        }
+        fake_png.extend_from_slice(&(!idat_crc).to_be_bytes());
+
+        let err = decode_image(&fake_png).expect_err("oversized PNG header must be rejected");
+        assert!(
+            err.contains("exceed") || err.contains("limit") || err.contains("memory"),
+            "expected dimension/limit error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn vertical_triangle_resize_preserves_gradient_monotonicity() {
+        let img = RgbaImage::from_fn(8, 16, |x, y| [(x * 20) as u8, (y * 16) as u8, 128, 255]);
+        let resized = img.resize_triangle(8, 4);
+        assert_eq!(resized.dimensions(), (8, 4));
+        for x in 0..8 {
+            let mut prev_g = 0u8;
+            for y in 0..4 {
+                let px = resized.get_pixel(x, y);
+                assert_eq!(px[0], (x * 20) as u8);
+                assert!(px[1] >= prev_g, "green gradient must stay monotonic");
+                prev_g = px[1];
+                assert_eq!(px[2], 128);
+                assert_eq!(px[3], 255);
+            }
+        }
     }
 }

@@ -1389,21 +1389,46 @@ impl DateTimeFormatter {
         let (am, pm) = am_pm_labels(locale);
         let period = if is_pm { pm } else { am };
 
-        let mut clock = String::with_capacity(8);
-        if self.resolved.zero_pad_hour {
-            let _ = write!(clock, "{hour12:02}:{:02}", time.minute);
-        } else {
-            let _ = write!(clock, "{hour12}:{:02}", time.minute);
-        }
-        if show_seconds {
-            let _ = write!(clock, ":{:02}", time.second);
-        }
-
+        // 单次预分配写入最终字符串，避免 12 小时制格式化产生二次临时 String 分配。
+        let mut out = String::with_capacity(16);
         match locale {
-            Locale::ZhCn | Locale::ZhTw | Locale::JaJp => format!("{period}{clock}"),
-            Locale::KoKr => format!("{period} {clock}"),
-            Locale::EnUs | Locale::DeDe | Locale::FrFr => format!("{clock} {period}"),
+            Locale::ZhCn | Locale::ZhTw | Locale::JaJp => {
+                out.push_str(period);
+                write_clock_digits(
+                    &mut out,
+                    hour12,
+                    time.minute,
+                    time.second,
+                    self.resolved.zero_pad_hour,
+                    show_seconds,
+                );
+            }
+            Locale::KoKr => {
+                out.push_str(period);
+                out.push(' ');
+                write_clock_digits(
+                    &mut out,
+                    hour12,
+                    time.minute,
+                    time.second,
+                    self.resolved.zero_pad_hour,
+                    show_seconds,
+                );
+            }
+            Locale::EnUs | Locale::DeDe | Locale::FrFr => {
+                write_clock_digits(
+                    &mut out,
+                    hour12,
+                    time.minute,
+                    time.second,
+                    self.resolved.zero_pad_hour,
+                    show_seconds,
+                );
+                out.push(' ');
+                out.push_str(period);
+            }
         }
+        out
     }
 
     /// 格式化完整日期与时间。
@@ -1430,16 +1455,47 @@ impl DateTimeFormatter {
     }
 }
 
-/// 格式化 4 位年份，对负年份保留前导负号并对绝对值补零至 4 位（如 `-1` -> `"-0001"`）。
-fn format_year_4(year: i32) -> String {
-    if year < 0 {
-        format!("-{:04}", year.unsigned_abs())
+/// 向目标缓冲写入 `HH:MM` 或 `HH:MM:SS` 时钟数字部分（零额外堆分配）。
+#[inline]
+fn write_clock_digits(
+    out: &mut String,
+    hour: u8,
+    minute: u8,
+    second: u8,
+    zero_pad_hour: bool,
+    show_seconds: bool,
+) {
+    if zero_pad_hour {
+        let _ = write!(out, "{hour:02}:{minute:02}");
     } else {
-        format!("{year:04}")
+        let _ = write!(out, "{hour}:{minute:02}");
+    }
+    if show_seconds {
+        let _ = write!(out, ":{second:02}");
     }
 }
 
-/// 按系统基线快照格式化数字短日期（分隔符为空时安全回退至 `"-"`）。
+/// 零堆分配 4 位年份格式化适配器（负年份保留前导负号并对绝对值补零至 4 位，如 `-1` -> `"-0001"`）。
+#[derive(Copy, Clone)]
+struct Year4(i32);
+
+impl std::fmt::Display for Year4 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0 < 0 {
+            write!(f, "-{:04}", self.0.unsigned_abs())
+        } else {
+            write!(f, "{:04}", self.0)
+        }
+    }
+}
+
+/// 构造零堆分配 4 位年份格式化适配器。
+#[inline]
+const fn format_year_4(year: i32) -> Year4 {
+    Year4(year)
+}
+
+/// 按系统基线快照格式化数字短日期（分隔符为空时安全回退至 `"-"`，单次预分配零中间 String）。
 fn format_date_with_snapshot(date: CalendarDate, snapshot: &SystemDateTimeFormat) -> String {
     let sep = if snapshot.date_separator.is_empty() {
         "-"
@@ -1447,27 +1503,46 @@ fn format_date_with_snapshot(date: CalendarDate, snapshot: &SystemDateTimeFormat
         snapshot.date_separator.as_str()
     };
 
-    let year_str = if snapshot.four_digit_year {
-        format_year_4(date.year)
-    } else {
-        format!("{:02}", date.year.rem_euclid(100))
+    let mut out = String::with_capacity(10 + sep.len() * 2);
+    let write_year = |buf: &mut String| {
+        if snapshot.four_digit_year {
+            let _ = write!(buf, "{}", format_year_4(date.year));
+        } else {
+            let _ = write!(buf, "{:02}", date.year.rem_euclid(100));
+        }
     };
-    let month_str = if snapshot.zero_pad_date {
-        format!("{:02}", date.month)
-    } else {
-        format!("{}", date.month)
-    };
-    let day_str = if snapshot.zero_pad_date {
-        format!("{:02}", date.day)
-    } else {
-        format!("{}", date.day)
+    let write_part = |buf: &mut String, value: u8| {
+        if snapshot.zero_pad_date {
+            let _ = write!(buf, "{value:02}");
+        } else {
+            let _ = write!(buf, "{value}");
+        }
     };
 
     match snapshot.date_order {
-        DateComponentOrder::YearMonthDay => format!("{year_str}{sep}{month_str}{sep}{day_str}"),
-        DateComponentOrder::MonthDayYear => format!("{month_str}{sep}{day_str}{sep}{year_str}"),
-        DateComponentOrder::DayMonthYear => format!("{day_str}{sep}{month_str}{sep}{year_str}"),
+        DateComponentOrder::YearMonthDay => {
+            write_year(&mut out);
+            out.push_str(sep);
+            write_part(&mut out, date.month);
+            out.push_str(sep);
+            write_part(&mut out, date.day);
+        }
+        DateComponentOrder::MonthDayYear => {
+            write_part(&mut out, date.month);
+            out.push_str(sep);
+            write_part(&mut out, date.day);
+            out.push_str(sep);
+            write_year(&mut out);
+        }
+        DateComponentOrder::DayMonthYear => {
+            write_part(&mut out, date.day);
+            out.push_str(sep);
+            write_part(&mut out, date.month);
+            out.push_str(sep);
+            write_year(&mut out);
+        }
     }
+    out
 }
 
 /// 按指定语种格式化本地化紧凑短日期。

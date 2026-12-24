@@ -287,10 +287,13 @@ fn linux_desktop_wallpaper_path() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
     if let Some(cfg_dir) = config_home {
         let kde_rc = cfg_dir.join("plasma-org.kde.plasma.desktop-appletsrc");
-        if let Ok(content) = std::fs::read_to_string(kde_rc) {
-            if let Some(path) = parse_kde_wallpaper_config(&content) {
-                if path.is_file() {
-                    return Some(path);
+        const MAX_KDE_RC_BYTES: u64 = 4 * 1024 * 1024;
+        if std::fs::metadata(&kde_rc).is_ok_and(|meta| meta.len() <= MAX_KDE_RC_BYTES) {
+            if let Ok(content) = std::fs::read_to_string(kde_rc) {
+                if let Some(path) = parse_kde_wallpaper_config(&content) {
+                    if path.is_file() {
+                        return Some(path);
+                    }
                 }
             }
         }
@@ -740,10 +743,15 @@ fn procedural_fallback_for_max_dim(max_dim: u32) -> Arc<RgbaImage> {
     let fallback = procedural_fallback_wallpaper();
     let limit = max_dim.max(1);
     let (width, height) = fallback.dimensions();
-    if width.max(height) <= limit {
+    let longest = width.max(height);
+    if longest <= limit || width == 0 || height == 0 {
         return fallback;
     }
-    Arc::new(downsample_to_max_dim((*fallback).clone(), limit))
+    // 直接基于引用缩放，避免先整图 clone 3.68 MB RGBA8 缓冲再立刻丢弃。
+    let ratio = f64::from(limit) / f64::from(longest);
+    let target_width = ((f64::from(width) * ratio).round() as u32).clamp(1, limit);
+    let target_height = ((f64::from(height) * ratio).round() as u32).clamp(1, limit);
+    Arc::new(fallback.resize_triangle(target_width, target_height))
 }
 
 /// 读取并解码当前壁纸，在加载接缝内按 `max_dim` 降采样后缓存（命中缓存时零成本返回）。
@@ -804,6 +812,13 @@ fn load_wallpaper_from_path(
         .modified()
         .map_err(|error| format!("wallpaper modified time failed: {error}"))?;
     let len = metadata.len();
+    if len > crate::rgba_image::MAX_IMAGE_INPUT_BYTES as u64 {
+        return Err(format!(
+            "wallpaper file [{}] size {len} exceeds limit {} bytes",
+            path.display(),
+            crate::rgba_image::MAX_IMAGE_INPUT_BYTES
+        ));
+    }
 
     let cache = CACHE.get_or_init(|| Mutex::new(None));
     {

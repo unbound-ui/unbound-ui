@@ -17,6 +17,19 @@ use crate::types::{FillRule, LineCap, LineJoin, PathIconSource, PathPaint};
 /// 图标图集允许的单边最大物理像素尺寸（超出部分应走外部纹理槽位）。
 pub const MAX_ICON_ATLAS_DIM: u32 = 512;
 
+/// 单份图标 SVG 输入允许的最大字节数（1 MiB），防止恶意超长 SVG 造成解析 DoS。
+const MAX_SVG_INPUT_BYTES: usize = 1024 * 1024;
+/// SVG 语义拆层允许的最大元素嵌套深度，防止极端深层嵌套耗尽堆内存。
+const MAX_SVG_NESTING_DEPTH: usize = 128;
+/// 图标 PNG 压缩输入允许的最大字节数（16 MiB）。
+const MAX_ICON_PNG_INPUT_BYTES: usize = 16 * 1024 * 1024;
+/// 图标 PNG 允许的最大单边尺寸（4096px）。
+const MAX_ICON_PNG_DIM: u32 = 4096;
+/// 图标 PNG 允许的最大像素总数（16M 像素）。
+const MAX_ICON_PNG_PIXELS: usize = 16_000_000;
+/// 图标 PNG 解码输出缓冲最大字节数（64 MiB）。
+const MAX_ICON_PNG_DECODE_BYTES: usize = 64 * 1024 * 1024;
+
 /// 按逻辑边长与窗口缩放倍率计算精确物理像素尺寸（钳制至 `1..=512`）。
 #[must_use]
 pub fn physical_icon_size(logical: f32, scale_factor: f32) -> u32 {
@@ -234,6 +247,7 @@ fn rasterize_svg_pixmap(svg: &str, phys_w: u32, phys_h: u32) -> Option<tiny_skia
         || phys_h == 0
         || phys_w > MAX_ICON_ATLAS_DIM
         || phys_h > MAX_ICON_ATLAS_DIM
+        || svg.len() > MAX_SVG_INPUT_BYTES
         || svg.as_bytes().contains(&0)
     {
         return None;
@@ -271,6 +285,7 @@ pub fn rasterize_svg_r8(svg: &str, phys_w: u32, phys_h: u32) -> Option<Vec<u8>> 
         || phys_h == 0
         || phys_w > MAX_ICON_ATLAS_DIM
         || phys_h > MAX_ICON_ATLAS_DIM
+        || svg.len() > MAX_SVG_INPUT_BYTES
         || svg.as_bytes().contains(&0)
     {
         return None;
@@ -588,12 +603,12 @@ fn split_inline_style(style: &str) -> (PaintKind, PaintKind, String) {
             continue;
         }
         if let Some((k, v)) = trimmed.split_once(':') {
-            let key = k.trim().to_ascii_lowercase();
-            if key == "fill" {
+            let key = k.trim();
+            if key.eq_ignore_ascii_case("fill") {
                 fill = classify_paint_value(v);
                 continue;
             }
-            if key == "stroke" {
+            if key.eq_ignore_ascii_case("stroke") {
                 stroke = classify_paint_value(v);
                 continue;
             }
@@ -624,6 +639,9 @@ fn paint_matches_slot(paint: PaintKind, target: SemanticSlot) -> bool {
     reason = "SVG semantic layer splitter only slices at verified ASCII tag/comment delimiters ('<', '>', '/')"
 )]
 fn build_semantic_layer_svg(svg: &str, target: SemanticSlot) -> (String, bool) {
+    if svg.len() > MAX_SVG_INPUT_BYTES {
+        return (String::new(), false);
+    }
     let mut out = String::with_capacity(svg.len() + 64);
     let mut stack: Vec<InheritedPaint> = Vec::new();
     let mut attrs_buf: Vec<(&str, char, &str)> = Vec::new();
@@ -773,6 +791,9 @@ fn build_semantic_layer_svg(svg: &str, target: SemanticSlot) -> (String, bool) {
         };
 
         if !self_closing {
+            if stack.len() >= MAX_SVG_NESTING_DEPTH {
+                return (String::new(), false);
+            }
             stack.push(effective);
         }
 
@@ -844,10 +865,31 @@ pub fn split_semantic_svg_layers(svg: &str) -> SemanticSvgLayers {
 /// 解码 PNG 字节流为直通 Alpha RGBA8 像素数据。
 #[must_use]
 pub fn decode_png_rgba8(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    if bytes.is_empty() || bytes.len() > MAX_ICON_PNG_INPUT_BYTES {
+        return None;
+    }
+    let limits = png::Limits {
+        bytes: MAX_ICON_PNG_DECODE_BYTES,
+    };
+    let mut decoder = png::Decoder::new_with_limits(Cursor::new(bytes), limits);
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
+    let header = reader.info();
+    if header.width == 0
+        || header.height == 0
+        || header.width > MAX_ICON_PNG_DIM
+        || header.height > MAX_ICON_PNG_DIM
+    {
+        return None;
+    }
+    let header_pixels = (header.width as usize).checked_mul(header.height as usize)?;
+    if header_pixels > MAX_ICON_PNG_PIXELS {
+        return None;
+    }
     let buf_size = reader.output_buffer_size()?;
+    if buf_size > MAX_ICON_PNG_DECODE_BYTES {
+        return None;
+    }
     let mut raw = vec![0u8; buf_size];
     let info = reader.next_frame(&mut raw).ok()?;
     let w = info.width;
@@ -926,17 +968,26 @@ pub fn resize_rgba8_bilinear(
     let max_y = (src_h - 1) as f32;
     const INV_255: f32 = 1.0 / 255.0;
 
+    // 预计算水平方向双线性采样点与权重，避免内层循环按像素重复计算浮点坐标。
+    let x_taps: Vec<(usize, usize, f32)> = (0..dw)
+        .map(|x| {
+            let fx = ((x as f32 + 0.5) * scale_x - 0.5).clamp(0.0, max_x);
+            let x0 = fx.floor() as usize;
+            let x1 = (x0 + 1).min(sw - 1);
+            let wx = fx - x0 as f32;
+            (x0, x1, wx)
+        })
+        .collect();
+
     for y in 0..dh {
         let fy = ((y as f32 + 0.5) * scale_y - 0.5).clamp(0.0, max_y);
         let y0 = fy.floor() as usize;
         let y1 = (y0 + 1).min(sh - 1);
         let wy = fy - y0 as f32;
+        let inv_wy = 1.0 - wy;
 
-        for x in 0..dw {
-            let fx = ((x as f32 + 0.5) * scale_x - 0.5).clamp(0.0, max_x);
-            let x0 = fx.floor() as usize;
-            let x1 = (x0 + 1).min(sw - 1);
-            let wx = fx - x0 as f32;
+        for (x, &(x0, x1, wx)) in x_taps.iter().enumerate() {
+            let inv_wx = 1.0 - wx;
 
             let sample = |sx: usize, sy: usize| -> [f32; 4] {
                 let i = (sy * sw + sx) * 4;
@@ -955,9 +1006,9 @@ pub fn resize_rgba8_bilinear(
             let p01 = sample(x0, y1);
             let p11 = sample(x1, y1);
 
-            let w00 = (1.0 - wx) * (1.0 - wy);
-            let w10 = wx * (1.0 - wy);
-            let w01 = (1.0 - wx) * wy;
+            let w00 = inv_wx * inv_wy;
+            let w10 = wx * inv_wy;
+            let w01 = inv_wx * wy;
             let w11 = wx * wy;
 
             let pm_r = p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11;
@@ -975,4 +1026,83 @@ pub fn resize_rgba8_bilinear(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn svg_rasterizer_and_splitter_reject_oversized_and_deeply_nested_inputs() {
+        // 超过 1 MiB 上限的 SVG 必须被快速拒绝。
+        let mut huge_svg = String::with_capacity(MAX_SVG_INPUT_BYTES + 128);
+        huge_svg.push_str(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">"#);
+        while huge_svg.len() <= MAX_SVG_INPUT_BYTES {
+            huge_svg.push_str(r#"<path d="M0 0h1v1z"/>"#);
+        }
+        huge_svg.push_str("</svg>");
+        assert!(rasterize_svg_r8(&huge_svg, 24, 24).is_none());
+        assert!(rasterize_svg_rgba8(&huge_svg, 24, 24).is_none());
+        let layers = split_semantic_svg_layers(&huge_svg);
+        assert!(layers.primary.is_empty());
+        assert!(layers.secondary.is_none());
+
+        // 超过最大嵌套深度的 SVG 在语义拆层时必须安全中止而非无界增长。
+        let mut deep_svg = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg">"#);
+        for _ in 0..=MAX_SVG_NESTING_DEPTH {
+            deep_svg.push_str("<g>");
+        }
+        deep_svg.push_str(r#"<path d="M0 0h1v1z"/>"#);
+        for _ in 0..=MAX_SVG_NESTING_DEPTH {
+            deep_svg.push_str("</g>");
+        }
+        deep_svg.push_str("</svg>");
+        let deep_layers = split_semantic_svg_layers(&deep_svg);
+        assert!(deep_layers.primary.is_empty());
+    }
+
+    #[test]
+    fn decode_png_rgba8_rejects_decompression_bomb_header() {
+        // 构造合法 PNG 签名与 65535x65535 IHDR，验证在分配像素缓冲前即被拒绝。
+        fn crc32(bytes: &[u8]) -> u32 {
+            let mut crc: u32 = 0xFFFF_FFFF;
+            for &b in bytes {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    let mask = (crc & 1).wrapping_neg();
+                    crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+                }
+            }
+            !crc
+        }
+
+        let mut png_bytes = Vec::new();
+        png_bytes.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+        let mut ihdr = Vec::with_capacity(17);
+        ihdr.extend_from_slice(b"IHDR");
+        ihdr.extend_from_slice(&65_535u32.to_be_bytes());
+        ihdr.extend_from_slice(&65_535u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        png_bytes.extend_from_slice(&13u32.to_be_bytes());
+        png_bytes.extend_from_slice(&ihdr);
+        png_bytes.extend_from_slice(&crc32(&ihdr).to_be_bytes());
+        png_bytes.extend_from_slice(&0u32.to_be_bytes());
+        png_bytes.extend_from_slice(b"IDAT");
+        png_bytes.extend_from_slice(&crc32(b"IDAT").to_be_bytes());
+
+        assert!(decode_png_rgba8(&png_bytes).is_none());
+    }
+
+    #[test]
+    fn resize_rgba8_bilinear_preserves_uniform_color_with_precomputed_taps() {
+        let mut src = Vec::with_capacity(4 * 4 * 4);
+        for _ in 0..16 {
+            src.extend_from_slice(&[80, 160, 240, 200]);
+        }
+        let dst = resize_rgba8_bilinear(&src, 4, 4, 6, 6);
+        assert_eq!(dst.len(), 6 * 6 * 4);
+        for px in dst.chunks_exact(4) {
+            assert_eq!(px, [80, 160, 240, 200]);
+        }
+    }
 }

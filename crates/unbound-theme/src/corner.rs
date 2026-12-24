@@ -341,7 +341,8 @@ impl CornerContext {
         if exempt {
             safe
         } else {
-            safe * self.settings.effective_radius_scale()
+            let scaled = safe * self.settings.effective_radius_scale();
+            if scaled.is_finite() { scaled } else { f32::MAX }
         }
     }
 
@@ -838,5 +839,9 @@ mod tests {
             generous.resolve_concentric_inner_from_scaled(outer, [12.0; 4], child, fallback_base);
         assert_eq!(r_from_scaled.radii, [9.0, 9.0, 6.0, 6.0]);
         assert!((r_from_scaled.corner_n - CORNER_N_IOS_SQUIRCLE).abs() < 1e-6);
+
+        // 极端有限半径在 Generous (1.5x) 放大下不得溢出为 Inf。
+        let overflow_radius = generous.resolve_radius(f32::MAX, false);
+        assert!(overflow_radius.is_finite() && overflow_radius > 0.0);
     }
 }

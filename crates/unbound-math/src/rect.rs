@@ -206,12 +206,13 @@ impl Rect {
         if !by.is_finite() {
             return *self;
         }
-        Rect::new(
+        let out = Rect::new(
             self.origin.x - by,
             self.origin.y - by,
             self.size.x + by * 2.0,
             self.size.y + by * 2.0,
-        )
+        );
+        if out.is_finite() { out } else { *self }
     }
 
     #[inline]
@@ -443,6 +444,9 @@ mod tests {
 
         assert_eq!(valid.inflate(f32::NAN), valid);
         assert_eq!(valid.inflate(f32::INFINITY), valid);
+        // 极大有限扩张量导致 by * 2.0 溢出为 Inf 时应安全回退原矩形。
+        assert_eq!(valid.inflate(f32::MAX), valid);
+        assert_eq!(valid.inset(f32::MAX), valid);
 
         let projected = project_rounded_radii(
             valid,

@@ -414,7 +414,7 @@ impl RigLayerMotion {
     /// 设置相对整体进度的相位起始偏移（自动钳制于 `0.0..=0.5`）。
     #[must_use]
     pub const fn with_phase_offset(mut self, phase_offset: f32) -> Self {
-        self.phase_offset = if phase_offset < 0.0 {
+        self.phase_offset = if phase_offset.is_nan() || phase_offset < 0.0 {
             0.0
         } else if phase_offset > 0.5 {
             0.5
@@ -492,7 +492,11 @@ impl RigLayerMotion {
         if p <= 0.0 {
             return RigLayerSample::IDENTITY;
         }
-        let offset = self.phase_offset.clamp(0.0, 0.5);
+        let offset = if self.phase_offset.is_finite() {
+            self.phase_offset.clamp(0.0, 0.5)
+        } else {
+            0.0
+        };
         let local_u = if offset > 0.0 {
             if p <= offset {
                 return RigLayerSample::IDENTITY;
@@ -507,17 +511,21 @@ impl RigLayerMotion {
         }
 
         let w = self.waveform.sample(local_u);
-        if w.abs() <= IconLayerTransform::IDENTITY_EPSILON {
+        if !w.is_finite() || w.abs() <= IconLayerTransform::IDENTITY_EPSILON {
             return RigLayerSample::IDENTITY;
         }
+        let finite_or = |v: f32, fallback: f32| if v.is_finite() { v } else { fallback };
         let transform = IconLayerTransform {
-            translate: Vec2::new(self.translate_peak.x * w, self.translate_peak.y * w),
-            rotation_rad: self.rotation_peak_rad * w,
-            scale_xy: Vec2::new(
-                1.0 + self.scale_delta_peak.x * w,
-                1.0 + self.scale_delta_peak.y * w,
+            translate: Vec2::new(
+                finite_or(self.translate_peak.x * w, 0.0),
+                finite_or(self.translate_peak.y * w, 0.0),
             ),
-            pivot: self.pivot,
+            rotation_rad: finite_or(self.rotation_peak_rad * w, 0.0),
+            scale_xy: Vec2::new(
+                finite_or(1.0 + self.scale_delta_peak.x * w, 1.0),
+                finite_or(1.0 + self.scale_delta_peak.y * w, 1.0),
+            ),
+            pivot: Vec2::new(finite_or(self.pivot.x, 0.5), finite_or(self.pivot.y, 0.5)),
         };
         let opacity_mul = sanitize_opacity_mul(1.0 + self.opacity_delta_peak * w);
         RigLayerSample {
@@ -3018,5 +3026,26 @@ mod tests {
 
         let rig_moderate_2 = CustomIconRig::new(vec![layer]).with_duration(DurationToken::Moderate);
         assert_eq!(rig_moderate, rig_moderate_2);
+    }
+
+    #[test]
+    fn rig_layer_motion_sanitizes_nan_phase_offset_and_non_finite_peaks() {
+        let motion = RigLayerMotion::new()
+            .with_translate(Vec2::new(f32::NAN, f32::INFINITY))
+            .with_rotation_rad(f32::NEG_INFINITY)
+            .with_scale_delta(Vec2::new(f32::NAN, f32::INFINITY))
+            .with_pivot(Vec2::new(f32::NAN, f32::INFINITY))
+            .with_phase_offset(f32::NAN);
+
+        assert_eq!(motion.phase_offset, 0.0);
+        let sample = motion.evaluate_sample(0.5);
+        assert!(sample.transform.translate.x.is_finite());
+        assert!(sample.transform.translate.y.is_finite());
+        assert!(sample.transform.rotation_rad.is_finite());
+        assert!(sample.transform.scale_xy.x.is_finite());
+        assert!(sample.transform.scale_xy.y.is_finite());
+        assert!(sample.transform.pivot.x.is_finite());
+        assert!(sample.transform.pivot.y.is_finite());
+        assert!(sample.opacity_mul.is_finite());
     }
 }

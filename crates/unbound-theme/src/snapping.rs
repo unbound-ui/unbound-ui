@@ -71,7 +71,18 @@ pub fn snap_error(world: f32, camera: f32, zoom: f32, half_viewport: f32) -> f32
 ///
 #[must_use]
 pub fn jitter(world: f32, camera: f32, zoom: f32, half_viewport: f32) -> f32 {
+    if !world.is_finite()
+        || !camera.is_finite()
+        || !zoom.is_finite()
+        || zoom <= 0.0
+        || !half_viewport.is_finite()
+    {
+        return 0.0;
+    }
     let base = snap_screen(edge_screen(world, camera, zoom, half_viewport));
+    if !base.is_finite() {
+        return 0.0;
+    }
     let mut worst = 0.0f32;
     // 相机移动整整一个像素时，边缘移动不得超过一像素；亚像素移动时边缘必须纹丝不动。
     //
@@ -83,7 +94,9 @@ pub fn jitter(world: f32, camera: f32, zoom: f32, half_viewport: f32) -> f32 {
             zoom,
             half_viewport,
         ));
-        worst = worst.max((moved - base).abs());
+        if moved.is_finite() {
+            worst = worst.max((moved - base).abs());
+        }
     }
     worst
 }
@@ -158,5 +171,14 @@ mod tests {
         let a = edge_screen(0.0, 0.0, MAX_ZOOM, 256.0);
         let b = edge_screen(0.0, 1.0 / MAX_ZOOM, MAX_ZOOM, 256.0);
         assert!((a - b - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn jitter_handles_zero_negative_and_non_finite_zoom_safely() {
+        assert_eq!(jitter(123.0, 0.0, 0.0, 256.0), 0.0);
+        assert_eq!(jitter(123.0, 0.0, -2.0, 256.0), 0.0);
+        assert_eq!(jitter(123.0, 0.0, f32::NAN, 256.0), 0.0);
+        assert_eq!(jitter(123.0, 0.0, f32::INFINITY, 256.0), 0.0);
+        assert_eq!(jitter(f32::NAN, 0.0, 1.0, 256.0), 0.0);
     }
 }
