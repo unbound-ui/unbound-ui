@@ -64,7 +64,9 @@ impl TextureDesc {
     /// 纹理占用的字节大小。
     #[must_use]
     pub const fn byte_size(self) -> u64 {
-        self.width as u64 * self.height as u64 * self.format.bytes_per_pixel() as u64
+        (self.width as u64)
+            .saturating_mul(self.height as u64)
+            .saturating_mul(self.format.bytes_per_pixel() as u64)
     }
 
     /// 当描述表示一个可用纹理时返回 true。
@@ -95,6 +97,8 @@ pub struct OffscreenPool {
     free: VecDeque<u32>,
     /// 使用中的槽位及其纹理描述。
     live: FxHashMap<u32, TextureDesc>,
+    /// 活跃纹理描述到槽位的反向索引，支持 O(1) 复用查询。
+    live_by_desc: FxHashMap<TextureDesc, u32>,
     /// 槽位被复用（而非新建）的次数。
     reuses: u64,
     /// 空闲槽位被*不同*描述重新占用的次数。
@@ -114,44 +118,47 @@ impl OffscreenPool {
 
     /// 获取匹配 `desc` 的渲染目标。
     ///
-    /// 优先复用描述相同的现有活跃槽位；否则认领空闲槽位或新建槽位。
+    /// 优先复用描述相同的现有活跃槽位或空闲槽位；否则认领最早空闲槽位或新建槽位。
     ///
     pub fn acquire(&mut self, desc: TextureDesc) -> PooledTexture {
-        // 描述相同的活跃槽位可直接共享复用。
-        if let Some((slot, existing)) = self
-            .live
-            .iter()
-            .find(|(_, existing)| **existing == desc)
-            .map(|(slot, existing)| (*slot, *existing))
-        {
+        // 描述相同的活跃槽位可直接共享复用（O(1) 反向索引查询）。
+        if let Some(&slot) = self.live_by_desc.get(&desc) {
             self.reuses += 1;
-            return PooledTexture {
-                slot,
-                desc: existing,
-            };
+            return PooledTexture { slot, desc };
+        }
+        // 优先从空闲队列中认领规格完全匹配的槽位，避免跨帧乱序释放/获取触发无效重绑。
+        if let Some(pos) = self
+            .free
+            .iter()
+            .position(|&slot| self.slots[slot as usize] == Some(desc))
+        {
+            let slot = self.free.remove(pos).unwrap_or_default();
+            self.reuses += 1;
+            self.live.insert(slot, desc);
+            self.live_by_desc.insert(desc, slot);
+            return PooledTexture { slot, desc };
         }
         let slot = match self.free.pop_front() {
             Some(slot) => {
                 let previous = self.slots[slot as usize];
-                if previous == Some(desc) {
-                    // 图像规格未变，无需重建。
-                    self.reuses += 1;
-                } else {
-                    // 槽位规格变化，旧图像作废。
-                    self.rebinds += 1;
-                }
-                self.bytes -= previous.map_or(0, |old| old.byte_size());
+                // 走到此处说明空闲队列中无完全匹配项，槽位规格发生变化，旧图像作废。
+                self.rebinds += 1;
+                self.bytes = self
+                    .bytes
+                    .saturating_sub(previous.map_or(0, TextureDesc::byte_size));
                 self.slots[slot as usize] = Some(desc);
-                self.bytes += desc.byte_size();
+                self.bytes = self.bytes.saturating_add(desc.byte_size());
                 self.live.insert(slot, desc);
+                self.live_by_desc.insert(desc, slot);
                 slot
             }
             None => {
                 let slot = self.slots.len() as u32;
                 self.slots.push(Some(desc));
                 self.live.insert(slot, desc);
+                self.live_by_desc.insert(desc, slot);
                 self.creations += 1;
-                self.bytes += desc.byte_size();
+                self.bytes = self.bytes.saturating_add(desc.byte_size());
                 slot
             }
         };
@@ -160,7 +167,8 @@ impl OffscreenPool {
 
     /// 释放一个渲染目标。
     pub fn release(&mut self, texture: PooledTexture) {
-        if self.live.remove(&texture.slot).is_some() {
+        if let Some(desc) = self.live.remove(&texture.slot) {
+            self.live_by_desc.remove(&desc);
             self.free.push_back(texture.slot);
         }
     }
@@ -223,21 +231,32 @@ pub fn gaussian_kernel(radius: u32) -> Vec<f32> {
         return vec![1.0];
     }
     // 经典的 3 次盒式近似高斯使用 `radius / 3` 的 sigma；下方小核即采样自该高斯分布。
-    //
     let sigma = f64::from(radius) / 3.0;
-    let size = (radius as usize) * 2 + 1;
-    let mut weights = Vec::with_capacity(size);
-    let mut sum = 0.0f64;
-    for offset in -(radius as i32)..=(radius as i32) {
-        let x = f64::from(offset);
-        let value = (-(x * x) / (2.0 * sigma * sigma)).exp();
-        weights.push(value);
-        sum += value;
+    let inv_two_sigma_sq = 1.0 / (2.0 * sigma * sigma);
+    let r = radius as usize;
+    let size = r * 2 + 1;
+    let mut kernel = vec![0.0f32; size];
+
+    // 利用偶对称性仅计算半边 `0..=radius`，避免中间 Vec<f64> 分配并减半 exp() 调用。
+    kernel[r] = 1.0;
+    let mut sum = 1.0f64;
+    for d in 1..=r {
+        let x = d as f64;
+        let value = (-(x * x) * inv_two_sigma_sq).exp();
+        let w = value as f32;
+        kernel[r - d] = w;
+        kernel[r + d] = w;
+        sum += 2.0 * value;
     }
-    weights
-        .into_iter()
-        .map(|weight| (weight / sum) as f32)
-        .collect()
+
+    let inv_sum = 1.0 / sum;
+    kernel[r] = (f64::from(kernel[r]) * inv_sum) as f32;
+    for d in 1..=r {
+        let normalized = (f64::from(kernel[r + d]) * inv_sum) as f32;
+        kernel[r - d] = normalized;
+        kernel[r + d] = normalized;
+    }
+    kernel
 }
 
 /// 将小高斯模糊扩展为大范围模糊所需的盒式模糊 Pass 数。
@@ -249,13 +268,7 @@ pub fn box_blur_passes(radius: u32) -> u32 {
     if radius == 0 {
         return 0;
     }
-    let mut passes = 0;
-    let mut r = radius;
-    while r > 1 {
-        r /= 2;
-        passes += 1;
-    }
-    passes.max(1)
+    radius.ilog2().max(1)
 }
 
 /// 卷积核的总权重；必须等于 1。
@@ -321,6 +334,37 @@ mod tests {
     }
 
     #[test]
+    fn out_of_order_release_and_reacquire_prefers_exact_free_match() {
+        let mut pool = OffscreenPool::new();
+        let full = TextureDesc::new(1920, 1080, TextureFormat::Rgba8);
+        let half = TextureDesc::new(960, 540, TextureFormat::Rgba16f);
+
+        let a = pool.acquire(full);
+        let b = pool.acquire(half);
+        pool.release(a);
+        pool.release(b);
+        // 反向释放后再按相反顺序获取，应精准复用各自原槽位且零重绑。
+        let b2 = pool.acquire(half);
+        let a2 = pool.acquire(full);
+        assert_eq!(b2.slot, b.slot);
+        assert_eq!(a2.slot, a.slot);
+        assert_eq!(pool.creation_count(), 2);
+        assert_eq!(pool.reuse_count(), 2);
+        assert_eq!(pool.rebind_count(), 0);
+
+        // 重复释放同一槽位应保持幂等。
+        pool.release(a2);
+        pool.release(a2);
+        assert_eq!(pool.live_count(), 1);
+    }
+
+    #[test]
+    fn texture_desc_byte_size_saturates_without_overflow() {
+        let huge = TextureDesc::new(u32::MAX, u32::MAX, TextureFormat::Rgba16f);
+        assert_eq!(huge.byte_size(), u64::MAX);
+    }
+
+    #[test]
     fn the_gaussian_kernel_is_normalised() {
         for radius in [1u32, 2, 4, 8, 16] {
             let kernel = gaussian_kernel(radius);
@@ -350,7 +394,12 @@ mod tests {
 
     #[test]
     fn the_box_blur_pass_count_grows_with_the_radius() {
-        assert!(box_blur_passes(64) >= 6);
-        assert!(box_blur_passes(1) >= 1);
+        assert_eq!(box_blur_passes(1), 1);
+        assert_eq!(box_blur_passes(2), 1);
+        assert_eq!(box_blur_passes(3), 1);
+        assert_eq!(box_blur_passes(4), 2);
+        assert_eq!(box_blur_passes(7), 2);
+        assert_eq!(box_blur_passes(8), 3);
+        assert_eq!(box_blur_passes(64), 6);
     }
 }

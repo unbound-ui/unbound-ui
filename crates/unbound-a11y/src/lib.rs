@@ -163,7 +163,15 @@ impl A11yActions {
             A11yAction::SetScrollOffset,
             A11yAction::SetSequentialFocusNavigationStartingPoint,
         ];
-        ALL.into_iter().filter(move |a| self.contains(*a))
+        let mut bits = self.0 & ((1u32 << ALL.len()) - 1);
+        core::iter::from_fn(move || {
+            if bits == 0 {
+                return None;
+            }
+            let index = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            ALL.get(index).copied()
+        })
     }
 }
 
@@ -543,12 +551,12 @@ impl A11yNode {
         let mut node = Node::new(self.role);
         node.set_bounds(accesskit::Rect::from_origin_size(
             accesskit::Point::new(
-                f64::from(self.bounds.origin.x) * scale,
-                f64::from(self.bounds.origin.y) * scale,
+                sanitize_finite_coord(self.bounds.origin.x) * scale,
+                sanitize_finite_coord(self.bounds.origin.y) * scale,
             ),
             accesskit::Size::new(
-                f64::from(self.bounds.size.x.max(0.0)) * scale,
-                f64::from(self.bounds.size.y.max(0.0)) * scale,
+                sanitize_finite_extent(self.bounds.size.x) * scale,
+                sanitize_finite_extent(self.bounds.size.y) * scale,
             ),
         ));
         if !self.label.is_empty() {
@@ -1200,6 +1208,26 @@ fn normalize_scale_factor(scale_factor: f32) -> f64 {
     }
 }
 
+/// 将外部传入的逻辑坐标归一为有限浮点值，避免 NaN/Infinity 污染无障碍包围盒。
+#[inline]
+fn sanitize_finite_coord(value: f32) -> f64 {
+    if value.is_finite() {
+        f64::from(value)
+    } else {
+        0.0
+    }
+}
+
+/// 将外部传入的逻辑尺寸归一为非负有限浮点值。
+#[inline]
+fn sanitize_finite_extent(value: f32) -> f64 {
+    if value.is_finite() && value > 0.0 {
+        f64::from(value)
+    } else {
+        0.0
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Semantics {
     nodes: FxHashMap<u64, A11yNode>,
@@ -1304,7 +1332,7 @@ impl Semantics {
 
     /// 显式标记节点在本帧仍然存活（无需重写节点属性）。
     pub fn mark_frame_alive(&mut self, id: u64) {
-        if self.frame_tracking {
+        if self.frame_tracking && self.nodes.contains_key(&id) {
             self.frame_seen.insert(id);
         }
     }
@@ -1324,7 +1352,22 @@ impl Semantics {
     /// 回填或更新根 `Role::Window` 节点的窗口标题与窗口逻辑尺寸（仅在元数据变化时标脏）。
     pub fn set_root_window_metadata(&mut self, title: impl Into<String>, logical_size: (f32, f32)) {
         let title = title.into();
-        let bounds = Rect::new(0.0, 0.0, logical_size.0.max(0.0), logical_size.1.max(0.0));
+        self.set_root_window_metadata_str(&title, logical_size);
+    }
+
+    /// 无分配地按 `&str` 回填或更新根窗口元数据，避免每帧导出时构造临时 `String`。
+    fn set_root_window_metadata_str(&mut self, title: &str, logical_size: (f32, f32)) {
+        let width = if logical_size.0.is_finite() && logical_size.0 > 0.0 {
+            logical_size.0
+        } else {
+            0.0
+        };
+        let height = if logical_size.1.is_finite() && logical_size.1 > 0.0 {
+            logical_size.1
+        } else {
+            0.0
+        };
+        let bounds = Rect::new(0.0, 0.0, width, height);
         if self.frame_tracking {
             self.frame_seen.insert(self.root);
         }
@@ -1334,7 +1377,8 @@ impl Semantics {
                 || existing.bounds != bounds;
             if changed {
                 existing.role = Role::Window;
-                existing.label = title;
+                existing.label.clear();
+                existing.label.push_str(title);
                 existing.bounds = bounds;
                 self.dirty.insert(self.root);
             }
@@ -1461,16 +1505,61 @@ impl Semantics {
         {
             return;
         }
-        let mut accepted: Vec<u64> = Vec::with_capacity(children.len());
-        for child in children {
-            if accepted.contains(child) {
-                continue;
+
+        // 沿父链一次收集 `parent` 及其所有祖先，避免对每个子节点重复做 O(depth) 环检测。
+        let mut inline_ancestors = [0u64; 32];
+        let mut inline_len = 1usize;
+        inline_ancestors[0] = parent;
+        let mut overflow_ancestors: Vec<u64> = Vec::new();
+        let mut chain_corrupted = false;
+        {
+            let mut current = self.parents.get(&parent).copied();
+            let mut guard = 0usize;
+            while let Some(node_id) = current {
+                guard += 1;
+                if guard > MAX_TREE_DEPTH {
+                    chain_corrupted = true;
+                    break;
+                }
+                if inline_len < inline_ancestors.len() {
+                    inline_ancestors[inline_len] = node_id;
+                    inline_len += 1;
+                } else {
+                    overflow_ancestors.push(node_id);
+                }
+                current = self.parents.get(&node_id).copied();
             }
-            if self.would_create_cycle(*child, parent) {
-                continue;
-            }
-            accepted.push(*child);
         }
+        let is_ancestor = |candidate: u64| -> bool {
+            inline_ancestors[..inline_len].contains(&candidate)
+                || overflow_ancestors.contains(&candidate)
+        };
+
+        let mut accepted: Vec<u64> =
+            Vec::with_capacity(if chain_corrupted { 0 } else { children.len() });
+        // 小列表直接线性去重零哈希分配，大列表切换 FxHashSet 将 O(n^2) 降为 O(n)。
+        let mut accepted_set: Option<FxHashSet<u64>> = None;
+        if !chain_corrupted {
+            if children.len() > 16 {
+                let mut set =
+                    FxHashSet::with_capacity_and_hasher(children.len(), Default::default());
+                for &child in children {
+                    if is_ancestor(child) || !set.insert(child) {
+                        continue;
+                    }
+                    accepted.push(child);
+                }
+                accepted_set = Some(set);
+            } else {
+                for &child in children {
+                    if is_ancestor(child) || accepted.contains(&child) {
+                        continue;
+                    }
+                    accepted.push(child);
+                }
+            }
+        }
+
         if self.children_of(parent) == accepted.as_slice()
             && accepted
                 .iter()
@@ -1478,34 +1567,37 @@ impl Semantics {
         {
             return;
         }
-        let previous = self.children.get(&parent).cloned().unwrap_or_default();
-        if previous.as_slice() == children
-            && children
-                .iter()
-                .all(|child| self.parents.get(child) == Some(&parent))
-        {
-            return;
-        }
-        for old in &previous {
-            if !accepted.contains(old) {
-                self.parents.remove(old);
+
+        // 直接摘取旧子节点列表，避免克隆整个 Vec。
+        if let Some(previous) = self.children.remove(&parent) {
+            for old in &previous {
+                let kept = match &accepted_set {
+                    Some(set) => set.contains(old),
+                    None => accepted.contains(old),
+                };
+                if !kept {
+                    self.parents.remove(old);
+                }
             }
         }
-        for child in &accepted {
+
+        for &child in &accepted {
             // 在父节点间移动节点时必须将其从旧列表中移除：
             // 否则 AccessKit 读取方会看到重复的子节点。
-            if let Some(old) = self.parents.get(child).copied() {
+            if let Some(old) = self.parents.get(&child).copied() {
                 if old != parent {
                     if let Some(list) = self.children.get_mut(&old) {
-                        list.retain(|c| c != child);
+                        list.retain(|c| *c != child);
                     }
                     self.dirty.insert(old);
                     self.structural.insert(old);
                 }
             }
-            self.parents.insert(*child, parent);
+            self.parents.insert(child, parent);
         }
-        self.children.insert(parent, accepted);
+        if !accepted.is_empty() {
+            self.children.insert(parent, accepted);
+        }
         self.dirty.insert(parent);
         self.structural.insert(parent);
     }
@@ -1527,14 +1619,6 @@ impl Semantics {
         }
         // 目标父节点不存在时拒绝摘离，防止子节点从根节点脱钩后沦为不可达孤立节点。
         if parent != self.root && !self.nodes.contains_key(&parent) {
-            return;
-        }
-        if self.parents.get(&child) == Some(&parent)
-            && self
-                .children
-                .get(&parent)
-                .is_some_and(|list| list.contains(&child))
-        {
             return;
         }
         if let Some(old) = self.parents.get(&child).copied() {
@@ -1689,22 +1773,33 @@ impl Semantics {
     /// [`Self::sync_focus`] / [`Self::set_focus`] 单向同步。
     pub fn remove(&mut self, id: u64) {
         let parent = self.parent_of(id);
-        let mut stack = vec![id];
-        let mut seen = FxHashSet::default();
-        while let Some(current) = stack.pop() {
-            if !seen.insert(current) {
-                // 子树里出现环：停止展开，避免无限增长。
-                continue;
+        // 叶子节点快速路径：无子节点时直接删除，避免为常见单节点清扫分配 Vec 与 FxHashSet。
+        let first_children = self.children.remove(&id);
+        self.nodes.remove(&id);
+        self.frame_seen.remove(&id);
+        self.dirty.remove(&id);
+        self.structural.remove(&id);
+        self.removed.insert(id);
+        self.parents.remove(&id);
+
+        if let Some(mut stack) = first_children.filter(|children| !children.is_empty()) {
+            let mut seen = FxHashSet::with_capacity_and_hasher(stack.len() + 1, Default::default());
+            seen.insert(id);
+            while let Some(current) = stack.pop() {
+                if !seen.insert(current) {
+                    // 子树里出现环：停止展开，避免无限增长。
+                    continue;
+                }
+                if let Some(children) = self.children.remove(&current) {
+                    stack.extend(children);
+                }
+                self.nodes.remove(&current);
+                self.frame_seen.remove(&current);
+                self.dirty.remove(&current);
+                self.structural.remove(&current);
+                self.removed.insert(current);
+                self.parents.remove(&current);
             }
-            if let Some(children) = self.children.remove(&current) {
-                stack.extend(children);
-            }
-            self.nodes.remove(&current);
-            self.frame_seen.remove(&current);
-            self.dirty.remove(&current);
-            self.structural.remove(&current);
-            self.removed.insert(current);
-            self.parents.remove(&current);
         }
         if let Some(parent) = parent {
             if let Some(children) = self.children.get_mut(&parent) {
@@ -1735,9 +1830,18 @@ impl Semantics {
     /// 依然有界。Agent 框架跑在宿主进程里，一个无界的收集足以把整机拖死。
     #[must_use]
     pub fn descendants(&self, id: u64) -> Vec<u64> {
-        let mut out = Vec::new();
-        let mut seen = FxHashSet::default();
-        let mut stack = vec![id];
+        if !self.nodes.contains_key(&id) {
+            return Vec::new();
+        }
+        let direct_children = self.children_of(id);
+        if direct_children.is_empty() {
+            return vec![id];
+        }
+        let mut out = Vec::with_capacity(direct_children.len() + 1);
+        let mut seen =
+            FxHashSet::with_capacity_and_hasher(direct_children.len() + 1, Default::default());
+        let mut stack = Vec::with_capacity(direct_children.len() + 1);
+        stack.push(id);
         while let Some(current) = stack.pop() {
             if !self.nodes.contains_key(&current) {
                 continue;
@@ -1795,35 +1899,45 @@ impl Semantics {
     /// - 存在有效活动模态根时，在通往模态根的路径上仅保留指向模态根的分支，裁剪背景兄弟子树；
     /// - 返回自顶向下的可达节点顺序、可达集合、每个节点的洁净子列表、树内父指针及生效模态根。
     fn collect_reachable_snapshot(&self) -> ReachableSnapshot {
-        let mut order = Vec::new();
-        let mut reachable = FxHashSet::default();
-        let mut clean_children: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
-        let mut parent_in_tree: FxHashMap<u64, u64> = FxHashMap::default();
-
         if self.nodes.is_empty() {
             return ReachableSnapshot {
-                order,
-                reachable,
-                clean_children,
-                parent_in_tree,
+                order: Vec::new(),
+                reachable: FxHashSet::default(),
+                clean_children: FxHashMap::default(),
+                parent_in_tree: FxHashMap::default(),
                 effective_modal_root: None,
             };
         }
+
+        let cap = self.nodes.len().saturating_add(1);
+        let mut order = Vec::with_capacity(cap);
+        let mut reachable = FxHashSet::with_capacity_and_hasher(cap, Default::default());
+        let mut clean_children: FxHashMap<u64, Vec<u64>> =
+            FxHashMap::with_capacity_and_hasher(self.children.len(), Default::default());
+        let mut parent_in_tree: FxHashMap<u64, u64> =
+            FxHashMap::with_capacity_and_hasher(cap, Default::default());
 
         let modal_path = self
             .active_modal_root
             .and_then(|modal_root| self.resolve_modal_ancestor_path(modal_root));
         let effective_modal_root = modal_path.as_ref().and(self.active_modal_root);
 
-        let mut queue = std::collections::VecDeque::new();
+        let mut queue = std::collections::VecDeque::with_capacity(cap.min(256));
         reachable.insert(self.root);
         queue.push_back(self.root);
 
         while let Some(id) = queue.pop_front() {
             order.push(id);
             let raw_children = self.children_of(id);
+            if raw_children.is_empty() {
+                continue;
+            }
             let required_child = modal_path.as_ref().and_then(|path| path.get(&id).copied());
-            let mut valid = Vec::with_capacity(raw_children.len());
+            let mut valid = Vec::with_capacity(if required_child.is_some() {
+                1
+            } else {
+                raw_children.len()
+            });
             for &child in raw_children {
                 if required_child.is_some_and(|required| required != child) {
                     continue;
@@ -1838,7 +1952,9 @@ impl Semantics {
                 parent_in_tree.insert(child, id);
                 queue.push_back(child);
             }
-            clean_children.insert(id, valid);
+            if !valid.is_empty() {
+                clean_children.insert(id, valid);
+            }
         }
 
         ReachableSnapshot {
@@ -1865,7 +1981,7 @@ impl Semantics {
         window_title: &str,
         logical_size: (f32, f32),
     ) -> Option<TreeUpdate> {
-        self.set_root_window_metadata(window_title, logical_size);
+        self.set_root_window_metadata_str(window_title, logical_size);
         self.take_update_scaled(scale_factor)
     }
 
@@ -1905,18 +2021,20 @@ impl Semantics {
             if !self.published.contains(&self.focus) {
                 self.focus = self.root;
             }
-            let fallback_root = A11yNode::new(Role::Window, String::new(), Rect::ZERO);
+            let mut fallback_root: Option<A11yNode> = None;
             let mut nodes = Vec::with_capacity(self.dirty.len());
             let mut valid_children: Vec<u64> = Vec::new();
             for id in self.dirty.drain() {
                 if !self.published.contains(&id) {
                     continue;
                 }
-                let node = self
-                    .nodes
-                    .get(&id)
-                    .or_else(|| (id == self.root).then_some(&fallback_root));
-                let Some(node) = node else {
+                let node = if let Some(node) = self.nodes.get(&id) {
+                    node
+                } else if id == self.root {
+                    fallback_root.get_or_insert_with(|| {
+                        A11yNode::new(Role::Window, String::new(), Rect::ZERO)
+                    })
+                } else {
                     continue;
                 };
                 let raw_children = self.children.get(&id).map_or(&[][..], Vec::as_slice);
@@ -1966,7 +2084,10 @@ impl Semantics {
         let ids: Vec<u64> = if first || scale_changed {
             reachable_order
         } else {
-            let mut emit_set: FxHashSet<u64> = FxHashSet::default();
+            let mut emit_set: FxHashSet<u64> = FxHashSet::with_capacity_and_hasher(
+                self.dirty.len().saturating_add(self.structural.len()),
+                Default::default(),
+            );
             for &id in &self.dirty {
                 if reachable_set.contains(&id) {
                     emit_set.insert(id);
@@ -2034,21 +2155,23 @@ impl Semantics {
 
         // 当调用方尚未显式 upsert 根节点但已插入子节点时，合成隐式窗口根，
         // 保证生成的 TreeUpdate 始终自带合法根节点且不破坏增量桥接行为。
-        let fallback_root = A11yNode::new(Role::Window, String::new(), Rect::ZERO);
+        let mut fallback_root: Option<A11yNode> = None;
         let mut nodes = Vec::with_capacity(ids.len());
         for id in ids {
-            let node = self
-                .nodes
-                .get(&id)
-                .or_else(|| (id == self.root).then_some(&fallback_root));
-            if let Some(node) = node {
-                let children = clean_children.get(&id).map_or(&[][..], Vec::as_slice);
-                let mut accesskit_node = node.to_accesskit_scaled(children, scale);
-                if effective_modal_root == Some(id) {
-                    accesskit_node.set_modal();
-                }
-                nodes.push((NodeId(id), accesskit_node));
+            let node = if let Some(node) = self.nodes.get(&id) {
+                node
+            } else if id == self.root {
+                fallback_root
+                    .get_or_insert_with(|| A11yNode::new(Role::Window, String::new(), Rect::ZERO))
+            } else {
+                continue;
+            };
+            let children = clean_children.get(&id).map_or(&[][..], Vec::as_slice);
+            let mut accesskit_node = node.to_accesskit_scaled(children, scale);
+            if effective_modal_root == Some(id) {
+                accesskit_node.set_modal();
             }
+            nodes.push((NodeId(id), accesskit_node));
         }
 
         let tree = if first {
@@ -2074,31 +2197,46 @@ impl Semantics {
     /// 无需第二套自省 API 即可定位问题节点。
     #[must_use]
     pub fn path(&self, id: u64) -> String {
-        let mut segments = Vec::new();
+        use core::fmt::Write as _;
+
+        const MAX_PATH_SEGMENTS: usize = 64;
+        let mut chain = [0u64; MAX_PATH_SEGMENTS];
+        let mut len = 0usize;
+        let mut truncated = false;
         let mut current = Some(id);
-        let mut guard = 0;
         while let Some(node_id) = current {
-            guard += 1;
-            if guard > 64 {
-                segments.push("...".to_owned());
+            if len == MAX_PATH_SEGMENTS {
+                truncated = true;
                 break;
             }
-            let segment = match self.nodes.get(&node_id) {
-                Some(node) => {
-                    let role = format!("{:?}", node.role);
-                    if node.label.is_empty() {
-                        role
-                    } else {
-                        format!("{role} \"{}\"", node.label)
-                    }
-                }
-                None => format!("#{node_id}"),
-            };
-            segments.push(segment);
+            chain[len] = node_id;
+            len += 1;
             current = self.parent_of(node_id);
         }
-        segments.reverse();
-        segments.join("/")
+
+        let mut out = String::with_capacity(len * 24 + usize::from(truncated) * 4);
+        if truncated {
+            out.push_str("...");
+        }
+        for &node_id in chain[..len].iter().rev() {
+            if !out.is_empty() {
+                out.push('/');
+            }
+            match self.nodes.get(&node_id) {
+                Some(node) => {
+                    let _ = write!(out, "{:?}", node.role);
+                    if !node.label.is_empty() {
+                        out.push_str(" \"");
+                        out.push_str(&node.label);
+                        out.push('"');
+                    }
+                }
+                None => {
+                    let _ = write!(out, "#{node_id}");
+                }
+            }
+        }
+        out
     }
 
     /// 迄今为止生成的更新总次数，供 KPI 基准测试使用。
@@ -3406,5 +3544,144 @@ mod tests {
             consumer.update_and_process_changes(delta, &mut handler);
         }
         assert_eq!(consumer.state().root().children().count(), 2);
+    }
+    #[test]
+    fn non_finite_bounds_and_window_size_are_sanitized_on_export() {
+        let node = A11yNode::new(
+            Role::Button,
+            "Broken",
+            Rect::new(f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::NAN),
+        );
+        let ak = node.to_accesskit_scaled(&[], f32::NAN);
+        let bounds = ak.bounds().expect("bounds must be present");
+        assert_eq!(bounds.x0, 0.0);
+        assert_eq!(bounds.y0, 0.0);
+        assert_eq!(bounds.x1, 0.0);
+        assert_eq!(bounds.y1, 0.0);
+
+        let mut s = Semantics::new(1);
+        let update = s
+            .take_accessibility_update(2.0, "App", (f32::INFINITY, f32::NAN))
+            .expect("initial update");
+        let root_bounds = update.nodes[0].1.bounds().expect("root bounds");
+        assert_eq!(root_bounds.x0, 0.0);
+        assert_eq!(root_bounds.y0, 0.0);
+        assert_eq!(root_bounds.x1, 0.0);
+        assert_eq!(root_bounds.y1, 0.0);
+    }
+
+    #[test]
+    fn mark_frame_alive_on_missing_node_does_not_skip_end_frame_sweep() {
+        let mut s = Semantics::new(1);
+        s.begin_frame(1);
+        s.upsert(
+            2,
+            A11yNode::new(Role::Button, "Old", rect(0.0, 0.0, 40.0, 20.0)),
+        );
+        s.set_children(1, &[2]);
+        assert!(!s.end_frame());
+        let _ = s.take_update().expect("initial snapshot");
+
+        // 下一帧不再提交节点 2，但对不存在的节点 999 调用 mark_frame_alive：
+        // 不得破坏 frame_seen ⊆ nodes 不变式，节点 2 仍必须被清扫。
+        s.begin_frame(1);
+        s.mark_frame_alive(999);
+        assert!(s.end_frame(), "vanished node 2 must still be swept");
+        assert!(s.get(2).is_none());
+    }
+
+    #[test]
+    fn set_children_large_list_deduplicates_and_rejects_cycles() {
+        let mut s = tree();
+        let mut ids = Vec::new();
+        for id in 10..42u64 {
+            s.upsert(
+                id,
+                A11yNode::new(
+                    Role::Button,
+                    format!("Item {id}"),
+                    rect(0.0, 0.0, 10.0, 10.0),
+                ),
+            );
+            ids.push(id);
+        }
+        // 混入重复项、自环（1）与超 16 个元素的列表，走 FxHashSet 去重路径。
+        let mut noisy = ids.clone();
+        noisy.push(1);
+        noisy.push(15);
+        noisy.push(20);
+        s.set_children(1, &noisy);
+        assert_eq!(s.children_of(1), ids.as_slice());
+
+        // 替换为子集时，被移除旧子节点的 parent 必须同步清理。
+        let subset: Vec<u64> = (10..20).collect();
+        s.set_children(1, &subset);
+        assert_eq!(s.children_of(1), subset.as_slice());
+        assert_eq!(s.parent_of(25), None);
+        assert_eq!(s.parent_of(12), Some(1));
+
+        // 清空子节点列表后不应残留悬空 parent 引用。
+        s.set_children(1, &[]);
+        assert!(s.children_of(1).is_empty());
+        assert_eq!(s.parent_of(12), None);
+    }
+
+    #[test]
+    fn path_handles_missing_nodes_unlabeled_roles_and_cyclic_truncation() {
+        let mut s = tree();
+        s.upsert(
+            2,
+            A11yNode::new(Role::Group, "", rect(0.0, 0.0, 10.0, 10.0)),
+        );
+        s.set_children(1, &[2]);
+        assert_eq!(s.path(2), "Window \"Demo\"/Group");
+        assert_eq!(s.path(777), "#777");
+
+        // 人工制造父链环，确认 path 在 64 层处截断并前置 `.../`。
+        s.upsert(
+            3,
+            A11yNode::new(Role::Button, "A", rect(0.0, 0.0, 10.0, 10.0)),
+        );
+        s.upsert(
+            4,
+            A11yNode::new(Role::Button, "B", rect(0.0, 0.0, 10.0, 10.0)),
+        );
+        s.parents.insert(3, 4);
+        s.parents.insert(4, 3);
+        let cyclic_path = s.path(3);
+        assert!(cyclic_path.starts_with(".../"));
+        assert_eq!(cyclic_path.split('/').count(), 65);
+    }
+
+    #[test]
+    fn descendants_leaf_and_missing_fast_paths_and_action_iter_order() {
+        let mut s = tree();
+        s.upsert(
+            2,
+            A11yNode::new(Role::Button, "Leaf", rect(0.0, 0.0, 10.0, 10.0)),
+        );
+        s.set_children(1, &[2]);
+        assert_eq!(s.descendants(2), vec![2]);
+        assert!(s.descendants(999).is_empty());
+
+        assert_eq!(A11yActions::NONE.iter().count(), 0);
+        let all: A11yActions = [
+            A11yAction::SetSequentialFocusNavigationStartingPoint,
+            A11yAction::Click,
+            A11yAction::ScrollUp,
+            A11yAction::Blur,
+        ]
+        .into_iter()
+        .collect();
+        let ordered: Vec<A11yAction> = all.iter().collect();
+        assert_eq!(
+            ordered,
+            vec![
+                A11yAction::Click,
+                A11yAction::Blur,
+                A11yAction::ScrollUp,
+                A11yAction::SetSequentialFocusNavigationStartingPoint,
+            ]
+        );
     }
 }
