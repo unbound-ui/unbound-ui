@@ -259,3 +259,34 @@ fn the_sanitizers_run_through_the_driver() {
         "a 10 × 10 interactive target must be reported"
     );
 }
+
+#[test]
+fn non_finite_inputs_do_not_corrupt_camera_or_clock() {
+    let app = TestApp::new((f32::NAN, -100.0));
+    assert_eq!(app.viewport, Vec2::ZERO);
+
+    let mut app = app_with_target();
+    app.pan_by(Vec2::new(f32::NAN, 10.0));
+    app.pan_by(Vec2::new(f32::INFINITY, 0.0));
+    assert_eq!(app.pan, Vec2::ZERO);
+
+    app.zoom_at(Vec2::new(640.0, 360.0), f32::NAN);
+    app.zoom_at(Vec2::new(640.0, 360.0), f32::INFINITY);
+    app.zoom_at(Vec2::new(640.0, 360.0), 0.0);
+    app.zoom_at(Vec2::new(640.0, 360.0), -2.0);
+    app.zoom_at(Vec2::new(f32::NAN, 360.0), 2.0);
+    assert_eq!(app.zoom, 1.0);
+    assert_eq!(app.pan, Vec2::ZERO);
+
+    app.advance(f64::NAN);
+    app.advance(f64::INFINITY);
+    app.advance(-1.0);
+    assert_eq!(app.time(), 0.0);
+
+    // 即使外部直接把 pub zoom 改写为 0.0 或 NaN，坐标映射也不会除零产出 Inf/NaN。
+    app.zoom = 0.0;
+    let mapped = app.screen_to_canvas(Vec2::new(200.0, 120.0));
+    assert!(mapped.x.is_finite() && mapped.y.is_finite());
+    assert_eq!(app.pick(Vec2::new(f32::NAN, 120.0)), None);
+    assert_eq!(app.move_to(Vec2::new(f32::INFINITY, 120.0)), None);
+}

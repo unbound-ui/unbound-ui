@@ -5,6 +5,7 @@
 //! - 所有反序列化结构体均默认忽略未知字段，并对未来新增的产物分类、交互形态与状态枚举提供优雅降级，
 //!   确保未来 `unbound-installer` 新增扩展产物或字段时无需改动 `unbound-ui`。
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -17,6 +18,28 @@ use unbound_settings::{
 
 /// 当前支持的安装产物维护 JSON 协议主版本号。
 pub const ARTIFACTS_PROTOCOL_VERSION: u32 = 1;
+
+/// 协议 JSON 载荷最大允许字节数（4 MiB），防止失控或恶意子进程触发 OOM。
+pub const MAX_PROTOCOL_PAYLOAD_BYTES: usize = 4 * 1024 * 1024;
+
+/// 单次查询快照允许的最大安装产物条目数。
+pub const MAX_PROTOCOL_ARTIFACTS: usize = 512;
+
+/// 单次批量变更计划或回执允许的最大操作条目数。
+pub const MAX_PROTOCOL_OPERATIONS: usize = 512;
+
+/// 单个安装产物稳定标识的最大允许字节长度。
+pub const MAX_ARTIFACT_ID_LEN: usize = 256;
+
+/// 校验安装产物标识是否合法：非空、非全空白、未超长，且不含控制字符或路径分隔符。
+#[inline]
+#[must_use]
+pub(crate) fn is_valid_artifact_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    !trimmed.is_empty()
+        && id.len() <= MAX_ARTIFACT_ID_LEN
+        && !id.chars().any(|c| c.is_control() || c == '/' || c == '\\')
+}
 
 /// 安装目录下用于快速判定是否由 `unbound-installer` 安装的收据文件名。
 pub const INSTALLER_RECEIPT_FILE_NAME: &str = ".unbound-installer-receipt.json";
@@ -104,6 +127,25 @@ impl ProtocolArtifactDescriptor {
             description: LocalizedText::from_tag_map(
                 self.description.iter().map(|(k, v)| (k.as_str(), v)),
             ),
+        }
+    }
+
+    /// 按值消费并转换为 [`InstallArtifactDescriptor`]，消除 `id` 与 `builtin_i18n_key` 的冗余克隆。
+    #[must_use]
+    pub(crate) fn into_settings_descriptor(self) -> InstallArtifactDescriptor {
+        let label = LocalizedText::from_tag_map(self.label.iter().map(|(k, v)| (k.as_str(), v)));
+        let description =
+            LocalizedText::from_tag_map(self.description.iter().map(|(k, v)| (k.as_str(), v)));
+        InstallArtifactDescriptor {
+            id: self.id,
+            category: self.category,
+            kind: self.kind,
+            state: self.state,
+            mandatory: self.mandatory,
+            requires_elevation: self.requires_elevation,
+            builtin_i18n_key: self.builtin_i18n_key,
+            label,
+            description,
         }
     }
 }
@@ -223,26 +265,51 @@ pub struct ArtifactsApplyResult {
     pub message: Option<String>,
 }
 
-/// 解析并校验 `artifacts query --json` 响应文本（未知字段自动前向忽略）。
-///
-/// # Errors
-/// 当 JSON 语法无效、必需字段类型不合法或 `protocol_version != 1` 时返回 [`ProtocolError`]。
-pub fn decode_query_response(raw: &str) -> Result<ArtifactsQueryResponse, ProtocolError> {
-    let response: ArtifactsQueryResponse =
-        serde_json::from_str(raw).map_err(|err| ProtocolError::InvalidJson(err.to_string()))?;
+fn validate_query_response(response: &ArtifactsQueryResponse) -> Result<(), ProtocolError> {
     if response.protocol_version != ARTIFACTS_PROTOCOL_VERSION {
         return Err(ProtocolError::UnsupportedVersion {
             expected: ARTIFACTS_PROTOCOL_VERSION,
             actual: response.protocol_version,
         });
     }
+    if response.artifacts.len() > MAX_PROTOCOL_ARTIFACTS {
+        return Err(ProtocolError::InvalidJson(format!(
+            "artifacts count {} exceeds limit {MAX_PROTOCOL_ARTIFACTS}",
+            response.artifacts.len()
+        )));
+    }
+    for artifact in &response.artifacts {
+        if !is_valid_artifact_id(&artifact.id) {
+            return Err(ProtocolError::InvalidJson(
+                "artifact descriptor contains invalid id".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 解析并校验 `artifacts query --json` 响应文本（未知字段自动前向忽略）。
+///
+/// # Errors
+/// 当载荷超出 [`MAX_PROTOCOL_PAYLOAD_BYTES`]、JSON 语法无效、必需字段类型不合法、
+/// 产物列表超限/含非法标识或 `protocol_version != 1` 时返回 [`ProtocolError`]。
+pub fn decode_query_response(raw: &str) -> Result<ArtifactsQueryResponse, ProtocolError> {
+    if raw.len() > MAX_PROTOCOL_PAYLOAD_BYTES {
+        return Err(ProtocolError::InvalidJson(format!(
+            "query response payload ({} bytes) exceeds limit {MAX_PROTOCOL_PAYLOAD_BYTES}",
+            raw.len()
+        )));
+    }
+    let response: ArtifactsQueryResponse =
+        serde_json::from_str(raw).map_err(|err| ProtocolError::InvalidJson(err.to_string()))?;
+    validate_query_response(&response)?;
     Ok(response)
 }
 
 /// 将 [`ArtifactsApplyPlan`] 编码为标准协议 v1 JSON 文本。
 ///
 /// # Errors
-/// 当 `plan.protocol_version != 1` 或序列化失败时返回 [`ProtocolError`]。
+/// 当 `plan.protocol_version != 1`、操作列表超限/含非法标识或序列化失败时返回 [`ProtocolError`]。
 pub fn encode_apply_plan(plan: &ArtifactsApplyPlan) -> Result<String, ProtocolError> {
     if plan.protocol_version != ARTIFACTS_PROTOCOL_VERSION {
         return Err(ProtocolError::UnsupportedVersion {
@@ -250,14 +317,33 @@ pub fn encode_apply_plan(plan: &ArtifactsApplyPlan) -> Result<String, ProtocolEr
             actual: plan.protocol_version,
         });
     }
+    if plan.operations.len() > MAX_PROTOCOL_OPERATIONS {
+        return Err(ProtocolError::InvalidJson(format!(
+            "apply plan operations count {} exceeds limit {MAX_PROTOCOL_OPERATIONS}",
+            plan.operations.len()
+        )));
+    }
+    for op in &plan.operations {
+        if !is_valid_artifact_id(&op.id) {
+            return Err(ProtocolError::InvalidJson(
+                "apply plan contains invalid artifact id".to_owned(),
+            ));
+        }
+    }
     serde_json::to_string_pretty(plan).map_err(|err| ProtocolError::InvalidJson(err.to_string()))
 }
 
 /// 解析并校验 `artifacts apply` 结果 JSON 文本（未知字段自动前向忽略）。
 ///
 /// # Errors
-/// 当 JSON 语法无效、协议版本号不受支持或内嵌 `snapshot` 版本号不受支持时返回 [`ProtocolError`]。
+/// 当载荷超限、JSON 语法无效、协议版本号不受支持、结果条目非法或内嵌 `snapshot` 校验失败时返回 [`ProtocolError`]。
 pub fn decode_apply_result(raw: &str) -> Result<ArtifactsApplyResult, ProtocolError> {
+    if raw.len() > MAX_PROTOCOL_PAYLOAD_BYTES {
+        return Err(ProtocolError::InvalidJson(format!(
+            "apply result payload ({} bytes) exceeds limit {MAX_PROTOCOL_PAYLOAD_BYTES}",
+            raw.len()
+        )));
+    }
     let result: ArtifactsApplyResult =
         serde_json::from_str(raw).map_err(|err| ProtocolError::InvalidJson(err.to_string()))?;
     if result.protocol_version != ARTIFACTS_PROTOCOL_VERSION {
@@ -266,13 +352,21 @@ pub fn decode_apply_result(raw: &str) -> Result<ArtifactsApplyResult, ProtocolEr
             actual: result.protocol_version,
         });
     }
-    if let Some(ref snapshot) = result.snapshot
-        && snapshot.protocol_version != ARTIFACTS_PROTOCOL_VERSION
-    {
-        return Err(ProtocolError::UnsupportedVersion {
-            expected: ARTIFACTS_PROTOCOL_VERSION,
-            actual: snapshot.protocol_version,
-        });
+    if result.results.len() > MAX_PROTOCOL_OPERATIONS {
+        return Err(ProtocolError::InvalidJson(format!(
+            "apply results count {} exceeds limit {MAX_PROTOCOL_OPERATIONS}",
+            result.results.len()
+        )));
+    }
+    for item in &result.results {
+        if !is_valid_artifact_id(&item.id) {
+            return Err(ProtocolError::InvalidJson(
+                "apply result item contains invalid artifact id".to_owned(),
+            ));
+        }
+    }
+    if let Some(ref snapshot) = result.snapshot {
+        validate_query_response(snapshot)?;
     }
     Ok(result)
 }
@@ -281,8 +375,8 @@ fn deserialize_category_lossy<'de, D>(deserializer: D) -> Result<InstallArtifact
 where
     D: Deserializer<'de>,
 {
-    let raw = String::deserialize(deserializer)?;
-    Ok(match raw.as_str() {
+    let raw = Cow::<'de, str>::deserialize(deserializer)?;
+    Ok(match raw.as_ref() {
         "shortcuts" => InstallArtifactCategory::Shortcuts,
         "system_integration" => InstallArtifactCategory::SystemIntegration,
         "maintenance" => InstallArtifactCategory::Maintenance,
@@ -294,8 +388,8 @@ fn deserialize_kind_lossy<'de, D>(deserializer: D) -> Result<InstallArtifactKind
 where
     D: Deserializer<'de>,
 {
-    let raw = String::deserialize(deserializer)?;
-    Ok(match raw.as_str() {
+    let raw = Cow::<'de, str>::deserialize(deserializer)?;
+    Ok(match raw.as_ref() {
         "toggle" => InstallArtifactKind::Toggle,
         "action" => InstallArtifactKind::Action,
         _ => InstallArtifactKind::Action,
@@ -306,8 +400,8 @@ fn deserialize_status_lossy<'de, D>(deserializer: D) -> Result<InstallArtifactSt
 where
     D: Deserializer<'de>,
 {
-    let raw = String::deserialize(deserializer)?;
-    Ok(match raw.as_str() {
+    let raw = Cow::<'de, str>::deserialize(deserializer)?;
+    Ok(match raw.as_ref() {
         "present" => InstallArtifactStatus::Present,
         "missing" => InstallArtifactStatus::Missing,
         "drifted" => InstallArtifactStatus::Drifted,

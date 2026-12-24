@@ -251,11 +251,18 @@ impl Frame {
     }
 
     /// `id` 的父节点链，根节点在前。
+    ///
+    /// 若反序列化后的畸形帧存在父指针环，遇到回环或超过节点总数时立即终止，
+    /// 防止无限循环与 OOM。
     #[must_use]
     pub fn chain(&self, id: u64) -> Vec<u64> {
         let mut chain = Vec::new();
         let mut current = Some(id);
+        let limit = self.nodes.len();
         while let Some(node) = current {
+            if chain.len() >= limit || chain.contains(&node) {
+                break;
+            }
             chain.push(node);
             current = self.get(node).and_then(|n| n.parent);
         }
@@ -274,7 +281,6 @@ pub struct FrameBuilder {
     /// 当前打开的节点栈，附带其是否建立滚动容器的标志。
     stack: Vec<(u64, bool)>,
     next_id: u64,
-    labels: Vec<String>,
     scroll_depth: u32,
 }
 
@@ -285,7 +291,6 @@ impl FrameBuilder {
             frame: Frame::new(viewport),
             stack: Vec::new(),
             next_id: 1,
-            labels: Vec::new(),
             scroll_depth: 0,
         }
     }
@@ -294,33 +299,45 @@ impl FrameBuilder {
     #[track_caller]
     pub fn open(&mut self, kind: NodeKind, rect: Rect, label: &str) -> u64 {
         let id = self.next_id;
-        self.next_id += 1;
+        self.next_id = self.next_id.saturating_add(1);
         let parent = self.stack.last().map(|(id, _)| *id);
-        let path = match parent.and_then(|p| self.labels.get(p as usize - 1)) {
-            Some(parent_path) if !label.is_empty() => format!("{parent_path}/{label}"),
-            Some(parent_path) => parent_path.clone(),
-            None => label.to_owned(),
+        let (path, clip) = match parent.and_then(|p| self.frame.get(p)) {
+            Some(parent_node) => {
+                let path = if label.is_empty() {
+                    parent_node.path.clone()
+                } else {
+                    let mut path = String::with_capacity(parent_node.path.len() + 1 + label.len());
+                    path.push_str(&parent_node.path);
+                    path.push('/');
+                    path.push_str(label);
+                    path
+                };
+                (path, parent_node.clip)
+            }
+            None => (label.to_owned(), None),
         };
         if let Some(parent_id) = parent {
             if let Some(node) = self.frame.get_mut(parent_id) {
                 node.children.push(id);
             }
         }
-        // 继承父节点的裁剪区域；若父节点裁剪溢出，则与父节点自身边界求交。
-        //
-        let clip = match parent.and_then(|p| self.frame.get(p)) {
-            Some(parent_node) => parent_node.clip,
-            None => None,
-        };
         let scrollable = self.scroll_depth > 0;
-        self.frame.index.resize(id as usize, usize::MAX);
-        self.frame.index[id as usize - 1] = self.frame.nodes.len();
+        let position = self.frame.nodes.len();
+        let slot = usize::try_from(id).ok().and_then(|v| v.checked_sub(1));
+        if slot == Some(self.frame.index.len()) {
+            self.frame.index.push(position);
+        } else if let Some(slot) = slot {
+            if slot >= self.frame.index.len() {
+                self.frame.index.resize(slot + 1, usize::MAX);
+            }
+            self.frame.index[slot] = position;
+        }
         self.frame.nodes.push(NodeSnapshot {
             id,
             parent,
             children: Vec::new(),
             loc: SourceLoc::caller(),
-            path: path.clone(),
+            path,
             rect,
             clip,
             kind,
@@ -328,7 +345,6 @@ impl FrameBuilder {
             scrollable,
             text_colors: None,
         });
-        self.labels.push(path);
         self.stack.push((id, false));
         id
     }
@@ -540,5 +556,21 @@ mod tests {
         let frame = b.build();
         assert!(frame.sparse.is_none(), "a builder frame must stay dense");
         assert!(frame.get(id).is_some());
+    }
+
+    #[test]
+    fn cyclic_parent_links_terminate_in_chain() {
+        let mut b = FrameBuilder::new(rect(0.0, 0.0, 100.0, 100.0));
+        b.open(NodeKind::Container, rect(0.0, 0.0, 100.0, 100.0), "A");
+        b.open(NodeKind::Container, rect(0.0, 0.0, 50.0, 50.0), "B");
+        b.close();
+        b.close();
+        let mut nodes = b.build().nodes;
+        // 构造 1 <-> 2 互指父环。
+        nodes[0].parent = Some(2);
+        nodes[1].parent = Some(1);
+        let frame = Frame::from_nodes(rect(0.0, 0.0, 100.0, 100.0), nodes);
+        assert_eq!(frame.chain(2), vec![1, 2]);
+        assert_eq!(frame.chain(1), vec![2, 1]);
     }
 }

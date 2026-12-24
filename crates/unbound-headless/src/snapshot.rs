@@ -19,10 +19,24 @@
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock, PoisonError};
+
 use serde::{Deserialize, Serialize};
 use unbound_math::Rect;
 
 use crate::frame::{Frame, NodeKind, NodeSnapshot, SourceLoc};
+
+/// 单份快照允许的最大字节数（64 MiB），防止恶意/损坏载荷触发 OOM。
+pub const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
+/// 单份快照允许的最大节点数，防止极端解码放大。
+pub const MAX_SNAPSHOT_NODES: usize = 1_000_000;
+/// 单个节点允许的最大子节点引用数。
+pub const MAX_NODE_CHILDREN: usize = 250_000;
+/// 源码路径去重驻留表的最大条目数与单条最大字节长度。
+const MAX_INTERN_ENTRIES: usize = 4096;
+const MAX_INTERN_LEN: usize = 4096;
+const INTERN_OVERFLOW_SENTINEL: &str = "<intern-overflow>";
 
 /// 帧的稳定传输格式。
 #[derive(
@@ -180,11 +194,26 @@ impl FrameSnapshot {
     }
 }
 
-/// 将文件路径驻留到进程生命周期。
+/// 将文件路径去重驻留到进程生命周期（有界上限，防止高频回放或恶意输入导致无界泄漏）。
 fn intern(file: &str) -> &'static str {
-    // 每次排查至多恢复几次快照，而 `Location` 需要 `&'static str`，
-    // 因此在此处泄漏内存是正确的权衡。
-    Box::leak(file.to_owned().into_boxed_str())
+    if file.is_empty() {
+        return "";
+    }
+    if file.len() > MAX_INTERN_LEN {
+        return INTERN_OVERFLOW_SENTINEL;
+    }
+    static INTERNED: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let pool = INTERNED.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut guard = pool.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(&existing) = guard.get(file) {
+        return existing;
+    }
+    if guard.len() >= MAX_INTERN_ENTRIES {
+        return INTERN_OVERFLOW_SENTINEL;
+    }
+    let leaked: &'static str = Box::leak(file.to_owned().into_boxed_str());
+    guard.insert(leaked);
+    leaked
 }
 
 /// 将帧序列化为字节。
@@ -199,9 +228,20 @@ pub fn capture(frame: &Frame) -> Result<Vec<u8>, postcard::Error> {
 /// 从字节反序列化帧。
 ///
 /// # Errors
-/// 输入截断或损坏时返回底层 postcard 错误。
+/// 输入截断、损坏或超出 [`MAX_SNAPSHOT_BYTES`] / [`MAX_SNAPSHOT_NODES`] 上限时返回底层 postcard 错误。
 pub fn restore(bytes: &[u8]) -> Result<Frame, postcard::Error> {
+    if bytes.len() > MAX_SNAPSHOT_BYTES {
+        return Err(postcard::Error::DeserializeBadEncoding);
+    }
     let snapshot: FrameSnapshot = postcard::from_bytes(bytes)?;
+    if snapshot.nodes.len() > MAX_SNAPSHOT_NODES
+        || snapshot
+            .nodes
+            .iter()
+            .any(|node| node.children.len() > MAX_NODE_CHILDREN)
+    {
+        return Err(postcard::Error::DeserializeBadEncoding);
+    }
     Ok(snapshot.restore())
 }
 
@@ -213,6 +253,13 @@ pub fn restore(bytes: &[u8]) -> Result<Frame, postcard::Error> {
 #[derive(Clone, Debug)]
 pub struct TimeTravel {
     bytes: rkyv::util::AlignedVec,
+}
+
+fn invalid_snapshot_error(msg: &'static str) -> rkyv::rancor::Error {
+    <rkyv::rancor::Error as rkyv::rancor::Source>::new(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        msg,
+    ))
 }
 
 impl TimeTravel {
@@ -250,9 +297,19 @@ impl TimeTravel {
     /// 从归档恢复为活跃帧。
     ///
     /// # Errors
-    /// 缓冲区损坏时返回归档错误。
+    /// 缓冲区损坏或节点规模超出安全上限时返回归档错误。
     pub fn restore(&self) -> Result<Frame, rkyv::rancor::Error> {
         let archived = self.access()?;
+        if archived.nodes.len() > MAX_SNAPSHOT_NODES
+            || archived
+                .nodes
+                .iter()
+                .any(|node| node.children.len() > MAX_NODE_CHILDREN)
+        {
+            return Err(invalid_snapshot_error(
+                "snapshot exceeds node or children limit",
+            ));
+        }
         let restored = rkyv::deserialize::<FrameSnapshot, rkyv::rancor::Error>(archived)?;
         Ok(restored.restore())
     }
@@ -261,13 +318,22 @@ impl TimeTravel {
 /// 打开由外部写入的归档快照。
 ///
 /// # Errors
-/// 缓冲区损坏时返回校验错误。
+/// 缓冲区损坏或超出 [`MAX_SNAPSHOT_BYTES`] / [`MAX_SNAPSHOT_NODES`] 时返回校验错误。
 pub fn open(bytes: &[u8]) -> Result<TimeTravel, rkyv::rancor::Error> {
-    // 接管所有权前先校验：损坏的缓冲区绝不可当作正常帧进入调试器其余部分。
-    //
-    rkyv::access::<rkyv::Archived<FrameSnapshot>, rkyv::rancor::Error>(bytes)?;
-    let mut owned = rkyv::util::AlignedVec::new();
+    if bytes.len() > MAX_SNAPSHOT_BYTES {
+        return Err(invalid_snapshot_error(
+            "snapshot exceeds maximum allowed byte size",
+        ));
+    }
+    // 单次按精确容量拷贝至对齐缓冲区再校验：既避免多次扩容，也兼容未对齐输入切片。
+    let mut owned = rkyv::util::AlignedVec::with_capacity(bytes.len());
     owned.extend_from_slice(bytes);
+    let archived = rkyv::access::<rkyv::Archived<FrameSnapshot>, rkyv::rancor::Error>(&owned)?;
+    if archived.nodes.len() > MAX_SNAPSHOT_NODES {
+        return Err(invalid_snapshot_error(
+            "snapshot exceeds maximum allowed node count",
+        ));
+    }
     Ok(TimeTravel { bytes: owned })
 }
 
@@ -424,5 +490,27 @@ mod tests {
         let restored = reopened.restore().expect("a malformed id must not abort");
         assert_eq!(restored.nodes.len(), snapshot.nodes.len());
         assert!(restored.get(0).is_some());
+    }
+
+    #[test]
+    fn intern_deduplicates_paths_and_caps_overlong_strings() {
+        let first = intern("crates/unbound-headless/src/snapshot.rs");
+        let second = intern("crates/unbound-headless/src/snapshot.rs");
+        assert!(core::ptr::eq(first.as_ptr(), second.as_ptr()));
+        assert_eq!(intern(""), "");
+
+        let huge = "a".repeat(MAX_INTERN_LEN + 1);
+        assert_eq!(intern(&huge), INTERN_OVERFLOW_SENTINEL);
+    }
+
+    #[test]
+    fn open_accepts_unaligned_slice_copy() {
+        let frame = sample();
+        let snapshot = TimeTravel::capture(&frame).unwrap();
+        let mut padded = Vec::with_capacity(snapshot.bytes().len() + 1);
+        padded.push(0xAA);
+        padded.extend_from_slice(snapshot.bytes());
+        let reopened = open(&padded[1..]).expect("unaligned valid archive must open safely");
+        assert_eq!(reopened.restore().unwrap().nodes.len(), frame.nodes.len());
     }
 }

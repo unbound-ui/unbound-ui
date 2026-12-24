@@ -24,7 +24,7 @@ use crate::backend::{
 };
 use crate::protocol::{
     ArtifactOperationOutcome, ArtifactsApplyPlan, ArtifactsApplyResult, ArtifactsApplyStatus,
-    ArtifactsQueryResponse,
+    ArtifactsQueryResponse, MAX_PROTOCOL_OPERATIONS, is_valid_artifact_id,
 };
 
 /// 后台状态变化时触发的轻量跨线程唤醒回调（宿主可传入 `move || wake.wake()`）。
@@ -146,6 +146,22 @@ impl RuntimeInner {
         if shared.in_flight_workers == 0 {
             self.idle_cv.notify_all();
         }
+    }
+}
+
+/// 后台任务 RAII 守卫：确保即使自定义后端发生 panic，也会递减在途计数并唤醒 `wait_idle`。
+struct WorkerGuard {
+    inner: Arc<RuntimeInner>,
+}
+
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        let mut guard = self
+            .inner
+            .shared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.inner.finish_worker(&mut guard);
     }
 }
 
@@ -300,9 +316,12 @@ impl InstallArtifactsRuntime {
 
     /// 在独立后台线程提交一组安装产物变更操作并在完成后唤醒 UI。
     ///
-    /// 返回 `true` 表示已成功派发后台任务；若操作列表为空、当前只读或线程创建失败则返回 `false`。
+    /// 返回 `true` 表示已成功派发后台任务；若操作列表为空、超限、含非法标识、当前只读或线程创建失败则返回 `false`。
     pub fn apply_operations(&self, operations: Vec<InstallArtifactOperation>) -> bool {
-        if operations.is_empty() {
+        if operations.is_empty()
+            || operations.len() > MAX_PROTOCOL_OPERATIONS
+            || operations.iter().any(|op| !is_valid_artifact_id(&op.id))
+        {
             return false;
         }
         {
@@ -328,19 +347,20 @@ impl InstallArtifactsRuntime {
         }
 
         let inner = Arc::clone(&self.inner);
-        let plan = ArtifactsApplyPlan::v1(operations.clone());
+        let plan = ArtifactsApplyPlan::v1(operations);
         let spawn_res = thread::Builder::new()
             .name("unbound-artifacts-apply".to_owned())
             .spawn(move || {
+                let _worker_guard = WorkerGuard {
+                    inner: Arc::clone(&inner),
+                };
                 let outcome = inner.backend.apply(&plan);
                 {
                     let mut guard = inner.shared.lock().unwrap_or_else(PoisonError::into_inner);
-                    reconcile_apply_outcome(&mut guard.state, &operations, outcome);
+                    reconcile_apply_outcome(&mut guard.state, &plan.operations, outcome);
                     guard.revision = guard.revision.saturating_add(1);
                 }
                 inner.notify_wake();
-                let mut guard = inner.shared.lock().unwrap_or_else(PoisonError::into_inner);
-                inner.finish_worker(&mut guard);
             });
 
         if let Err(err) = spawn_res {
@@ -409,6 +429,9 @@ impl InstallArtifactsRuntime {
         let spawn_res = thread::Builder::new()
             .name("unbound-artifacts-query".to_owned())
             .spawn(move || {
+                let _worker_guard = WorkerGuard {
+                    inner: Arc::clone(&inner),
+                };
                 let outcome = inner.backend.query();
                 {
                     let mut guard = inner.shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -416,8 +439,6 @@ impl InstallArtifactsRuntime {
                     guard.revision = guard.revision.saturating_add(1);
                 }
                 inner.notify_wake();
-                let mut guard = inner.shared.lock().unwrap_or_else(PoisonError::into_inner);
-                inner.finish_worker(&mut guard);
             });
 
         if let Err(err) = spawn_res {
@@ -523,64 +544,126 @@ impl InstallArtifactsSettingsBridge {
                 InstallArtifactsBridgeOutcome::Handled
             }
             SettingsEvent::InstallArtifactSetEnabled { id, enabled } => {
-                let current = self.runtime.snapshot();
-                if current.is_read_only() {
-                    return InstallArtifactsBridgeOutcome::Handled;
+                enum ToggleDecision {
+                    Skip,
+                    Staged,
+                    Immediate,
                 }
-                let Some(artifact) = current.find_artifact(id) else {
-                    return InstallArtifactsBridgeOutcome::Handled;
-                };
-                if !artifact.is_toggleable() {
-                    return InstallArtifactsBridgeOutcome::Handled;
-                }
-                if current.uses_staged_batch_mode() {
-                    self.runtime.stage_toggle(id, *enabled);
-                } else {
-                    let action = if *enabled {
-                        InstallArtifactAction::Enable
-                    } else {
-                        InstallArtifactAction::Disable
-                    };
-                    let _ = self
+                let decision = {
+                    let mut guard = self
                         .runtime
-                        .apply_operations(vec![InstallArtifactOperation::new(id.clone(), action)]);
+                        .inner
+                        .shared
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if guard.state.is_read_only() {
+                        ToggleDecision::Skip
+                    } else if let Some(artifact) = guard.state.find_artifact(id)
+                        && artifact.is_toggleable()
+                    {
+                        if guard.state.uses_staged_batch_mode() {
+                            guard.state.stage_toggle(id, *enabled);
+                            if matches!(
+                                guard.state.phase,
+                                InstallArtifactsPhase::ElevationCancelled
+                            ) {
+                                guard.state.phase = InstallArtifactsPhase::Ready;
+                            }
+                            guard.revision = guard.revision.saturating_add(1);
+                            ToggleDecision::Staged
+                        } else {
+                            ToggleDecision::Immediate
+                        }
+                    } else {
+                        ToggleDecision::Skip
+                    }
+                };
+                match decision {
+                    ToggleDecision::Skip => return InstallArtifactsBridgeOutcome::Handled,
+                    ToggleDecision::Staged => {}
+                    ToggleDecision::Immediate => {
+                        let action = if *enabled {
+                            InstallArtifactAction::Enable
+                        } else {
+                            InstallArtifactAction::Disable
+                        };
+                        let _ = self
+                            .runtime
+                            .apply_operations(vec![InstallArtifactOperation::new(
+                                id.clone(),
+                                action,
+                            )]);
+                    }
                 }
                 self.runtime.sync_to_settings(settings);
                 InstallArtifactsBridgeOutcome::Handled
             }
             SettingsEvent::InstallArtifactRepair { id } => {
-                let current = self.runtime.snapshot();
-                if current.is_read_only() {
-                    return InstallArtifactsBridgeOutcome::Handled;
+                enum RepairDecision {
+                    Skip,
+                    Staged,
+                    Immediate,
                 }
-                let Some(artifact) = current.find_artifact(id) else {
-                    return InstallArtifactsBridgeOutcome::Handled;
-                };
-                if !artifact.can_repair() {
-                    return InstallArtifactsBridgeOutcome::Handled;
-                }
-                if current.uses_staged_batch_mode() {
-                    self.runtime.stage_repair(id);
-                } else {
-                    let _ = self
+                let decision = {
+                    let mut guard = self
                         .runtime
-                        .apply_operations(vec![InstallArtifactOperation::new(
-                            id.clone(),
-                            InstallArtifactAction::Repair,
-                        )]);
+                        .inner
+                        .shared
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if guard.state.is_read_only() {
+                        RepairDecision::Skip
+                    } else if let Some(artifact) = guard.state.find_artifact(id)
+                        && artifact.can_repair()
+                    {
+                        if guard.state.uses_staged_batch_mode() {
+                            guard.state.stage_repair(id);
+                            if matches!(
+                                guard.state.phase,
+                                InstallArtifactsPhase::ElevationCancelled
+                            ) {
+                                guard.state.phase = InstallArtifactsPhase::Ready;
+                            }
+                            guard.revision = guard.revision.saturating_add(1);
+                            RepairDecision::Staged
+                        } else {
+                            RepairDecision::Immediate
+                        }
+                    } else {
+                        RepairDecision::Skip
+                    }
+                };
+                match decision {
+                    RepairDecision::Skip => return InstallArtifactsBridgeOutcome::Handled,
+                    RepairDecision::Staged => {}
+                    RepairDecision::Immediate => {
+                        let _ = self
+                            .runtime
+                            .apply_operations(vec![InstallArtifactOperation::new(
+                                id.clone(),
+                                InstallArtifactAction::Repair,
+                            )]);
+                    }
                 }
                 self.runtime.sync_to_settings(settings);
                 InstallArtifactsBridgeOutcome::Handled
             }
             SettingsEvent::InstallArtifactApplyBatch { operations } => {
-                let current = self.runtime.snapshot();
-                if current.is_read_only() {
-                    return InstallArtifactsBridgeOutcome::Handled;
-                }
-                let effective_ops = if operations.is_empty() {
-                    current.pending_operations_vec()
-                } else {
-                    operations.clone()
+                let effective_ops = {
+                    let guard = self
+                        .runtime
+                        .inner
+                        .shared
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if guard.state.is_read_only() {
+                        return InstallArtifactsBridgeOutcome::Handled;
+                    }
+                    if operations.is_empty() {
+                        guard.state.pending_operations_vec()
+                    } else {
+                        operations.clone()
+                    }
                 };
                 if !effective_ops.is_empty() {
                     let _ = self.runtime.apply_operations(effective_ops);
@@ -615,16 +698,27 @@ impl InstallArtifactsSettingsBridge {
 }
 
 fn apply_protocol_snapshot(state: &mut InstallArtifactsState, response: ArtifactsQueryResponse) {
-    let descriptors = response.to_settings_descriptors();
-    let readonly_hint = response.readonly_command_hint;
+    let ArtifactsQueryResponse {
+        app_id,
+        scope,
+        elevation_required,
+        elevation_supported,
+        artifacts,
+        readonly_command_hint,
+        ..
+    } = response;
+    let descriptors = artifacts
+        .into_iter()
+        .map(crate::protocol::ProtocolArtifactDescriptor::into_settings_descriptor)
+        .collect();
     state.apply_snapshot(
-        response.app_id,
-        response.scope,
-        response.elevation_required,
-        response.elevation_supported,
+        app_id,
+        scope,
+        elevation_required,
+        elevation_supported,
         descriptors,
     );
-    state.readonly_command_hint = readonly_hint;
+    state.readonly_command_hint = readonly_command_hint;
 }
 
 fn reconcile_query_outcome(
@@ -686,7 +780,7 @@ fn reconcile_apply_outcome(
                     state.busy_artifact_ids.clear();
                 }
                 let mut failed_count = 0usize;
-                for item in &result.results {
+                for item in result.results {
                     match item.outcome {
                         ArtifactOperationOutcome::Applied | ArtifactOperationOutcome::Unchanged => {
                             state.pending_operations.remove(&item.id);
@@ -696,10 +790,9 @@ fn reconcile_apply_outcome(
                             failed_count = failed_count.saturating_add(1);
                             let err_msg = item
                                 .error
-                                .clone()
                                 .filter(|s| !s.trim().is_empty())
                                 .unwrap_or_else(|| "Artifact operation failed".to_owned());
-                            state.artifact_errors.insert(item.id.clone(), err_msg);
+                            state.artifact_errors.insert(item.id, err_msg);
                         }
                     }
                 }
@@ -728,17 +821,16 @@ fn reconcile_apply_outcome(
                     state.busy_artifact_ids.clear();
                 }
                 let mut first_item_error: Option<String> = None;
-                for item in &result.results {
+                for item in result.results {
                     if item.outcome == ArtifactOperationOutcome::Failed {
                         let err_msg = item
                             .error
-                            .clone()
                             .filter(|s| !s.trim().is_empty())
                             .unwrap_or_else(|| "Artifact operation failed".to_owned());
                         if first_item_error.is_none() {
                             first_item_error = Some(err_msg.clone());
                         }
-                        state.artifact_errors.insert(item.id.clone(), err_msg);
+                        state.artifact_errors.insert(item.id, err_msg);
                     }
                 }
                 let summary = result

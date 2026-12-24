@@ -91,7 +91,7 @@ impl Report {
             if i > 0 {
                 out.push(',');
             }
-            out.push_str(&diagnostic.to_json());
+            diagnostic.write_json(&mut out);
         }
         out.push_str("]}");
         out

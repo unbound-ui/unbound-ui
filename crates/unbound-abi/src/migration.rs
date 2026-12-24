@@ -24,6 +24,7 @@
 //!
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 /// 信封魔数，`UBMF`（"Unbound migration format"）。
 pub const MAGIC: [u8; 4] = *b"UBMF";
@@ -98,7 +99,8 @@ pub fn encode(fields: &[Field<'_>]) -> Result<Vec<u8>, MigrationError> {
     let total = fields.iter().try_fold(HEADER_LEN, |total, field| {
         let len = u32::try_from(field.bytes.len()).map_err(|_| MigrationError::FieldTooLarge)?;
         total
-            .checked_add(RECORD_HEADER_LEN + len as usize)
+            .checked_add(RECORD_HEADER_LEN)
+            .and_then(|acc| acc.checked_add(len as usize))
             .ok_or(MigrationError::TooManyFields)
     })?;
     let mut out = Vec::with_capacity(total);
@@ -131,8 +133,13 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Field<'_>>, MigrationError> {
         return Err(MigrationError::UnsupportedVersion(version));
     }
     let count = usize::from(u16::from_le_bytes([bytes[6], bytes[7]]));
+    let max_possible = (bytes.len() - HEADER_LEN) / RECORD_HEADER_LEN;
+    if count > max_possible {
+        return Err(MigrationError::Truncated);
+    }
     let mut offset = HEADER_LEN;
     let mut fields = Vec::with_capacity(count);
+    let mut seen_large = (count > 32).then(|| HashSet::with_capacity(count));
     for _ in 0..count {
         if bytes.len() - offset < RECORD_HEADER_LEN {
             return Err(MigrationError::Truncated);
@@ -149,7 +156,11 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Field<'_>>, MigrationError> {
         if end > bytes.len() {
             return Err(MigrationError::Truncated);
         }
-        if fields.iter().any(|field: &Field<'_>| field.id == id) {
+        if let Some(seen) = seen_large.as_mut() {
+            if !seen.insert(id) {
+                return Err(MigrationError::DuplicateField(id));
+            }
+        } else if fields.iter().any(|field: &Field<'_>| field.id == id) {
             return Err(MigrationError::DuplicateField(id));
         }
         fields.push(Field::new(id, &bytes[offset..end]));
@@ -252,7 +263,12 @@ where
     F: FnMut(&T) -> Result<Vec<u8>, MigrationError>,
 {
     let count = u32::try_from(items.len()).map_err(|_| MigrationError::TooManyFields)?;
-    let mut out = Vec::with_capacity(LIST_HEADER_LEN + items.len() * 8);
+    let mut out = Vec::with_capacity(
+        items
+            .len()
+            .saturating_mul(8)
+            .saturating_add(LIST_HEADER_LEN),
+    );
     out.extend_from_slice(&count.to_le_bytes());
     for item in items {
         let envelope = encode_item(item)?;
@@ -284,8 +300,12 @@ where
         return Err(MigrationError::Truncated);
     }
     let count = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    // 每个元素至少包含 4B 长度头 + 8B UBMF 信封头，超出物理上限时零分配直接拒绝。
+    let max_possible = (bytes.len() - LIST_HEADER_LEN) / (ITEM_LENGTH_LEN + HEADER_LEN);
+    if count > max_possible {
+        return Err(MigrationError::Truncated);
+    }
     let mut offset = LIST_HEADER_LEN;
-    // 损坏的计数不得预先分配数 GB 内存。
     let mut items = Vec::with_capacity(count.min(4096));
     for _ in 0..count {
         if bytes.len() - offset < ITEM_LENGTH_LEN {
@@ -509,6 +529,36 @@ mod tests {
         assert_eq!(
             migrate_list::<Item, _>(&bytes, ITEM_V2, decode_item),
             Err(MigrationError::TrailingBytes)
+        );
+    }
+
+    #[test]
+    fn oversized_claimed_field_count_is_rejected_immediately() {
+        // 仅 8 字节却声称含 u16::MAX 个字段，必须在预分配前即被拦截。
+        let mut lie = Vec::new();
+        lie.extend_from_slice(&MAGIC);
+        lie.extend_from_slice(&ENVELOPE_VERSION.to_le_bytes());
+        lie.extend_from_slice(&u16::MAX.to_le_bytes());
+        assert_eq!(decode(&lie), Err(MigrationError::Truncated));
+    }
+
+    #[test]
+    fn large_field_set_deduplicates_and_round_trips() {
+        let storage: Vec<[u8; 2]> = (0u16..64).map(u16::to_le_bytes).collect();
+        let fields: Vec<Field<'_>> = storage
+            .iter()
+            .enumerate()
+            .map(|(i, b)| Field::new(i as u16, b.as_slice()))
+            .collect();
+        let encoded = encode(&fields).unwrap();
+        assert_eq!(decode(&encoded).unwrap(), fields);
+
+        let mut dup_fields = fields;
+        dup_fields.push(Field::new(42, b"dup"));
+        let dup_encoded = encode(&dup_fields).unwrap();
+        assert_eq!(
+            decode(&dup_encoded),
+            Err(MigrationError::DuplicateField(42))
         );
     }
 }
