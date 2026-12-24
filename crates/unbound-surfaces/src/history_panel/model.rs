@@ -189,21 +189,28 @@ impl HistoryNodeProjection {
         !self.children.is_empty()
     }
 
-    /// 递归统计本节点及全部后代节点数量。
+    /// 迭代统计本节点及全部后代节点数量（避免深层嵌套历史树栈溢出）。
     #[must_use]
     pub fn total_node_count(&self) -> usize {
-        1 + self
-            .children
-            .iter()
-            .map(Self::total_node_count)
-            .sum::<usize>()
+        let mut count = 0usize;
+        let mut stack = vec![self];
+        while let Some(node) = stack.pop() {
+            count = count.saturating_add(1);
+            for child in &node.children {
+                stack.push(child);
+            }
+        }
+        count
     }
 
     fn collect_group_ids(&self, out: &mut BTreeSet<HistoryNodeId>) {
-        if self.is_group() {
-            out.insert(self.id.clone());
-            for child in &self.children {
-                child.collect_group_ids(out);
+        let mut stack = vec![self];
+        while let Some(node) = stack.pop() {
+            if node.is_group() {
+                out.insert(node.id.clone());
+                for child in &node.children {
+                    stack.push(child);
+                }
             }
         }
     }
@@ -215,17 +222,20 @@ impl HistoryNodeProjection {
         all_expanded: &mut bool,
         all_collapsed: &mut bool,
     ) {
-        if !self.is_group() {
-            return;
-        }
-        *has_groups = true;
-        if expanded_ids.contains(&self.id) {
-            *all_collapsed = false;
-        } else {
-            *all_expanded = false;
-        }
-        for child in &self.children {
-            child.accumulate_group_summary(expanded_ids, has_groups, all_expanded, all_collapsed);
+        let mut stack = vec![self];
+        while let Some(node) = stack.pop() {
+            if !node.is_group() {
+                continue;
+            }
+            *has_groups = true;
+            if expanded_ids.contains(&node.id) {
+                *all_collapsed = false;
+            } else {
+                *all_expanded = false;
+            }
+            for child in &node.children {
+                stack.push(child);
+            }
         }
     }
 
@@ -235,15 +245,17 @@ impl HistoryNodeProjection {
         expanded_ids: &BTreeSet<HistoryNodeId>,
         cursor: &mut usize,
     ) -> Option<usize> {
-        let current = *cursor;
-        *cursor += 1;
-        if &self.id == target {
-            return Some(current);
-        }
-        if self.is_group() && expanded_ids.contains(&self.id) {
-            for child in &self.children {
-                if let Some(found) = child.find_visible_index(target, expanded_ids, cursor) {
-                    return Some(found);
+        let mut stack = vec![self];
+        while let Some(node) = stack.pop() {
+            let current = *cursor;
+            *cursor = cursor.saturating_add(1);
+            if &node.id == target {
+                return Some(current);
+            }
+            if node.is_group() && expanded_ids.contains(&node.id) {
+                // 逆序压栈以保持前序遍历顺序。
+                for child in node.children.iter().rev() {
+                    stack.push(child);
                 }
             }
         }
@@ -256,25 +268,30 @@ impl HistoryNodeProjection {
         expanded_ids: &BTreeSet<HistoryNodeId>,
         out: &mut Vec<HistoryFlatRow>,
     ) {
-        let is_group = self.is_group();
-        let is_expanded = is_group && expanded_ids.contains(&self.id);
-        out.push(HistoryFlatRow {
-            node_id: self.id.clone(),
-            label: self.label.clone(),
-            detail: self.detail.clone(),
-            badge: self.badge.clone(),
-            scope_tag: self.scope_tag.clone(),
-            depth,
-            is_branch: self.is_branch,
-            is_active: self.is_active,
-            is_redo: self.is_redo,
-            is_group,
-            is_expanded,
-            child_count: self.children.len(),
-        });
-        if is_expanded {
-            for child in &self.children {
-                child.flatten_into(depth + 1, expanded_ids, out);
+        let mut stack = vec![(self, depth)];
+        while let Some((node, cur_depth)) = stack.pop() {
+            let is_group = node.is_group();
+            let is_expanded = is_group && expanded_ids.contains(&node.id);
+            out.push(HistoryFlatRow {
+                node_id: node.id.clone(),
+                label: node.label.clone(),
+                detail: node.detail.clone(),
+                badge: node.badge.clone(),
+                scope_tag: node.scope_tag.clone(),
+                depth: cur_depth,
+                is_branch: node.is_branch,
+                is_active: node.is_active,
+                is_redo: node.is_redo,
+                is_group,
+                is_expanded,
+                child_count: node.children.len(),
+            });
+            if is_expanded {
+                let next_depth = cur_depth.saturating_add(1);
+                // 逆序压栈以保持与递归一致的前序展平顺序。
+                for child in node.children.iter().rev() {
+                    stack.push((child, next_depth));
+                }
             }
         }
     }

@@ -328,7 +328,7 @@ impl RenderGraph {
         })
     }
 
-    /// 根据依赖关系对 Pass 进行拓扑排序。
+    /// 根据依赖关系对 Pass 进行拓扑排序（迭代式三色 DFS，避免深层链式图栈溢出）。
     fn topological_order(&self) -> Result<Vec<usize>, GraphError> {
         // Pass 依赖于写入其所读取纹理的所有 Pass。
         let mut writer: Vec<Option<usize>> = vec![None; self.textures.len()];
@@ -345,35 +345,40 @@ impl RenderGraph {
                 }
             }
         }
-        let mut visited = vec![0u8; self.passes.len()];
-        let mut order = Vec::with_capacity(self.passes.len());
-        // 深度优先后序遍历：确保 Pass 在其所有依赖项之后输出。
-        fn visit(
-            index: usize,
-            passes: &[Pass],
-            writer: &[Option<usize>],
-            visited: &mut [u8],
-            order: &mut Vec<usize>,
-        ) -> Result<(), GraphError> {
-            match visited[index] {
-                2 => return Ok(()),
-                1 => return Err(GraphError::Cycle),
-                _ => {}
+        let pass_count = self.passes.len();
+        let mut visited = vec![0u8; pass_count];
+        let mut order = Vec::with_capacity(pass_count);
+        let mut stack: Vec<(usize, usize)> = Vec::new();
+        // 显式栈深度优先后序遍历：确保 Pass 在其所有依赖项之后输出，同时消除递归栈深度限制。
+        for start in 0..pass_count {
+            if visited[start] != 0 {
+                continue;
             }
-            visited[index] = 1;
-            for &texture in &passes[index].reads {
-                if let Some(producer) = writer.get(texture.0 as usize).copied().flatten() {
-                    if producer != index {
-                        visit(producer, passes, writer, visited, order)?;
+            visited[start] = 1;
+            stack.push((start, 0));
+            while let Some((index, next_read)) = stack.last_mut() {
+                let reads = &self.passes[*index].reads;
+                if *next_read < reads.len() {
+                    let texture = reads[*next_read];
+                    *next_read += 1;
+                    if let Some(producer) = writer.get(texture.0 as usize).copied().flatten()
+                        && producer != *index
+                    {
+                        match visited[producer] {
+                            2 => {}
+                            1 => return Err(GraphError::Cycle),
+                            _ => {
+                                visited[producer] = 1;
+                                stack.push((producer, 0));
+                            }
+                        }
                     }
+                } else {
+                    visited[*index] = 2;
+                    order.push(*index);
+                    stack.pop();
                 }
             }
-            visited[index] = 2;
-            order.push(index);
-            Ok(())
-        }
-        for index in 0..self.passes.len() {
-            visit(index, &self.passes, &writer, &mut visited, &mut order)?;
         }
         Ok(order)
     }
@@ -568,5 +573,34 @@ mod tests {
         let ids: Vec<TextureId> = compiled.lifetimes.iter().map(|l| l.texture).collect();
         assert_eq!(ids, vec![used_a, used_b]);
         assert_eq!(compiled.passes_for(used_a), vec![0, 1]);
+    }
+
+    #[test]
+    fn deep_linear_chain_compiles_without_stack_overflow() {
+        const CHAIN_LEN: usize = 20_000;
+        let mut graph = RenderGraph::new();
+        let textures: Vec<TextureId> = (0..CHAIN_LEN)
+            .map(|_| graph.add_texture(desc(16, 16), TextureRole::Transient))
+            .collect();
+        // 逆序声明深层依赖链，迫使 DFS 从末尾一路回溯至起点。
+        for i in (0..CHAIN_LEN).rev() {
+            if i == 0 {
+                graph.add_pass("p0", PassKind::Composite, &[], &[textures[0]]);
+            } else {
+                graph.add_pass(
+                    format!("p{i}"),
+                    PassKind::Blur { radius: 1 },
+                    &[textures[i - 1]],
+                    &[textures[i]],
+                );
+            }
+        }
+        let compiled = graph.compile().unwrap();
+        assert_eq!(compiled.passes.len(), CHAIN_LEN);
+        assert_eq!(compiled.passes.first().map(|p| p.name.as_str()), Some("p0"));
+        assert_eq!(
+            compiled.passes.last().map(|p| p.name.as_str()),
+            Some("p19999")
+        );
     }
 }

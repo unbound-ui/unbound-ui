@@ -216,6 +216,9 @@ impl OffscreenPool {
     }
 }
 
+/// 单侧高斯卷积核最大允许半径（防止极端输入触发整数溢出或 OOM 分配）。
+const MAX_GAUSSIAN_RADIUS: u32 = 4096;
+
 /// 用于毛玻璃模糊的可分离高斯核。
 ///
 /// 毛玻璃效果需要大半径且低开销的模糊。真正的高斯模糊在大半径下开销过高，
@@ -224,16 +227,18 @@ impl OffscreenPool {
 ///
 ///
 /// 本函数返回该组合中的*高斯*部分：供着色器相乘的小卷积核权重。
+/// 超出 [`MAX_GAUSSIAN_RADIUS`] 的半径会被安全钳制以避免溢出与 OOM。
 ///
 #[must_use]
 pub fn gaussian_kernel(radius: u32) -> Vec<f32> {
     if radius == 0 {
         return vec![1.0];
     }
+    let clamped_radius = radius.min(MAX_GAUSSIAN_RADIUS);
     // 经典的 3 次盒式近似高斯使用 `radius / 3` 的 sigma；下方小核即采样自该高斯分布。
-    let sigma = f64::from(radius) / 3.0;
+    let sigma = f64::from(clamped_radius) / 3.0;
     let inv_two_sigma_sq = 1.0 / (2.0 * sigma * sigma);
-    let r = radius as usize;
+    let r = clamped_radius as usize;
     let size = r * 2 + 1;
     let mut kernel = vec![0.0f32; size];
 
@@ -401,5 +406,19 @@ mod tests {
         assert_eq!(box_blur_passes(7), 2);
         assert_eq!(box_blur_passes(8), 3);
         assert_eq!(box_blur_passes(64), 6);
+    }
+
+    #[test]
+    fn huge_gaussian_radius_is_clamped_without_oom_or_overflow() {
+        for radius in [MAX_GAUSSIAN_RADIUS + 1, 1_000_000, u32::MAX] {
+            let kernel = gaussian_kernel(radius);
+            assert_eq!(kernel.len(), MAX_GAUSSIAN_RADIUS as usize * 2 + 1);
+            assert!(kernel.iter().all(|w| w.is_finite() && *w >= 0.0));
+            let weight = kernel_weight(&kernel);
+            assert!(
+                (weight - 1.0).abs() < 1e-4,
+                "clamped radius {radius} sums to {weight}"
+            );
+        }
     }
 }
