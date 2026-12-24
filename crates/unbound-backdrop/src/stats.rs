@@ -10,7 +10,9 @@
 
 use crate::rgba_image::RgbaImage;
 
-use crate::mica::{TextureGeometry, ToneRecipe, render_texture, tint};
+use crate::mica::{
+    TextureGeometry, ToneRecipe, effective_max_width, render_texture, sanitize_sigma, tint_in_place,
+};
 use crate::selection::MaterialKind;
 
 /// 纹理统计请求。
@@ -48,22 +50,22 @@ pub struct TextureStatistics {
 #[must_use]
 pub fn texture_statistics(request: &StatisticsRequest<'_>) -> Option<TextureStatistics> {
     let screen = (request.screen.0.max(1), request.screen.1.max(1));
-    let rendered = render_texture(
+    let mut rendered = render_texture(
         request.wallpaper,
         screen,
         (0, 0, screen.0, screen.1),
-        request.max_width.max(1),
-        request.sigma.max(0.0),
+        effective_max_width(request.max_width),
+        sanitize_sigma(request.sigma),
     )?;
     // 统计与真实生成走同一份配方：材质决定色调，磨砂锚点与材质无关。
-    let finished = tint(
-        &rendered.blurred,
+    tint_in_place(
+        &mut rendered.blurred,
         &ToneRecipe::for_material(request.material, request.dark),
     );
     Some(TextureStatistics {
-        spatial_gradient_energy: spatial_gradient_energy(&finished, &rendered.geometry),
-        luminance_bandwidth: luminance_bandwidth(&finished),
-        hue_fidelity: hue_fidelity(&finished, &rendered.reference),
+        spatial_gradient_energy: spatial_gradient_energy(&rendered.blurred, &rendered.geometry),
+        luminance_bandwidth: luminance_bandwidth(&rendered.blurred),
+        hue_fidelity: hue_fidelity(&rendered.blurred, &rendered.reference),
     })
 }
 
@@ -82,24 +84,38 @@ fn spatial_gradient_energy(image: &RgbaImage, geometry: &TextureGeometry) -> f64
         return 0.0;
     }
     let (per_x, per_y) = geometry.screen_per_texture();
-    if per_x <= 0.0 || per_y <= 0.0 {
+    if !per_x.is_finite() || !per_y.is_finite() || per_x <= 0.0 || per_y <= 0.0 {
         return 0.0;
     }
     let (span_x, span_y) = geometry.screen_span();
+    if !span_x.is_finite() || !span_y.is_finite() {
+        return 0.0;
+    }
+    let inv_2per_x = 0.5 / per_x;
+    let inv_2per_y = 0.5 / per_y;
+    let w = width as usize;
+    let h = height as usize;
+    let stride = w * 4;
+    let bytes = image.as_bytes();
     let mut sum = 0.0;
-    let mut count = 0.0;
-    for y in 0..height {
-        for x in 0..width {
-            let left = luminance(&image.get_pixel(x.saturating_sub(1), y));
-            let right = luminance(&image.get_pixel((x + 1).min(width - 1), y));
-            let top = luminance(&image.get_pixel(x, y.saturating_sub(1)));
-            let bottom = luminance(&image.get_pixel(x, (y + 1).min(height - 1)));
-            let gradient_x = (right - left) / 2.0 / per_x;
-            let gradient_y = (bottom - top) / 2.0 / per_y;
+    for y in 0..h {
+        let y_row = y * stride;
+        let top_row = y.saturating_sub(1) * stride;
+        let bottom_row = (y + 1).min(h - 1) * stride;
+        for x in 0..w {
+            let x_off = x * 4;
+            let left_off = y_row + x.saturating_sub(1) * 4;
+            let right_off = y_row + (x + 1).min(w - 1) * 4;
+            let left = luminance(&bytes[left_off..left_off + 3]);
+            let right = luminance(&bytes[right_off..right_off + 3]);
+            let top = luminance(&bytes[top_row + x_off..top_row + x_off + 3]);
+            let bottom = luminance(&bytes[bottom_row + x_off..bottom_row + x_off + 3]);
+            let gradient_x = (right - left) * inv_2per_x;
+            let gradient_y = (bottom - top) * inv_2per_y;
             sum += gradient_x * gradient_x + gradient_y * gradient_y;
-            count += 1.0;
         }
     }
+    let count = (w as f64) * (h as f64);
     let density = sum / count;
     density * span_x * span_y
 }
@@ -113,21 +129,20 @@ fn spatial_gradient_energy(image: &RgbaImage, geometry: &TextureGeometry) -> f64
 /// 到十几。它与空间尺度无关，只看取值分布，因此在分辨率组合下最稳定。
 fn luminance_bandwidth(image: &RgbaImage) -> f64 {
     let mut sum = 0.0;
+    let mut sum_sq = 0.0;
     let mut count = 0.0;
     for pixel in image.pixels() {
-        sum += luminance(pixel);
+        let lum = luminance(pixel);
+        sum += lum;
+        sum_sq += lum * lum;
         count += 1.0;
     }
     if count <= 0.0 {
         return 0.0;
     }
     let mean = sum / count;
-    let mut variance = 0.0;
-    for pixel in image.pixels() {
-        let delta = luminance(pixel) - mean;
-        variance += delta * delta;
-    }
-    (variance / count).sqrt()
+    let variance = (sum_sq / count - mean * mean).max(0.0);
+    variance.sqrt()
 }
 
 /// 色相保真度：成品纹理与参考纹理在色偏方向上的一致程度。
@@ -160,7 +175,7 @@ fn hue_fidelity(finished: &RgbaImage, reference: &RgbaImage) -> f64 {
             reference_chroma.0 * reference_chroma.0 + reference_chroma.1 * reference_chroma.1;
     }
     let denominator = norm_finished.sqrt() * norm_reference.sqrt();
-    if denominator <= f64::EPSILON {
+    if !denominator.is_finite() || denominator <= f64::EPSILON {
         // 灰度壁纸没有色偏可丢，没有可损失的色相，约定为完全保真。
         return 1.0;
     }
@@ -374,5 +389,24 @@ mod tests {
             variant.spatial_gradient_energy > 0.0,
             "the variant must keep the blurred wallpaper structure"
         );
+    }
+
+    #[test]
+    fn texture_statistics_sanitizes_non_finite_sigma_and_zero_max_width() {
+        let wallpaper = wallpaper_at(320, 180);
+        for sigma in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -4.0] {
+            let stats = texture_statistics(&StatisticsRequest {
+                wallpaper: &wallpaper,
+                screen: (1920, 1080),
+                max_width: 0,
+                sigma,
+                dark: true,
+                material: MaterialKind::Mica,
+            })
+            .expect("sanitized request must still produce finite statistics");
+            assert!(stats.spatial_gradient_energy.is_finite());
+            assert!(stats.luminance_bandwidth.is_finite());
+            assert!(stats.hue_fidelity.is_finite());
+        }
     }
 }
