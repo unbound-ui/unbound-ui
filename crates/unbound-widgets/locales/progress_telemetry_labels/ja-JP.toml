@@ -1,0 +1,4 @@
+# ProgressTelemetryCatalog (ja-JP) — managed by unbound-i18n-codegen
+
+items_per_sec_suffix = "件/秒"
+summary_line = "{count} · {rate} · 経過 {elapsed} · 残り時間 {eta}"

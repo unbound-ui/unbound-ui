@@ -1,0 +1,13 @@
+# TabActionsFlyoutCatalog (zh-TW) — managed by unbound-i18n-codegen
+
+section_open_tabs = "開啟的分頁"
+section_recently_closed = "最近關閉"
+section_other_workspaces = "其他工作區"
+turn_off_vertical_tabs = "關閉垂直分頁"
+turn_on_vertical_tabs = "開啟垂直分頁"
+turn_on_hover_preview = "開啟分頁懸停預覽"
+turn_off_hover_preview = "關閉分頁懸停預覽"
+organize_tabs = "整理分頁"
+manage_workspaces = "管理工作區"
+search_placeholder = "搜尋分頁"
+empty_tabs = "無符合的分頁"

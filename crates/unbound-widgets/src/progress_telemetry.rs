@@ -163,24 +163,28 @@ impl ProgressTelemetrySnapshot {
         }
     }
 
+    /// 按指定 [`crate::Locale`] 格式化单行遥测摘要（7 语种强类型词典驱动）。
+    #[must_use]
+    pub fn summary_line(&self, locale: crate::Locale) -> String {
+        let count_str = format_count(self.current, self.total, self.unit);
+        let rate_str = format_rate_for_locale(self.rate_per_sec, self.unit, locale);
+        let elapsed_str = format_duration_compact(self.elapsed);
+        let eta_str = format_eta(self.eta);
+        let cat =
+            crate::i18n::catalogs::progress_telemetry::ProgressTelemetryCatalog::for_locale(locale);
+        cat.fmt_summary_line(count_str, elapsed_str, eta_str, rate_str)
+    }
+
     /// 格式化为简洁中文单行遥测摘要（例：`12/100 · 4.2 项/秒 · 已用 00:03 · 预计剩余 00:21`）。
     #[must_use]
     pub fn summary_line_zh(&self) -> String {
-        let count_str = format_count(self.current, self.total, self.unit);
-        let rate_str = format_rate(self.rate_per_sec, self.unit, true);
-        let elapsed_str = format_duration_compact(self.elapsed);
-        let eta_str = format_eta(self.eta);
-        format!("{count_str} · {rate_str} · 已用 {elapsed_str} · 预计剩余 {eta_str}") // lang-ok: localized zh UI copy
+        self.summary_line(crate::Locale::ZhCn)
     }
 
     /// 格式化为简洁英文单行遥测摘要（例：`12/100 · 4.2/s · Elapsed 00:03 · ETA 00:21`）。
     #[must_use]
     pub fn summary_line_en(&self) -> String {
-        let count_str = format_count(self.current, self.total, self.unit);
-        let rate_str = format_rate(self.rate_per_sec, self.unit, false);
-        let elapsed_str = format_duration_compact(self.elapsed);
-        let eta_str = format_eta(self.eta);
-        format!("{count_str} · {rate_str} · Elapsed {elapsed_str} · ETA {eta_str}")
+        self.summary_line(crate::Locale::EnUs)
     }
 }
 
@@ -207,15 +211,23 @@ pub fn format_eta(eta: Option<Duration>) -> String {
     }
 }
 
-/// 将速率格式化为人类可读速率字符串；尚无有效速率时返回 `"—"`。
+/// 按指定 [`crate::Locale`] 将速率格式化为人类可读速率字符串；尚无有效速率时返回 `"—"`。
 #[must_use]
-pub fn format_rate(rate_per_sec: Option<f64>, unit: ProgressUnit, zh: bool) -> String {
+pub fn format_rate_for_locale(
+    rate_per_sec: Option<f64>,
+    unit: ProgressUnit,
+    locale: crate::Locale,
+) -> String {
     let Some(r) = rate_per_sec.filter(|v| v.is_finite() && *v > 0.0001) else {
         return ETA_UNAVAILABLE.to_owned();
     };
     match unit {
         ProgressUnit::Items => {
-            let suffix = if zh { "项/秒" } else { "/s" }; // lang-ok: localized zh UI copy
+            let suffix =
+                crate::i18n::catalogs::progress_telemetry::ProgressTelemetryCatalog::for_locale(
+                    locale,
+                )
+                .items_per_sec_suffix;
             if r >= 100.0 {
                 format!("{r:.0} {suffix}")
             } else {
@@ -224,6 +236,17 @@ pub fn format_rate(rate_per_sec: Option<f64>, unit: ProgressUnit, zh: bool) -> S
         }
         ProgressUnit::Bytes => format!("{}/s", format_bytes(r as u64)),
     }
+}
+
+/// 将速率格式化为人类可读速率字符串；尚无有效速率时返回 `"—"`。
+#[must_use]
+pub fn format_rate(rate_per_sec: Option<f64>, unit: ProgressUnit, prefer_zh: bool) -> String {
+    let locale = if prefer_zh {
+        crate::Locale::ZhCn
+    } else {
+        crate::Locale::EnUs
+    };
+    format_rate_for_locale(rate_per_sec, unit, locale)
 }
 
 /// 格式化 `current / total` 计数。
@@ -289,5 +312,54 @@ mod tests {
         assert!(snap.eta.is_none());
         assert_eq!(format_eta(snap.eta), ETA_UNAVAILABLE);
         assert!(snap.summary_line_zh().contains("2.0 MB/s"));
+    }
+
+    #[test]
+    fn summary_line_and_rate_localize_across_all_seven_locales_without_raw_key_leak() {
+        let t0 = Instant::now();
+        let mut tel = ProgressTelemetry::start_at(t0, Some(100), ProgressUnit::Items);
+        tel.update_at(t0 + Duration::from_secs(2), 20);
+        let snap = tel.snapshot_at(t0 + Duration::from_secs(2));
+
+        assert_eq!(crate::Locale::ALL.len(), 7);
+        for locale in crate::Locale::ALL {
+            let rate = format_rate_for_locale(snap.rate_per_sec, snap.unit, locale);
+            let line = snap.summary_line(locale);
+            assert!(!rate.is_empty(), "rate empty for {locale:?}");
+            assert!(!line.is_empty(), "summary_line empty for {locale:?}");
+            for raw_token in [
+                "{count}",
+                "{rate}",
+                "{elapsed}",
+                "{eta}",
+                "summary_line",
+                "items_per_sec_suffix",
+            ] {
+                assert!(
+                    !line.contains(raw_token),
+                    "raw key/placeholder `{raw_token}` leaked in {locale:?}: {line}"
+                );
+            }
+            assert!(line.contains("20/100"));
+            assert!(line.contains("00:02"));
+            assert!(line.contains("00:08"));
+        }
+
+        assert_ne!(
+            snap.summary_line(crate::Locale::ZhCn),
+            snap.summary_line(crate::Locale::EnUs)
+        );
+        assert_ne!(
+            snap.summary_line(crate::Locale::JaJp),
+            snap.summary_line(crate::Locale::EnUs)
+        );
+        assert_eq!(
+            format_rate(Some(10.0), ProgressUnit::Items, true),
+            format_rate_for_locale(Some(10.0), ProgressUnit::Items, crate::Locale::ZhCn)
+        );
+        assert_eq!(
+            format_rate(Some(10.0), ProgressUnit::Items, false),
+            format_rate_for_locale(Some(10.0), ProgressUnit::Items, crate::Locale::EnUs)
+        );
     }
 }

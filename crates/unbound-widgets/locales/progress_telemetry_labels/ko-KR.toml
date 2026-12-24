@@ -1,0 +1,4 @@
+# ProgressTelemetryCatalog (ko-KR) — managed by unbound-i18n-codegen
+
+items_per_sec_suffix = "항목/초"
+summary_line = "{count} · {rate} · 경과 {elapsed} · 예상 남은 시간 {eta}"

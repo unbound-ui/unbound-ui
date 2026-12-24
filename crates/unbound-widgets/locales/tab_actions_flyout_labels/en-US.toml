@@ -1,0 +1,13 @@
+# TabActionsFlyoutCatalog (en-US) — managed by unbound-i18n-codegen
+
+section_open_tabs = "Open tabs"
+section_recently_closed = "Recently closed"
+section_other_workspaces = "Other workspaces"
+turn_off_vertical_tabs = "Turn off vertical tabs"
+turn_on_vertical_tabs = "Turn on vertical tabs"
+turn_on_hover_preview = "Turn on tab hover preview"
+turn_off_hover_preview = "Turn off tab hover preview"
+organize_tabs = "Organize tabs"
+manage_workspaces = "Manage workspaces"
+search_placeholder = "Search tabs"
+empty_tabs = "No matching tabs"
