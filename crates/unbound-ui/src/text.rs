@@ -134,10 +134,14 @@ pub(crate) fn shape_line_with(
     font_size: f32,
     scale: f32,
 ) -> Vec<GlyphQuad> {
-    if text.is_empty() {
+    if text.is_empty() || !font_size.is_finite() || font_size <= 0.0 {
         return Vec::new();
     }
-    let s = if scale > 0.0 { scale } else { 1.0 };
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
     let style = TextStyle::sized(font_size * s);
     let shaped = engine.shape(text, &style);
     let mut quads = cache.quads_for(engine, &shaped, origin * s, 400, false);
@@ -163,10 +167,19 @@ pub(crate) fn shape_elided_with(
     font_size: f32,
     scale: f32,
 ) -> Vec<GlyphQuad> {
-    if text.is_empty() || rect.size.x <= 1.0 {
+    if text.is_empty()
+        || !font_size.is_finite()
+        || font_size <= 0.0
+        || !rect.size.x.is_finite()
+        || rect.size.x <= 1.0
+    {
         return Vec::new();
     }
-    let s = if scale > 0.0 { scale } else { 1.0 };
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
     let style = TextStyle::sized(font_size * s);
     let shaped = engine.shape_elided(text, &style, (rect.size.x * s).max(1.0));
     let line_h = (shaped.ascent + shaped.descent) / s;
@@ -204,5 +217,32 @@ pub(crate) fn text_ctx_with<'a>(
             1.0
         },
         caret_blink_visible: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shape_helpers_guard_non_finite_scale_and_font_size() {
+        let mut text = TextSystem::new();
+        let quads_nan_font = text.shape_line("Hello", Vec2::ZERO, f32::NAN, 1.0);
+        assert!(quads_nan_font.is_empty());
+
+        let quads_inf_scale = text.shape_line("Hello", Vec2::ZERO, 14.0, f32::INFINITY);
+        assert!(quads_inf_scale.iter().all(|q| q.rect.size.x.is_finite()));
+
+        let elided_nan_width =
+            text.shape_elided("Hello", Rect::new(0.0, 0.0, f32::NAN, 24.0), 14.0, 1.0);
+        assert!(elided_nan_width.is_empty());
+
+        let elided_inf_scale = text.shape_elided(
+            "Hello",
+            Rect::new(0.0, 0.0, 120.0, 24.0),
+            14.0,
+            f32::INFINITY,
+        );
+        assert!(elided_inf_scale.iter().all(|q| q.rect.size.x.is_finite()));
     }
 }

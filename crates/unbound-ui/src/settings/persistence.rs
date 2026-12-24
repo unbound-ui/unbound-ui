@@ -498,10 +498,16 @@ pub fn write_bytes_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
 
-    let file_name = target
+    let raw_file_name = target
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("settings");
+    // 防止超长文件名叠加临时后缀超过 255 字节文件系统限制。
+    let file_name = if raw_file_name.len() > 200 {
+        "settings"
+    } else {
+        raw_file_name
+    };
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());

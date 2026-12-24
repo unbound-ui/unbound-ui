@@ -8,7 +8,6 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use unbound_app::PersistedUiStateSnapshot;
 
@@ -51,38 +50,14 @@ impl JsonUiStateStore {
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
     }
 
-    /// 将 [`PersistedUiStateSnapshot`] 以美化 JSON 格式原子写入磁盘（先写同目录临时文件再 `rename`，避免半写损坏）。
+    /// 将 [`PersistedUiStateSnapshot`] 以美化 JSON 格式原子写入磁盘（先写同目录临时文件、`sync_all` 刷盘再 `rename`，避免半写损坏）。
     ///
     /// # Errors
     /// 创建父目录、序列化、写临时文件或原子重命名失败时返回对应 [`io::Error`]。
     pub fn save(&self, snapshot: &PersistedUiStateSnapshot) -> io::Result<()> {
-        if let Some(parent) = self.path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent)?;
-        }
         let encoded = serde_json::to_string_pretty(snapshot)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-
-        let file_name = self
-            .path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("ui-state.json");
-        static TMP_SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
-        let seq = TMP_SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
-        let tmp_path = match self.path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
-            _ => PathBuf::from(tmp_name),
-        };
-
-        fs::write(&tmp_path, encoded.as_bytes())?;
-        if let Err(err) = fs::rename(&tmp_path, &self.path) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(err);
-        }
-        Ok(())
+        crate::settings::persistence::write_bytes_atomic(&self.path, encoded.as_bytes())
     }
 }
 
@@ -212,6 +187,19 @@ mod tests {
             Some(&PersistedScrollEntry { x: 0.0, y: 42.0 })
         );
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn json_ui_state_store_saves_atomically_for_long_filename() {
+        let dir = unique_test_dir("long_filename");
+        let _ = fs::remove_dir_all(&dir);
+        let long_name = format!("{}.json", "a".repeat(220));
+        let path = dir.join(long_name);
+        let store = JsonUiStateStore::new(&path);
+        let snapshot = PersistedUiStateSnapshot::default();
+        assert!(store.save(&snapshot).is_ok());
+        assert_eq!(store.load_or_default(), snapshot);
         let _ = fs::remove_dir_all(&dir);
     }
 }
