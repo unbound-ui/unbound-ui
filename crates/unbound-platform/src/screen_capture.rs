@@ -69,7 +69,11 @@ impl CapturedScreen {
         {
             return None;
         }
-        Some((local_y as usize * self.width as usize + local_x as usize) * 4)
+        let byte_idx = (local_y as usize)
+            .checked_mul(self.width as usize)?
+            .checked_add(local_x as usize)?
+            .checked_mul(4)?;
+        (byte_idx.checked_add(4)? <= self.bgra.len()).then_some(byte_idx)
     }
 }
 
@@ -110,8 +114,8 @@ pub fn screen_rect_uv(rect: ScreenRect, screen: ScreenRect) -> [f32; 4] {
         return [0.0, 0.0, 1.0, 1.0];
     };
     [
-        (clamped.x - screen.x) as f32 / screen.width as f32,
-        (clamped.y - screen.y) as f32 / screen.height as f32,
+        (i64::from(clamped.x) - i64::from(screen.x)) as f32 / screen.width as f32,
+        (i64::from(clamped.y) - i64::from(screen.y)) as f32 / screen.height as f32,
         clamped.width as f32 / screen.width as f32,
         clamped.height as f32 / screen.height as f32,
     ]
@@ -414,6 +418,23 @@ mod tests {
         assert_eq!(captured.index_of(1925, 5), Some((5 * 10 + 5) * 4));
         assert_eq!(captured.index_of(1919, 0), None);
         assert_eq!(captured.index_of(1930, 0), None);
+
+        // 截断缓冲绝不返回越界字节偏移。
+        let truncated = CapturedScreen {
+            origin: ScreenRect::new(0, 0, 10, 10),
+            width: 10,
+            height: 10,
+            bgra: vec![0; 8],
+        };
+        assert_eq!(truncated.index_of(0, 0), Some(0));
+        assert_eq!(truncated.index_of(2, 0), None);
+
+        // 极端负原点屏幕求 UV 不发生 i32 减法溢出。
+        let uv = screen_rect_uv(
+            ScreenRect::new(0, 0, 100, 100),
+            ScreenRect::new(i32::MIN, i32::MIN, u32::MAX, u32::MAX),
+        );
+        assert!(uv.iter().all(|v| v.is_finite()));
     }
 
     #[test]

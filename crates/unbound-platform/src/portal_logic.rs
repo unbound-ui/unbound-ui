@@ -115,26 +115,35 @@ pub fn percent_decode_bytes(input: &str) -> Vec<u8> {
     out
 }
 
-/// 将 `file://` URI 解码为本地文件系统路径；非本地 URI 或空路径返回 `None`。
+/// 单条 `file://` URI 的最大字节长度上限，防止恶意超长路径触发过度分配。
+const MAX_FILE_URI_BYTES: usize = 32 * 1024;
+
+/// 将 `file://` URI 解码为本地文件系统路径；非本地 URI、超长 URI、含内嵌 NUL 或空路径返回 `None`。
 #[must_use]
 pub fn decode_file_uri(uri: &str) -> Option<PathBuf> {
     let trimmed = uri.trim();
+    if trimmed.len() > MAX_FILE_URI_BYTES {
+        return None;
+    }
     let rest = trimmed.strip_prefix("file://")?;
-    let path_part = if let Some(after_local) = rest.strip_prefix("localhost/") {
-        format!("/{after_local}")
+    let path_part = if let Some(after_local) = rest.strip_prefix("localhost") {
+        if after_local.starts_with('/') {
+            after_local
+        } else {
+            return None;
+        }
     } else if rest.starts_with('/') {
-        rest.to_owned()
+        rest
     } else {
         // 非本机主机名的远程 file:// URI 不作为本地路径处理
         return None;
     };
-    let decoded_bytes = percent_decode_bytes(&path_part);
-    let decoded = String::from_utf8(decoded_bytes).ok()?;
-    if decoded.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(decoded))
+    let decoded_bytes = percent_decode_bytes(path_part);
+    if decoded_bytes.is_empty() || decoded_bytes.contains(&0) {
+        return None;
     }
+    let decoded = String::from_utf8(decoded_bytes).ok()?;
+    Some(PathBuf::from(decoded))
 }
 
 /// Linux 桌面外观缓存快照（由后台 D-Bus 线程刷新，UI 线程零阻塞读取）。
@@ -190,6 +199,10 @@ mod tests {
         );
         assert_eq!(decode_file_uri("https://example.com/a.png"), None);
         assert_eq!(decode_file_uri("file://remote-host/share/a.txt"), None);
+        // 含内嵌 NUL 或超长 URI 必须被拒绝。
+        assert_eq!(decode_file_uri("file:///tmp/bad%00name.txt"), None);
+        let huge = format!("file:///{}", "a".repeat(MAX_FILE_URI_BYTES + 16));
+        assert_eq!(decode_file_uri(&huge), None);
     }
 
     #[test]

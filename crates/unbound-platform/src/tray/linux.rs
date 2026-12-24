@@ -651,11 +651,24 @@ impl LinuxTrayInstance {
     ///
     /// 若发生切换，递增 `dbus_menu_revision`、重建节点 ID 映射表并返回新修订号以触发 `LayoutUpdated`。
     fn sync_active_menu_state(&mut self, now_ms: u64) -> Option<u32> {
-        let stalled = resolve_effective_stalled(
-            &self.heartbeat,
+        self.sync_active_menu_state_with_snapshot(
             now_ms,
             crate::heartbeat::MainLoopHeartbeat::global().snapshot(),
             crate::heartbeat::monotonic_now_ms(),
+        )
+    }
+
+    fn sync_active_menu_state_with_snapshot(
+        &mut self,
+        now_ms: u64,
+        main_loop_snapshot: crate::heartbeat::MainLoopHeartbeatSnapshot,
+        main_loop_now_ms: u64,
+    ) -> Option<u32> {
+        let stalled = resolve_effective_stalled(
+            &self.heartbeat,
+            now_ms,
+            main_loop_snapshot,
+            main_loop_now_ms,
         );
         let want_rescue = stalled && !self.rescue_menu_tracker.current().is_empty();
         if want_rescue != self.showing_rescue_menu {
@@ -2193,27 +2206,34 @@ mod tests {
         let initial_rev = inst.dbus_menu_revision;
         assert_eq!(inst.active_menu(), &normal);
 
+        let detached_snapshot = crate::heartbeat::MainLoopHeartbeat::new().snapshot();
         // 上报心跳并在阈值内：保持常规菜单与原修订号。
         inst.heartbeat.record_heartbeat(1_000);
-        assert_eq!(inst.sync_active_menu_state(3_500), None);
+        assert_eq!(
+            inst.sync_active_menu_state_with_snapshot(3_500, detached_snapshot, 3_500),
+            None
+        );
         assert_eq!(inst.dbus_menu_revision, initial_rev);
         assert_eq!(inst.active_menu(), &normal);
 
         // 超过阈值后切换为急救菜单并递增修订号。
         let stalled_rev = inst
-            .sync_active_menu_state(4_000)
+            .sync_active_menu_state_with_snapshot(4_000, detached_snapshot, 4_000)
             .expect("should switch to rescue menu");
         assert_eq!(stalled_rev, initial_rev + 1);
         assert_eq!(inst.active_menu(), &rescue);
 
         // 停滞期间重复检查不应重复递增修订号。
-        assert_eq!(inst.sync_active_menu_state(5_000), None);
+        assert_eq!(
+            inst.sync_active_menu_state_with_snapshot(5_000, detached_snapshot, 5_000),
+            None
+        );
         assert_eq!(inst.dbus_menu_revision, stalled_rev);
 
         // 心跳恢复后切回常规菜单并再次递增修订号。
         inst.heartbeat.record_heartbeat(5_100);
         let recovered_rev = inst
-            .sync_active_menu_state(5_200)
+            .sync_active_menu_state_with_snapshot(5_200, detached_snapshot, 5_200)
             .expect("should recover to normal menu");
         assert_eq!(recovered_rev, stalled_rev + 1);
         assert_eq!(inst.active_menu(), &normal);

@@ -829,28 +829,28 @@ pub fn resolve_window_placement(
     };
 
     let (work_left, work_top, work_right, work_bottom) = work_area;
-    let work_w = (work_right - work_left).max(1);
-    let work_h = (work_bottom - work_top).max(1);
+    let work_w = work_right.saturating_sub(work_left).max(1);
+    let work_h = work_bottom.saturating_sub(work_top).max(1);
 
     let (x, y) = if let Some((ix, iy)) = config.initial_position {
         (ix, iy)
     } else {
         match config.position {
             WindowPosition::CenterPrimary | WindowPosition::CenterActiveMonitor => {
-                let cx = work_left + ((work_w - width) / 2).max(0);
-                let cy = work_top + ((work_h - height) / 2).max(0);
+                let cx = work_left.saturating_add((work_w.saturating_sub(width) / 2).max(0));
+                let cy = work_top.saturating_add((work_h.saturating_sub(height) / 2).max(0));
                 (cx, cy)
             }
             WindowPosition::Logical { x, y } => (
-                work_left + (f64::from(x) * scale).round() as i32,
-                work_top + (f64::from(y) * scale).round() as i32,
+                work_left.saturating_add((f64::from(x) * scale).round() as i32),
+                work_top.saturating_add((f64::from(y) * scale).round() as i32),
             ),
             WindowPosition::Physical { x, y } => (x, y),
             WindowPosition::SystemDefault => {
                 let offset = (48.0 * scale).round() as i32;
                 (
-                    work_left + offset.min((work_w - width).max(0)),
-                    work_top + offset.min((work_h - height).max(0)),
+                    work_left.saturating_add(offset.min(work_w.saturating_sub(width).max(0))),
+                    work_top.saturating_add(offset.min(work_h.saturating_sub(height).max(0))),
                 )
             }
         }
@@ -1318,7 +1318,11 @@ impl PlatformState {
 ///
 /// 返回引擎必须响应的事件列表。
 pub fn apply(state: &mut PlatformState, event: &PlatformEvent, now: Instant) -> Vec<PlatformEvent> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(if matches!(event, PlatformEvent::Resized(_)) {
+        2
+    } else {
+        1
+    });
     match event {
         PlatformEvent::Resized(extent) => {
             // 窗口尺寸发生了变化。必须通知应用：需要按新尺寸重新计算布局，
@@ -1344,12 +1348,18 @@ pub fn apply(state: &mut PlatformState, event: &PlatformEvent, now: Instant) -> 
             out.push(event.clone());
         }
         PlatformEvent::ScaleFactorChanged(factor) => {
-            state.scale_factor = *factor;
+            let safe_factor = if factor.is_finite() && *factor > 0.0 {
+                *factor
+            } else if state.scale_factor.is_finite() && state.scale_factor > 0.0 {
+                state.scale_factor
+            } else {
+                1.0
+            };
+            state.scale_factor = safe_factor;
             // 应用按逻辑单位布局，因此必须获知设备缩放比，以使输入、字形光栅化
             // 与相机保持在同一坐标系中。
-            //
             state.pacer.request_immediate(now);
-            out.push(event.clone());
+            out.push(PlatformEvent::ScaleFactorChanged(safe_factor));
         }
         PlatformEvent::CursorMoved { .. } => {
             state.latency.on_input(now);
@@ -2485,6 +2495,39 @@ mod tests {
         assert_eq!(apply(&mut state, &drop_ev, t_file_drop), vec![drop_ev]);
         assert!(state.pacer.is_interactive_boost_active(t_file_drop));
         assert!(state.pacer.pending_frame());
+    }
+
+    #[test]
+    fn scale_factor_changed_sanitizes_non_finite_and_non_positive_values() {
+        let now = Instant::now();
+        let mut state = PlatformState::new(
+            &WindowConfig::default(),
+            Extent::new(800, 600),
+            PresentWaitPolicy::default(),
+        );
+        let ok = apply(&mut state, &PlatformEvent::ScaleFactorChanged(1.5), now);
+        assert_eq!(ok, vec![PlatformEvent::ScaleFactorChanged(1.5)]);
+        assert!((state.scale_factor - 1.5).abs() < 1e-6);
+
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -2.0] {
+            let out = apply(&mut state, &PlatformEvent::ScaleFactorChanged(invalid), now);
+            assert_eq!(out, vec![PlatformEvent::ScaleFactorChanged(1.5)]);
+            assert!((state.scale_factor - 1.5).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn resolve_window_placement_saturates_extreme_work_area_without_overflow() {
+        let cfg = WindowConfig {
+            width: 800,
+            height: 600,
+            position: WindowPosition::CenterPrimary,
+            ..Default::default()
+        };
+        let placement =
+            resolve_window_placement(&cfg, (i32::MIN, i32::MIN, i32::MAX, i32::MAX), f64::NAN);
+        assert_eq!(placement.width, 800);
+        assert_eq!(placement.height, 600);
     }
 
     #[test]

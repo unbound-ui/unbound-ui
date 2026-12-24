@@ -321,17 +321,20 @@ pub fn compute_win32_minmax_track_sizes(
     let extra_w = if decorations { frame_extra_w.max(0) } else { 0 };
     let extra_h = if decorations { frame_extra_h.max(0) } else { 0 };
 
-    let min_track_x = (constraints.min_width > 0)
-        .then(|| (f64::from(constraints.min_width) * scale).round().max(1.0) as i32 + extra_w);
-    let min_track_y = (constraints.min_height > 0)
-        .then(|| (f64::from(constraints.min_height) * scale).round().max(1.0) as i32 + extra_h);
+    let min_track_x = (constraints.min_width > 0).then(|| {
+        ((f64::from(constraints.min_width) * scale).round().max(1.0) as i32).saturating_add(extra_w)
+    });
+    let min_track_y = (constraints.min_height > 0).then(|| {
+        ((f64::from(constraints.min_height) * scale).round().max(1.0) as i32)
+            .saturating_add(extra_h)
+    });
 
     let max_track_x = constraints.max_width.filter(|&w| w > 0).map(|w| {
-        let raw = (f64::from(w) * scale).round().max(1.0) as i32 + extra_w;
+        let raw = ((f64::from(w) * scale).round().max(1.0) as i32).saturating_add(extra_w);
         min_track_x.map_or(raw, |min_x| raw.max(min_x))
     });
     let max_track_y = constraints.max_height.filter(|&h| h > 0).map(|h| {
-        let raw = (f64::from(h) * scale).round().max(1.0) as i32 + extra_h;
+        let raw = ((f64::from(h) * scale).round().max(1.0) as i32).saturating_add(extra_h);
         min_track_y.map_or(raw, |min_y| raw.max(min_y))
     });
 

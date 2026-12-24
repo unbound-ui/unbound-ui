@@ -19,9 +19,11 @@ pub const URI_LIST_MIME: &str = "text/uri-list";
 /// 框架私有跨窗标签撕裂 MIME 类型（ADR 0023，同进程跨窗识别）。
 pub const UNBOUND_TAB_TEAR_MIME: &str = "application/x-unbound-tab-tearout";
 
-/// 按 RFC 3986 对本地绝对路径执行百分号编码（保留 `/` 与安全路径字符）。
-fn percent_encode_path(path: &str) -> String {
-    let mut out = String::with_capacity(path.len() + 16);
+/// 单次 `text/uri-list` 解码允许的最大路径条目数，防止恶意载荷耗尽内存。
+const MAX_URI_LIST_ENTRIES: usize = 65_536;
+
+/// 按 RFC 3986 对本地绝对路径执行百分号编码并直接写入输出缓冲（保留 `/` 与安全路径字符）。
+fn append_percent_encoded_path(out: &mut String, path: &str) {
     for &b in path.as_bytes() {
         let safe = b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~');
         if safe {
@@ -30,13 +32,13 @@ fn percent_encode_path(path: &str) -> String {
             let _ = write!(out, "%{b:02X}");
         }
     }
-    out
 }
 
 /// 将本地文件路径列表编码为符合 RFC 2483 规范的 `text/uri-list` 载荷（CRLF 结尾）。
 #[must_use]
 pub fn encode_uri_list(paths: &[PathBuf]) -> String {
-    let mut out = String::new();
+    let estimated = paths.len().saturating_mul(64);
+    let mut out = String::with_capacity(estimated);
     for path in paths {
         let s = path.to_string_lossy();
         if s.is_empty() {
@@ -46,7 +48,7 @@ pub fn encode_uri_list(paths: &[PathBuf]) -> String {
         if !s.starts_with('/') {
             out.push('/');
         }
-        out.push_str(&percent_encode_path(&s));
+        append_percent_encoded_path(&mut out, &s);
         out.push_str("\r\n");
     }
     out
@@ -54,13 +56,18 @@ pub fn encode_uri_list(paths: &[PathBuf]) -> String {
 
 /// 解析 RFC 2483 `text/uri-list` 载荷为本地文件路径列表。
 ///
-/// 自动忽略空行与 `#` 注释行，执行百分号解码并过滤非本地 `file://` URI。
+/// 自动忽略空行与 `#` 注释行，执行百分号解码并过滤非本地 `file://` URI；
+/// 超出 [`crate::clipboard::MAX_CLIPBOARD_BYTES`] 的载荷直接拒绝，条目数受上限保护。
 #[must_use]
 pub fn decode_uri_list(raw: &str) -> Vec<PathBuf> {
+    if raw.len() > crate::clipboard::MAX_CLIPBOARD_BYTES {
+        return Vec::new();
+    }
     raw.lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .filter_map(decode_file_uri)
+        .take(MAX_URI_LIST_ENTRIES)
         .collect()
 }
 
