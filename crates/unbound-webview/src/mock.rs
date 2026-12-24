@@ -22,6 +22,13 @@ use crate::types::{
     WebViewHostResourceAccessKind, WebViewKeyEvent, WebViewLifecycleState, WebViewMouseEvent,
     WebViewRenderMode, WebViewViewport, WebViewWakeCallback,
 };
+use crate::validation::{
+    validate_html_payload, validate_mouse_event, validate_navigation_url,
+    validate_virtual_host_folder, validate_virtual_host_name,
+};
+
+/// `Creating` 阶段暂存命令队列硬上限，与 `WebView2Host` 保持一致以防止内存无界膨胀。
+const MAX_PENDING_COMMANDS: usize = 64;
 
 /// 脚本化注入的单次导航结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,7 +243,7 @@ impl MockWebViewHost {
             });
         }
         if let Some(ref initial_url) = options.initial_url {
-            validate_url(initial_url)?;
+            validate_navigation_url(initial_url)?;
         }
 
         // 隐私模式强制隔离，不绑定常规 Profile 目录。
@@ -285,8 +292,7 @@ impl MockWebViewHost {
 
         if let Some(initial_url) = options.initial_url {
             if start_creating {
-                host.pending_commands
-                    .push_back(PendingMockCommand::Navigate(initial_url));
+                host.enqueue_pending_command(PendingMockCommand::Navigate(initial_url));
             } else {
                 host.navigate(&initial_url)?;
             }
@@ -561,6 +567,20 @@ impl MockWebViewHost {
         self.notify_wake();
     }
 
+    /// 向 `Creating` 暂存队列入队命令，并严守 `MAX_PENDING_COMMANDS` 有界上限。
+    fn enqueue_pending_command(&mut self, cmd: PendingMockCommand) {
+        if self.pending_commands.len() >= MAX_PENDING_COMMANDS {
+            if let Some(evict_idx) = self.pending_commands.iter().position(|existing| {
+                !matches!(existing, PendingMockCommand::SetVirtualHostMapping { .. })
+            }) {
+                self.pending_commands.remove(evict_idx);
+            } else {
+                self.pending_commands.pop_front();
+            }
+        }
+        self.pending_commands.push_back(cmd);
+    }
+
     /// 校验宿主是否处于允许操作的非终态。
     fn ensure_operational(&self) -> WebViewResult<()> {
         match self.lifecycle_state {
@@ -599,7 +619,7 @@ impl MockWebViewHost {
 
     /// 执行一次内部导航流程并派发对应事件。
     fn perform_navigation(&mut self, url: &str, record_history: bool) -> WebViewResult<()> {
-        validate_url(url)?;
+        validate_navigation_url(url)?;
         // 若处于休眠态发起新导航，自动唤醒至活跃态。
         if self.lifecycle_state == WebViewLifecycleState::Suspended {
             self.lifecycle_state = WebViewLifecycleState::Active;
@@ -670,10 +690,9 @@ impl WebViewHost for MockWebViewHost {
 
     fn navigate(&mut self, url: &str) -> WebViewResult<()> {
         self.ensure_operational()?;
-        validate_url(url)?;
+        validate_navigation_url(url)?;
         if self.lifecycle_state == WebViewLifecycleState::Creating {
-            self.pending_commands
-                .push_back(PendingMockCommand::Navigate(url.to_owned()));
+            self.enqueue_pending_command(PendingMockCommand::Navigate(url.to_owned()));
             return Ok(());
         }
         self.perform_navigation(url, true)
@@ -681,9 +700,9 @@ impl WebViewHost for MockWebViewHost {
 
     fn navigate_to_html(&mut self, html: &str) -> WebViewResult<()> {
         self.ensure_operational()?;
+        validate_html_payload(html)?;
         if self.lifecycle_state == WebViewLifecycleState::Creating {
-            self.pending_commands
-                .push_back(PendingMockCommand::NavigateToHtml(html.to_owned()));
+            self.enqueue_pending_command(PendingMockCommand::NavigateToHtml(html.to_owned()));
             return Ok(());
         }
         self.last_loaded_html = Some(html.to_owned());
@@ -693,7 +712,7 @@ impl WebViewHost for MockWebViewHost {
     fn reload(&mut self) -> WebViewResult<()> {
         self.ensure_operational()?;
         if self.lifecycle_state == WebViewLifecycleState::Creating {
-            self.pending_commands.push_back(PendingMockCommand::Reload);
+            self.enqueue_pending_command(PendingMockCommand::Reload);
             return Ok(());
         }
         let url = self
@@ -709,7 +728,7 @@ impl WebViewHost for MockWebViewHost {
     fn go_back(&mut self) -> WebViewResult<()> {
         self.ensure_operational()?;
         if self.lifecycle_state == WebViewLifecycleState::Creating {
-            self.pending_commands.push_back(PendingMockCommand::GoBack);
+            self.enqueue_pending_command(PendingMockCommand::GoBack);
             return Ok(());
         }
         if let Some(idx) = self.history_index
@@ -726,8 +745,7 @@ impl WebViewHost for MockWebViewHost {
     fn go_forward(&mut self) -> WebViewResult<()> {
         self.ensure_operational()?;
         if self.lifecycle_state == WebViewLifecycleState::Creating {
-            self.pending_commands
-                .push_back(PendingMockCommand::GoForward);
+            self.enqueue_pending_command(PendingMockCommand::GoForward);
             return Ok(());
         }
         if let Some(idx) = self.history_index
@@ -744,7 +762,7 @@ impl WebViewHost for MockWebViewHost {
     fn stop(&mut self) -> WebViewResult<()> {
         self.ensure_operational()?;
         if self.lifecycle_state == WebViewLifecycleState::Creating {
-            self.pending_commands.push_back(PendingMockCommand::Stop);
+            self.enqueue_pending_command(PendingMockCommand::Stop);
             return Ok(());
         }
         self.stop_count = self.stop_count.saturating_add(1);
@@ -759,20 +777,14 @@ impl WebViewHost for MockWebViewHost {
     ) -> WebViewResult<()> {
         self.ensure_operational()?;
         validate_virtual_host_name(host_name)?;
-        if folder_path.as_os_str().is_empty() {
-            return Err(WebViewError::InvalidVirtualHost {
-                host_name: host_name.to_owned(),
-                reason: String::from("folder path must not be empty"),
-            });
-        }
+        validate_virtual_host_folder(host_name, folder_path)?;
         let normalized_host = host_name.trim().to_ascii_lowercase();
         if self.lifecycle_state == WebViewLifecycleState::Creating {
-            self.pending_commands
-                .push_back(PendingMockCommand::SetVirtualHostMapping {
-                    host_name: normalized_host,
-                    folder_path: folder_path.to_path_buf(),
-                    access_kind,
-                });
+            self.enqueue_pending_command(PendingMockCommand::SetVirtualHostMapping {
+                host_name: normalized_host,
+                folder_path: folder_path.to_path_buf(),
+                access_kind,
+            });
             return Ok(());
         }
         self.virtual_hosts
@@ -785,8 +797,9 @@ impl WebViewHost for MockWebViewHost {
         validate_virtual_host_name(host_name)?;
         let normalized_host = host_name.trim().to_ascii_lowercase();
         if self.lifecycle_state == WebViewLifecycleState::Creating {
-            self.pending_commands
-                .push_back(PendingMockCommand::ClearVirtualHostMapping(normalized_host));
+            self.enqueue_pending_command(PendingMockCommand::ClearVirtualHostMapping(
+                normalized_host,
+            ));
             return Ok(());
         }
         self.virtual_hosts.remove(&normalized_host);
@@ -806,8 +819,7 @@ impl WebViewHost for MockWebViewHost {
                     capability: "live_hotswap",
                 });
             }
-            self.pending_commands
-                .push_back(PendingMockCommand::SetRenderMode(mode));
+            self.enqueue_pending_command(PendingMockCommand::SetRenderMode(mode));
             return Ok(());
         }
         if self.render_mode == mode {
@@ -856,8 +868,7 @@ impl WebViewHost for MockWebViewHost {
             });
         }
         if self.lifecycle_state == WebViewLifecycleState::Creating {
-            self.pending_commands
-                .push_back(PendingMockCommand::Resize(viewport));
+            self.enqueue_pending_command(PendingMockCommand::Resize(viewport));
             return Ok(());
         }
         // 相同 `(width, height, scale_factor)` 幂等短路，避免重复重建底层捕获池与缩放开销。
@@ -873,8 +884,7 @@ impl WebViewHost for MockWebViewHost {
     fn set_visible(&mut self, visible: bool) -> WebViewResult<()> {
         self.ensure_operational()?;
         if self.lifecycle_state == WebViewLifecycleState::Creating {
-            self.pending_commands
-                .push_back(PendingMockCommand::SetVisible(visible));
+            self.enqueue_pending_command(PendingMockCommand::SetVisible(visible));
             return Ok(());
         }
         self.visible = visible;
@@ -893,6 +903,7 @@ impl WebViewHost for MockWebViewHost {
                 reason: String::from("cannot forward mouse input while webview is not active"),
             });
         }
+        validate_mouse_event(event)?;
         self.recorded_mouse_inputs.push(event);
         Ok(())
     }
@@ -911,8 +922,7 @@ impl WebViewHost for MockWebViewHost {
     fn set_muted(&mut self, muted: bool) -> WebViewResult<()> {
         self.ensure_operational()?;
         if self.lifecycle_state == WebViewLifecycleState::Creating {
-            self.pending_commands
-                .push_back(PendingMockCommand::SetMuted(muted));
+            self.enqueue_pending_command(PendingMockCommand::SetMuted(muted));
             return Ok(());
         }
         if self.muted != muted {
@@ -934,8 +944,7 @@ impl WebViewHost for MockWebViewHost {
             });
         }
         if self.lifecycle_state == WebViewLifecycleState::Creating {
-            self.pending_commands
-                .push_back(PendingMockCommand::TrySuspend);
+            self.enqueue_pending_command(PendingMockCommand::TrySuspend);
             return Ok(());
         }
         if self.lifecycle_state == WebViewLifecycleState::Suspended {
@@ -969,7 +978,7 @@ impl WebViewHost for MockWebViewHost {
     fn resume(&mut self) -> WebViewResult<()> {
         self.ensure_operational()?;
         if self.lifecycle_state == WebViewLifecycleState::Creating {
-            self.pending_commands.push_back(PendingMockCommand::Resume);
+            self.enqueue_pending_command(PendingMockCommand::Resume);
             return Ok(());
         }
         if self.lifecycle_state == WebViewLifecycleState::Suspended {
@@ -990,8 +999,7 @@ impl WebViewHost for MockWebViewHost {
     fn capture_preview_png(&mut self) -> WebViewResult<()> {
         self.ensure_operational()?;
         if self.lifecycle_state == WebViewLifecycleState::Creating {
-            self.pending_commands
-                .push_back(PendingMockCommand::CapturePreviewPng);
+            self.enqueue_pending_command(PendingMockCommand::CapturePreviewPng);
             return Ok(());
         }
         let result = if let Some(reason) = self.scripted_capture_failures.pop_front() {
@@ -1020,50 +1028,6 @@ impl WebViewHost for MockWebViewHost {
         self.pending_frame = None;
         self.pending_commands.clear();
     }
-}
-
-/// 校验基础 URL 语法是否非空且具备受支持协议前缀。
-fn validate_url(url: &str) -> WebViewResult<()> {
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
-        return Err(WebViewError::InvalidUrl {
-            url: url.to_owned(),
-            reason: String::from("url must not be empty"),
-        });
-    }
-    let has_scheme = trimmed.starts_with("https://")
-        || trimmed.starts_with("http://")
-        || trimmed.starts_with("about:")
-        || trimmed.starts_with("data:");
-    if !has_scheme {
-        return Err(WebViewError::InvalidUrl {
-            url: url.to_owned(),
-            reason: String::from("unsupported or missing url scheme"),
-        });
-    }
-    Ok(())
-}
-
-/// 校验虚拟主机名语法（非空且不含协议头、路径分隔符或空白字符）。
-fn validate_virtual_host_name(host_name: &str) -> WebViewResult<()> {
-    let trimmed = host_name.trim();
-    if trimmed.is_empty() {
-        return Err(WebViewError::InvalidVirtualHost {
-            host_name: host_name.to_owned(),
-            reason: String::from("virtual host name must not be empty"),
-        });
-    }
-    if trimmed.contains("://")
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.chars().any(char::is_whitespace)
-    {
-        return Err(WebViewError::InvalidVirtualHost {
-            host_name: host_name.to_owned(),
-            reason: String::from("virtual host name must be a bare host without scheme or path"),
-        });
-    }
-    Ok(())
 }
 
 /// 将渲染模式映射为错误报告使用的能力标识名称。

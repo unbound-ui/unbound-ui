@@ -340,7 +340,12 @@ impl GpuPrimitiveInstance {
     /// `[16 位深度 | 16 位不透明度]`。
     #[must_use]
     pub const fn pack_z_opacity(depth: u16, opacity: f32) -> u32 {
-        let o = (opacity.clamp(0.0, 1.0) * 65535.0 + 0.5) as u32;
+        let clamped = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let o = (clamped * 65535.0 + 0.5) as u32;
         ((depth as u32) << 16) | (o & 0xffff)
     }
 
@@ -1049,7 +1054,11 @@ pub const fn unpack_rgba8(packed: u32) -> [u8; 4] {
 #[inline]
 #[must_use]
 pub fn interpolate_gradient_premultiplied(c0: [f32; 4], c1: [f32; 4], t: f32) -> [f32; 4] {
-    let u = t.clamp(0.0, 1.0);
+    let u = if t.is_finite() {
+        t.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let inv = 1.0 - u;
     let p0 = [c0[0] * c0[3], c0[1] * c0[3], c0[2] * c0[3], c0[3]];
     let p1 = [c1[0] * c1[3], c1[1] * c1[3], c1[2] * c1[3], c1[3]];
@@ -3045,6 +3054,23 @@ mod tests {
         assert_eq!(
             interpolate_gradient_premultiplied(opaque_a, opaque_b, 1.5),
             opaque_b
+        );
+        // 非有限 `t` 必须安全回退为端点 `c0`，不得产出 NaN。
+        assert_eq!(
+            interpolate_gradient_premultiplied(opaque_a, opaque_b, f32::NAN),
+            opaque_a
+        );
+        assert_eq!(
+            interpolate_gradient_premultiplied(opaque_a, opaque_b, f32::INFINITY),
+            opaque_a
+        );
+        assert_eq!(
+            GpuPrimitiveInstance::pack_z_opacity(12, f32::NAN) & 0xFFFF,
+            0
+        );
+        assert_eq!(
+            GpuPrimitiveInstance::pack_z_opacity(12, f32::INFINITY) & 0xFFFF,
+            0
         );
     }
 

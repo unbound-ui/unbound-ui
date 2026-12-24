@@ -107,13 +107,13 @@ pub fn compute_viewport_physical_extent(
     {
         return None;
     }
-    let scale = effective_scale * clamp_render_scale(render_scale);
-    let w = (logical_width * scale).round();
-    let h = (logical_height * scale).round();
+    let scale = f64::from(effective_scale) * f64::from(clamp_render_scale(render_scale));
+    let w = (f64::from(logical_width) * scale).round();
+    let h = (f64::from(logical_height) * scale).round();
     if !w.is_finite() || !h.is_finite() || w < 1.0 || h < 1.0 {
         return None;
     }
-    if w > u32::MAX as f32 || h > u32::MAX as f32 {
+    if w > f64::from(u32::MAX) || h > f64::from(u32::MAX) {
         return None;
     }
     Some((w as u32, h as u32))
@@ -531,6 +531,11 @@ mod tests {
             None
         );
         assert_eq!(compute_viewport_physical_extent(0.2, 50.0, 1.0, 0.25), None);
+        // `2^32` 在 f32 中等于 `u32::MAX as f32`，必须按 f64 精确拒绝溢出而非静默饱和。
+        assert_eq!(
+            compute_viewport_physical_extent(4_294_967_296.0, 50.0, 1.0, 1.0),
+            None
+        );
 
         let mut desc = ViewportRenderPassDesc::new(ViewportId::new(7));
         desc.render_scale = 0.1;

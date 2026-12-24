@@ -141,7 +141,9 @@ impl SdfPipeline {
                 "glyph tile {width}x{height} exceeds MAX_TILE {MAX_TILE}"
             )));
         }
-        let texels = width as usize * height as usize;
+        let texels = (width as usize)
+            .checked_mul(height as usize)
+            .ok_or_else(|| GpuError::Allocation("glyph tile dimensions overflow".into()))?;
         if coverage.len() < texels {
             return Err(GpuError::Allocation("coverage bitmap too small".into()));
         }
@@ -161,7 +163,7 @@ impl SdfPipeline {
                 // SAFETY: 属于本结构体的命令缓冲区。
                 scope.write_at(gpu, *cmd, 0, vk::PipelineStageFlags::TOP_OF_PIPE);
             }
-            let packed_spread = (spread.clamp(0.25, 64.0) * 256.0).round() as u32;
+            let packed_spread = pack_sdf_spread(spread);
             let base = PushConstants {
                 prim_count: width,
                 block_count: height,
@@ -203,7 +205,10 @@ impl SdfPipeline {
             // Pass 2：打包，每纹素一次调用。打包 Pass 使用独立着色器，
             // 每个工作组含 64 个通道，因此工作组数量为纹素总数除以 64。
             pc.aux = 2;
-            let groups = (width * height).div_ceil(64);
+            let groups = width
+                .checked_mul(height)
+                .ok_or_else(|| GpuError::Allocation("glyph tile dispatch overflow".into()))?
+                .div_ceil(64);
             gpu.device
                 .cmd_bind_pipeline(*cmd, vk::PipelineBindPoint::COMPUTE, self.pack_pipeline);
             gpu.device.cmd_push_constants(
@@ -273,6 +278,18 @@ impl SdfPipeline {
             gpu.destroy_buffer(b);
         }
     }
+}
+
+/// 将距离场扩散半径（纹素）归一化并量化为 Q24.8 定点整数（非有限值安全回退为 `4.0`）。
+#[inline]
+#[must_use]
+pub(crate) fn pack_sdf_spread(spread: f32) -> u32 {
+    let sanitized = if spread.is_finite() {
+        spread.clamp(0.25, 64.0)
+    } else {
+        4.0
+    };
+    (sanitized * 256.0).round() as u32
 }
 
 #[cfg(test)]
@@ -392,5 +409,16 @@ mod tests {
             pipelines.destroy(&gpu);
         }
         gpu.destroy();
+    }
+
+    #[test]
+    fn pack_sdf_spread_clamps_and_sanitizes_non_finite_values() {
+        assert_eq!(pack_sdf_spread(4.0), 1024);
+        assert_eq!(pack_sdf_spread(0.0), 64);
+        assert_eq!(pack_sdf_spread(-10.0), 64);
+        assert_eq!(pack_sdf_spread(999.0), 16_384);
+        assert_eq!(pack_sdf_spread(f32::NAN), 1024);
+        assert_eq!(pack_sdf_spread(f32::INFINITY), 1024);
+        assert_eq!(pack_sdf_spread(f32::NEG_INFINITY), 1024);
     }
 }

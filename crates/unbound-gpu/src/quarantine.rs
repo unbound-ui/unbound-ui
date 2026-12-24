@@ -147,7 +147,9 @@ impl EpochQuarantine {
             if *bucket_epoch > self.completed_epoch {
                 break;
             }
-            let (_, blocks) = self.pending.pop_front().expect("checked front");
+            let Some((_, blocks)) = self.pending.pop_front() else {
+                break;
+            };
             for b in blocks {
                 self.parked -= 1;
                 self.parked_bytes -= u64::from(b.size);

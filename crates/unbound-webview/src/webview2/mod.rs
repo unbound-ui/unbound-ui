@@ -98,6 +98,10 @@ use crate::types::{
     WebViewMouseButton, WebViewMouseEvent, WebViewPreviewPng, WebViewRenderMode, WebViewViewport,
     WebViewWakeCallback, classify_focus_escape_key,
 };
+use crate::validation::{
+    validate_html_payload, validate_mouse_event, validate_navigation_url,
+    validate_virtual_host_folder, validate_virtual_host_name,
+};
 
 pub use self::environment::detect_webview2_runtime_availability;
 use self::environment::{
@@ -509,13 +513,8 @@ impl WebView2Host {
                 height: config.options.viewport.height,
             });
         }
-        if let Some(ref initial_url) = config.options.initial_url
-            && initial_url.trim().is_empty()
-        {
-            return Err(WebViewError::InvalidUrl {
-                url: initial_url.clone(),
-                reason: String::from("url must not be empty"),
-            });
+        if let Some(ref initial_url) = config.options.initial_url {
+            validate_navigation_url(initial_url)?;
         }
 
         // 严格校验 STA 套间模型，MTA 线程直接返回 ThreadApartmentMismatch。
@@ -1436,13 +1435,8 @@ impl WebViewHost for WebView2Host {
     fn navigate(&mut self, url: &str) -> WebViewResult<()> {
         self.sync_callback_state();
         self.ensure_operational()?;
+        validate_navigation_url(url)?;
         let trimmed = url.trim();
-        if trimmed.is_empty() {
-            return Err(WebViewError::InvalidUrl {
-                url: url.to_owned(),
-                reason: String::from("url must not be empty"),
-            });
-        }
         if self.lifecycle_state() == WebViewLifecycleState::Creating {
             self.pending_commands
                 .push(PendingCommand::Navigate(trimmed.to_owned()));
@@ -1472,6 +1466,7 @@ impl WebViewHost for WebView2Host {
     fn navigate_to_html(&mut self, html: &str) -> WebViewResult<()> {
         self.sync_callback_state();
         self.ensure_operational()?;
+        validate_html_payload(html)?;
         if self.lifecycle_state() == WebViewLifecycleState::Creating {
             self.pending_commands
                 .push(PendingCommand::NavigateToHtml(html.to_owned()));
@@ -1584,12 +1579,7 @@ impl WebViewHost for WebView2Host {
         self.sync_callback_state();
         self.ensure_operational()?;
         validate_virtual_host_name(host_name)?;
-        if folder_path.as_os_str().is_empty() {
-            return Err(WebViewError::InvalidVirtualHost {
-                host_name: host_name.to_owned(),
-                reason: String::from("folder path must not be empty"),
-            });
-        }
+        validate_virtual_host_folder(host_name, folder_path)?;
         let normalized_host = host_name.trim().to_ascii_lowercase();
         if self.lifecycle_state() == WebViewLifecycleState::Creating {
             self.pending_commands
@@ -1885,6 +1875,7 @@ impl WebViewHost for WebView2Host {
                 reason: String::from("cannot forward mouse input while webview is not active"),
             });
         }
+        validate_mouse_event(event)?;
         let active = self.active.as_ref().ok_or(WebViewError::HostClosed)?;
 
         let (kind, vkeys, mouse_data, pt) = match event {
@@ -2907,28 +2898,6 @@ fn read_all_stream_bytes(stream: &IStream) -> WebViewResult<Vec<u8>> {
         buffer.truncate(total_read);
         Ok(buffer)
     }
-}
-
-/// 校验虚拟主机名语法（非空且不含协议头、路径分隔符或空白字符）。
-fn validate_virtual_host_name(host_name: &str) -> WebViewResult<()> {
-    let trimmed = host_name.trim();
-    if trimmed.is_empty() {
-        return Err(WebViewError::InvalidVirtualHost {
-            host_name: host_name.to_owned(),
-            reason: String::from("virtual host name must not be empty"),
-        });
-    }
-    if trimmed.contains("://")
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.chars().any(char::is_whitespace)
-    {
-        return Err(WebViewError::InvalidVirtualHost {
-            host_name: host_name.to_owned(),
-            reason: String::from("virtual host name must be a bare host without scheme or path"),
-        });
-    }
-    Ok(())
 }
 
 const fn map_host_resource_access_kind(

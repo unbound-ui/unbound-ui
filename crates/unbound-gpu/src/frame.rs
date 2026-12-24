@@ -182,10 +182,24 @@ impl Camera {
     /// 这使同一套着色器公式无需分支即可同时服务可平移画布与静态面板。
     #[must_use]
     pub fn ui(viewport: (f32, f32), dpi_scale: f32) -> Self {
-        let scale = if dpi_scale > 0.0 { dpi_scale } else { 1.0 };
+        let scale = if dpi_scale.is_finite() && dpi_scale > 0.0 {
+            dpi_scale
+        } else {
+            1.0
+        };
+        let vw = if viewport.0.is_finite() {
+            viewport.0
+        } else {
+            0.0
+        };
+        let vh = if viewport.1.is_finite() {
+            viewport.1
+        } else {
+            0.0
+        };
         Self {
             chunk: [0, 0],
-            local: [viewport.0 * 0.5 / scale, viewport.1 * 0.5 / scale],
+            local: [vw * 0.5 / scale, vh * 0.5 / scale],
             zoom: 1.0,
             dpi_scale: scale,
         }
@@ -223,7 +237,11 @@ fn sanitize_blur_uv_rect(uv_rect: [f32; 4]) -> [f32; 4] {
 pub(crate) const fn align_up(value: u64, align: u64) -> u64 {
     let a = if align == 0 { 1 } else { align };
     let rem = value % a;
-    if rem == 0 { value } else { value + (a - rem) }
+    if rem == 0 {
+        value
+    } else {
+        value.saturating_add(a - rem)
+    }
 }
 
 /// 按在飞帧槽位切分的关键 CPU/GPU 缓冲步长布局。
@@ -1755,7 +1773,13 @@ impl Renderer {
         if self.inspector_params_buffer.is_none()
             || needed_stride > self.inspector_params_slot_stride
         {
-            let grown_stride = align_up(needed_stride.next_power_of_two().max(4096), align);
+            let grown_stride = align_up(
+                needed_stride
+                    .checked_next_power_of_two()
+                    .unwrap_or(needed_stride)
+                    .max(4096),
+                align,
+            );
             let total_bytes = grown_stride.saturating_mul(slot_count as u64);
             let new_buf = self.gpu.create_buffer(
                 total_bytes,
@@ -1862,7 +1886,13 @@ impl Renderer {
         if self.compare_diff_params_buffer.is_none()
             || needed_stride > self.compare_diff_params_slot_stride
         {
-            let grown_stride = align_up(needed_stride.next_power_of_two().max(4096), align);
+            let grown_stride = align_up(
+                needed_stride
+                    .checked_next_power_of_two()
+                    .unwrap_or(needed_stride)
+                    .max(4096),
+                align,
+            );
             let total_bytes = grown_stride.saturating_mul(slot_count as u64);
             let new_buf = self.gpu.create_buffer(
                 total_bytes,
@@ -2134,7 +2164,13 @@ impl Renderer {
         if self.exploded_layer_buffer.is_none()
             || needed_layer_stride > self.exploded_layer_slot_stride
         {
-            let grown_stride = align_up(needed_layer_stride.next_power_of_two().max(4096), align);
+            let grown_stride = align_up(
+                needed_layer_stride
+                    .checked_next_power_of_two()
+                    .unwrap_or(needed_layer_stride)
+                    .max(4096),
+                align,
+            );
             let total_bytes = grown_stride.saturating_mul(slot_count as u64);
             let new_buf = self.gpu.create_buffer(
                 total_bytes,
@@ -15290,5 +15326,20 @@ mod tests {
         assert_eq!(renderer.trim_staging(), 0);
 
         renderer.destroy();
+    }
+
+    #[test]
+    fn camera_ui_and_align_up_handle_non_finite_and_overflow_bounds() {
+        let cam_inf = Camera::ui((800.0, 600.0), f32::INFINITY);
+        assert_eq!(cam_inf.dpi_scale, 1.0);
+        assert_eq!(cam_inf.local, [400.0, 300.0]);
+
+        let cam_nan = Camera::ui((f32::NAN, f32::NEG_INFINITY), f32::NAN);
+        assert_eq!(cam_nan.dpi_scale, 1.0);
+        assert_eq!(cam_nan.local, [0.0, 0.0]);
+
+        assert_eq!(align_up(u64::MAX, 16), u64::MAX);
+        assert_eq!(align_up(u64::MAX - 3, 16), u64::MAX);
+        assert_eq!(align_up(17, 16), 32);
     }
 }

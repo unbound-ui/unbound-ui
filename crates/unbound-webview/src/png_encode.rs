@@ -121,27 +121,48 @@ fn write_png_chunk(out: &mut Vec<u8>, chunk_type: [u8; 4], payload: &[u8]) -> We
     Ok(())
 }
 
-/// 计算 Adler-32 校验和（RFC 1950）。
+/// 计算 Adler-32 校验和（RFC 1950，采用 5552 字节分块延迟取模减少热路径除法开销）。
 fn adler32(data: &[u8]) -> u32 {
     const MOD_ADLER: u32 = 65_521;
+    // 在 `u32` 不溢出前提下，单批次最多可累加 5552 字节再执行一次取模。
+    const NMAX: usize = 5552;
     let mut s1: u32 = 1;
     let mut s2: u32 = 0;
-    for &byte in data {
-        s1 = (s1 + u32::from(byte)) % MOD_ADLER;
-        s2 = (s2 + s1) % MOD_ADLER;
+    for chunk in data.chunks(NMAX) {
+        for &byte in chunk {
+            s1 += u32::from(byte);
+            s2 += s1;
+        }
+        s1 %= MOD_ADLER;
+        s2 %= MOD_ADLER;
     }
     (s2 << 16) | s1
 }
 
-/// 计算 PNG 规范使用的 IEEE 802.3 CRC-32（多项式 `0xEDB8_8320`）。
+/// 编译期生成的 256 项 IEEE 802.3 CRC-32 查找表（多项式 `0xEDB8_8320`）。
+const CRC32_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        let mut crc = i as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+            bit += 1;
+        }
+        table[i] = crc;
+        i += 1;
+    }
+    table
+};
+
+/// 计算 PNG 规范使用的 IEEE 802.3 CRC-32（多项式 `0xEDB8_8320`，查表加速）。
 pub(crate) fn crc32(chunk_type: [u8; 4], payload: &[u8]) -> u32 {
     let mut crc: u32 = 0xFFFF_FFFF;
     for &byte in chunk_type.iter().chain(payload.iter()) {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
+        let idx = ((crc ^ u32::from(byte)) & 0xFF) as usize;
+        crc = (crc >> 8) ^ CRC32_TABLE[idx];
     }
     !crc
 }
