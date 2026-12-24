@@ -358,7 +358,7 @@ impl NoticeHostConfig {
         Self {
             gap: NOTICE_STACK_GAP,
             margin: NOTICE_VIEWPORT_MARGIN,
-            register_avoidance: true,
+            register_avoidance: false,
             avoidance_gap: None,
             drawer_width: NOTICE_HOST_DEFAULT_DRAWER_WIDTH,
             drawer_title: String::from("Notifications"),
@@ -2155,6 +2155,7 @@ impl ViewBuilder<'_> {
                 drawer_key,
                 config.drawer_width.max(260.0),
             )
+            .top_inset(unbound_widgets::TITLE_BAR_HEIGHT)
             .label(config.drawer_title.clone());
 
             let total_count = manager.history().len();

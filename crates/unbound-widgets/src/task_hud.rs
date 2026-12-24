@@ -28,7 +28,7 @@ use crate::primitive::{glyphs as emit_glyphs, surface};
 use crate::surface_chrome::{OverlayElevationTier, SurfaceChrome};
 use crate::{ControlState, OverlaySurface, WidgetOutput};
 
-const LAYER: unbound_input::HitLayer = unbound_input::HitLayer::Flow;
+const LAYER: unbound_input::HitLayer = unbound_input::HitLayer::GlobalIsland;
 const TASK_HUD_CONTENT_CLIP_IDX: u32 = 0;
 const TASK_HUD_ACTION_ICON_SIZE: f32 = 12.0;
 
@@ -518,16 +518,10 @@ impl TaskHudPlacement {
             .min(max_h);
 
         let x = (viewport.max().x - inset - clamped_w).max(viewport.origin.x + inset);
-        let mut y = viewport.max().y - inset - self.bottom_offset.max(0.0) - h;
+        let y = viewport.max().y - inset - self.bottom_offset.max(0.0) - h;
 
-        // 对所有 `avoid_rects` 执行避让：若矩形重叠则平滑上移至避让区上方。
+        // 角落悬浮任务 HUD 独立位于 GlobalIsland 层级，不再受下方页面按钮或分割线避让挤压。
         let mut candidate = Rect::new(x, y, clamped_w, h);
-        for avoid in &self.avoid_rects {
-            if rects_overlap(candidate, *avoid) {
-                y = avoid.origin.y - Self::AVOID_GAP - h;
-                candidate = Rect::new(x, y, clamped_w, h);
-            }
-        }
         let min_y = viewport.origin.y + inset;
         let max_y = (viewport.max().y - inset - h).max(min_y);
         candidate.origin.y = candidate.origin.y.clamp(min_y, max_y);
@@ -536,6 +530,7 @@ impl TaskHudPlacement {
 }
 
 /// 判断两个矩形是否严格相交。
+#[cfg(test)]
 fn rects_overlap(a: Rect, b: Rect) -> bool {
     a.origin.x < b.max().x
         && a.max().x > b.origin.x
@@ -801,6 +796,8 @@ pub struct TaskHudState {
     pub completed_dismiss_ms: u32,
     /// `Cancelled` 终态自动收起延时（毫秒，默认 `2000`）。
     pub cancelled_dismiss_ms: u32,
+    /// 用户是否显式手动关闭/隐藏浮卡（隐藏后不会因任务进度刷新自动重开，仅由显式入口重新唤起）。
+    pub hidden: bool,
     /// 用户是否显式切换过折叠态（避免覆盖用户手动展开选择）。
     user_toggled_collapse: bool,
     /// 等待宿主消费的取消请求任务 ID 队列。
@@ -821,6 +818,7 @@ impl Default for TaskHudState {
             placement: TaskHudPlacement::default(),
             completed_dismiss_ms: 4_000,
             cancelled_dismiss_ms: 2_000,
+            hidden: false,
             user_toggled_collapse: false,
             pending_cancels: Vec::new(),
             history: Vec::new(),
@@ -898,10 +896,31 @@ impl TaskHudState {
         self.history.push(item);
     }
 
-    /// 当前浮卡是否应当显示（零任务隐藏）。
+    /// 当前浮卡是否应当显示（零任务或用户手动关闭隐藏时为 `false`）。
     #[must_use]
     pub fn is_visible(&self) -> bool {
-        !self.tasks.is_empty()
+        !self.tasks.is_empty() && !self.hidden
+    }
+
+    /// 显式隐藏任务浮卡（不取消后台任务，且后续进度更新不会自动重开）。
+    pub fn hide(&mut self) {
+        self.hidden = true;
+    }
+
+    /// 显式重新显示/唤起任务浮卡。
+    pub fn show(&mut self) {
+        self.hidden = false;
+    }
+
+    /// 重新唤起任务浮卡（`show` 的语义别名）。
+    pub fn reopen(&mut self) {
+        self.hidden = false;
+    }
+
+    /// 查询当前是否处于用户手动隐藏态。
+    #[must_use]
+    pub const fn is_hidden(&self) -> bool {
+        self.hidden
     }
 
     /// 新增或按 `id` 更新任务项；若携带 `dedup_key`，默认按 [`TaskDedupPolicy::ReplaceActive`]
@@ -1218,9 +1237,17 @@ impl TaskHudState {
                     TaskHudDirtyHint::None
                 }
             }
-            TaskHudEvent::RetryRequested { .. }
-            | TaskHudEvent::OpenTarget { .. }
-            | TaskHudEvent::HideRequested => TaskHudDirtyHint::None,
+            TaskHudEvent::HideRequested => {
+                if !self.hidden {
+                    self.hidden = true;
+                    TaskHudDirtyHint::LayoutAndPaint
+                } else {
+                    TaskHudDirtyHint::None
+                }
+            }
+            TaskHudEvent::RetryRequested { .. } | TaskHudEvent::OpenTarget { .. } => {
+                TaskHudDirtyHint::None
+            }
         }
     }
 
@@ -1365,6 +1392,7 @@ impl TaskHudState {
             aggregate_progress: self.aggregate_progress(),
             total_task_count: self.tasks.len(),
             active_task_count: self.active_count(),
+            hidden: self.hidden,
         }
     }
 
@@ -1400,6 +1428,8 @@ pub struct TaskHudDesc {
     pub total_task_count: usize,
     /// 队列活跃任务数。
     pub active_task_count: usize,
+    /// 用户是否已手动关闭/隐藏浮卡。
+    pub hidden: bool,
 }
 
 impl TaskHudDesc {
@@ -1424,7 +1454,15 @@ impl TaskHudDesc {
             aggregate_progress: None,
             total_task_count,
             active_task_count: active,
+            hidden: false,
         }
+    }
+
+    /// 设置用户手动隐藏态。
+    #[must_use]
+    pub const fn with_hidden(mut self, hidden: bool) -> Self {
+        self.hidden = hidden;
+        self
     }
 
     /// 设置折叠态。
@@ -1735,13 +1773,14 @@ pub fn emit_task_hud(
         .with_elevation(OverlayElevationTier::Island)
         .with_border_width(1.0);
 
-    if desc.collapsed || desc.total_task_count > 1 || desc.tasks.len() > 1 {
+    // 只要存在任务（含单任务展开态），右上角始终发射可点击的关闭/隐藏按钮（FluentIcon::Close）。
+    if !desc.tasks.is_empty() || desc.total_task_count > 0 {
         let hide_r = TaskHudMetrics::hide_button_rect(r);
         let (hide_fill, hide_icon_color) =
             subtle_action_button_visual(controls.button_state(TaskHudHitTarget::Hide));
         primitives.push(surface(hide_r, 4.0, hide_fill, z + 2));
         icons.push(IconDrawCommand::centered(
-            IconSource::fluent(FluentIcon::Minimize),
+            IconSource::fluent(FluentIcon::Close),
             hide_r,
             TASK_HUD_ACTION_ICON_SIZE,
             IconRenderOptions::new(hide_icon_color)
@@ -1754,6 +1793,9 @@ pub fn emit_task_hud(
                     .with_cursor(CursorKind::Pointer),
             );
         }
+    }
+
+    if desc.collapsed || desc.total_task_count > 1 || desc.tasks.len() > 1 {
         let toggle_r = TaskHudMetrics::toggle_button_rect(r);
         let toggle_icon = if desc.collapsed {
             FluentIcon::ChevronUp
@@ -2108,11 +2150,11 @@ mod tests {
 
         let desc = st.to_desc(Rect::new(20.0, 20.0, 340.0, 80.0));
         let out = emit_task_hud(9, &desc, ControlState::default(), &[]);
-        // 1 个 SurfaceChrome::overlay 外框 + 1 个任务项的 3 个图元（轨道、告警填充、操作按钮）。
+        // 1 个 SurfaceChrome::overlay 外框 + 常驻隐藏按钮(1) + 1 个任务项的 3 个图元（轨道、告警填充、操作按钮）。
         assert_eq!(out.surfaces.len(), 1);
-        assert_eq!(out.primitives.len(), 3);
+        assert_eq!(out.primitives.len(), 4);
         assert_eq!(
-            out.primitives[1].fill_token_or_uv,
+            out.primitives[2].fill_token_or_uv,
             u32::from(Token::WARNING.raw())
         );
     }
@@ -2172,8 +2214,8 @@ mod tests {
         assert!(desc.rect.width() >= TaskHudPlacement::MIN_WIDTH);
         assert!(desc.rect.width() <= TaskHudPlacement::MAX_WIDTH);
         assert!((desc.rect.max().x - (1280.0 - 16.0)).abs() < 1e-3);
-        // 避让矩形在 y=620，浮卡底边必须位于 620 - 8 = 612 以上。
-        assert!(desc.rect.max().y <= 612.0 + 1e-3);
+        // 角落悬浮任务 HUD 位于独立 GlobalIsland 层级，不再受下方页面按钮 avoid_rects 挤压上移。
+        assert!(desc.rect.max().y <= viewport.max().y - 16.0 + 1e-3);
 
         // 浮层挂载于 WindowOverlay。
         let overlay_out = emit_task_hud_overlay(77, viewport, &desc, ControlState::default(), &[]);
@@ -2336,13 +2378,14 @@ mod tests {
         let out_completed = emit_task_hud(10, &completed, ControlState::default(), &[]);
         let row_r = TaskHudMetrics::task_row_rect(r, &completed, 0);
         let btn_r = TaskHudMetrics::row_action_button_rect(row_r);
-        assert_eq!(out_completed.primitives.len(), 3);
-        assert_eq!(out_completed.icons.len(), 1);
+        // 含常驻隐藏按钮(1) + 任务行(3)
+        assert_eq!(out_completed.primitives.len(), 4);
+        assert_eq!(out_completed.icons.len(), 2);
         assert_eq!(
-            out_completed.icons[0].source,
+            out_completed.icons[1].source,
             IconSource::fluent(FluentIcon::Close)
         );
-        assert!(btn_r.contains_rect(&out_completed.icons[0].rect));
+        assert!(btn_r.contains_rect(&out_completed.icons[1].rect));
 
         // Failed (retryable) -> Refresh
         let failed = TaskHudDesc::new(
@@ -2354,13 +2397,13 @@ mod tests {
             ],
         );
         let out_failed = emit_task_hud(11, &failed, ControlState::default(), &[]);
-        assert_eq!(out_failed.primitives.len(), 3);
-        assert_eq!(out_failed.icons.len(), 1);
+        assert_eq!(out_failed.primitives.len(), 4);
+        assert_eq!(out_failed.icons.len(), 2);
         assert_eq!(
-            out_failed.icons[0].source,
+            out_failed.icons[1].source,
             IconSource::fluent(FluentIcon::Refresh)
         );
-        assert!(btn_r.contains_rect(&out_failed.icons[0].rect));
+        assert!(btn_r.contains_rect(&out_failed.icons[1].rect));
 
         // Running (cancellable) -> Stop（与终态 Dismiss 的 Close 语义分离）
         let running_cancel = TaskHudDesc::new(
@@ -2368,28 +2411,32 @@ mod tests {
             vec![TaskActivityItem::new(3, "Build", 0.5).with_cancellable(true)],
         );
         let out_cancel = emit_task_hud(12, &running_cancel, ControlState::default(), &[]);
-        assert_eq!(out_cancel.primitives.len(), 3);
-        assert_eq!(out_cancel.icons.len(), 1);
+        assert_eq!(out_cancel.primitives.len(), 4);
+        assert_eq!(out_cancel.icons.len(), 2);
         assert_eq!(
-            out_cancel.icons[0].source,
+            out_cancel.icons[1].source,
             IconSource::fluent(FluentIcon::Stop)
         );
         assert_ne!(
-            out_cancel.icons[0].source,
-            out_completed.icons[0].source,
+            out_cancel.icons[1].source,
+            out_completed.icons[1].source,
             "cancel and dismiss icons must be distinct"
         );
-        assert!(btn_r.contains_rect(&out_cancel.icons[0].rect));
+        assert!(btn_r.contains_rect(&out_cancel.icons[1].rect));
 
-        // Running (non-cancellable) -> 不绘制空动作按钮与图标
+        // Running (non-cancellable) -> 无行内动作按钮，但右上角仍保留常驻隐藏/关闭按钮
         let running_locked = TaskHudDesc::new(
             r,
             vec![TaskActivityItem::new(4, "Commit", 0.5).with_cancellable(false)],
         );
         let out_locked = emit_task_hud(13, &running_locked, ControlState::default(), &[]);
-        assert_eq!(out_locked.primitives.len(), 2);
-        assert!(out_locked.icons.is_empty());
-        assert!(out_locked.sub_hits.is_empty());
+        assert_eq!(out_locked.primitives.len(), 3);
+        assert_eq!(out_locked.icons.len(), 1);
+        assert_eq!(
+            out_locked.icons[0].source,
+            IconSource::fluent(FluentIcon::Close)
+        );
+        assert_eq!(out_locked.sub_hits.len(), 1);
     }
 
     #[test]
@@ -2402,7 +2449,7 @@ mod tests {
         assert!(!rects_overlap(toggle_r, clear_r));
         assert!(!rects_overlap(hide_r, clear_r));
 
-        // 展开态多任务且含终态：hide=Minimize，toggle=ChevronDown，clear=Delete。
+        // 展开态多任务且含终态：hide=Close，toggle=ChevronDown，clear=Delete。
         let expanded = TaskHudDesc::new(
             r,
             vec![
@@ -2413,10 +2460,10 @@ mod tests {
         let out_expanded = emit_task_hud(20, &expanded, ControlState::default(), &[]);
         assert!(
             out_expanded.icons.iter().any(|c| {
-                c.source == IconSource::fluent(FluentIcon::Minimize)
+                c.source == IconSource::fluent(FluentIcon::Close)
                     && hide_r.contains_rect(&c.rect)
             }),
-            "expanded header must emit Minimize inside hide_button_rect"
+            "expanded header must emit Close inside hide_button_rect"
         );
         assert!(
             out_expanded.icons.iter().any(|c| {
@@ -2432,7 +2479,7 @@ mod tests {
             "header with terminal task must emit Delete inside clear_button_rect"
         );
 
-        // 折叠态胶囊：hide=Minimize，toggle=ChevronUp。
+        // 折叠态胶囊：hide=Close，toggle=ChevronUp。
         let collapsed = TaskHudDesc::new(
             Rect::new(20.0, 20.0, 340.0, TaskHudMetrics::CAPSULE_HEIGHT),
             vec![TaskActivityItem::new(1, "Upload", 0.6)],
@@ -2441,10 +2488,10 @@ mod tests {
         let out_collapsed = emit_task_hud(21, &collapsed, ControlState::default(), &[]);
         assert!(
             out_collapsed.icons.iter().any(|c| {
-                c.source == IconSource::fluent(FluentIcon::Minimize)
+                c.source == IconSource::fluent(FluentIcon::Close)
                     && hide_r.contains_rect(&c.rect)
             }),
-            "collapsed capsule must emit Minimize inside hide_button_rect"
+            "collapsed capsule must emit Close inside hide_button_rect"
         );
         assert!(
             out_collapsed.icons.iter().any(|c| {
@@ -2647,9 +2694,14 @@ mod tests {
         st.upsert_task(tasks[0].clone());
         assert_eq!(
             st.apply_event(&TaskHudEvent::HideRequested),
-            TaskHudDirtyHint::None
+            TaskHudDirtyHint::LayoutAndPaint
         );
+        assert!(st.is_hidden());
+        assert!(!st.is_visible());
         assert_eq!(st.tasks.len(), 1);
+        st.reopen();
+        assert!(!st.is_hidden());
+        assert!(st.is_visible());
     }
 
     #[test]

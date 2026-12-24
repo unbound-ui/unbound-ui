@@ -303,16 +303,16 @@ impl TitleBarActionsConfig {
         let mut items = Vec::with_capacity(4 + self.extra_items.len());
 
         if self.include_always_on_top {
-            let subtitle = if always_on_top {
-                labels.always_on_top_on
+            let (subtitle, icon) = if always_on_top {
+                (labels.always_on_top_on, FluentIcon::Unpin)
             } else {
-                labels.always_on_top_off
+                (labels.always_on_top_off, FluentIcon::Pin)
             };
             items.push(
                 TitleBarActionItem::new(
                     TITLE_BAR_ACTION_ALWAYS_ON_TOP,
                     TitleBarActionKind::AlwaysOnTop,
-                    FluentIcon::Pin,
+                    icon,
                     labels.always_on_top,
                 )
                 .with_subtitle(subtitle)
@@ -547,14 +547,145 @@ impl TitleBarActionsLabels {
 }
 
 /// 标题栏动作栏的纯内存交互与钉住状态（符合 ADR-0062，零磁盘 I/O）。
+/// `...` 溢出主浮层派生的独立子浮层类型（禁止在主菜单内原地撑开改变布局）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TitleBarOverflowSubmenu {
+    /// 无打开的子浮层。
+    #[default]
+    None,
+    /// 独立语言选择子浮层。
+    Language,
+    /// 轻量更新检测子浮层（内含显式「前往更新页」入口，不直接强跳整页）。
+    UpdateCheck,
+}
+
+/// 标题栏溢出主浮层与独立子弹层之间的水平安全间距（逻辑像素）。
+pub const TITLE_BAR_SUBMENU_GAP: f32 = 6.0;
+
+/// 计算独立子弹层相对溢出主浮层的安全锚定矩形（优先向右展开，右侧贴边时自动向左翻转）。
+#[must_use]
+pub fn compute_title_bar_submenu_rect(
+    parent_rect: unbound_math::Rect,
+    anchor_row_y: f32,
+    submenu_width: f32,
+    submenu_height: f32,
+    viewport: unbound_math::Rect,
+) -> unbound_math::Rect {
+    let w = submenu_width
+        .max(120.0)
+        .min((viewport.width() - 16.0).max(120.0));
+    let h = submenu_height
+        .max(80.0)
+        .min((viewport.height() - 16.0).max(80.0));
+    let right_x = parent_rect.max().x + TITLE_BAR_SUBMENU_GAP;
+    let left_x = parent_rect.origin.x - TITLE_BAR_SUBMENU_GAP - w;
+    let x = if right_x + w <= viewport.max().x - 8.0 {
+        right_x
+    } else {
+        left_x.max(viewport.origin.x + 8.0)
+    };
+    let min_y = viewport.origin.y + 8.0;
+    let max_y = (viewport.max().y - 8.0 - h).max(min_y);
+    let y = anchor_row_y.clamp(min_y, max_y);
+    unbound_math::Rect::new(x, y, w, h)
+}
+
+/// 轻量更新检测子弹层的数据模型（展示状态摘要 + 立即检查 + 显式前往更新页按钮）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TitleBarUpdatePopoverModel {
+    /// 弹窗标题。
+    pub title: String,
+    /// 当前更新状态摘要。
+    pub summary: String,
+    /// 「立即检查更新」按钮文案。
+    pub check_now_label: String,
+    /// 显式「前往更新页」按钮文案。
+    pub open_page_label: String,
+    /// 当前是否正在检测/下载中（用于展示加载反馈与禁用重复触发）。
+    pub is_busy: bool,
+}
+
+/// 根据当前更新状态与语言生成轻量更新检测子弹层模型。
+#[must_use]
+pub fn build_title_bar_update_popover_model(
+    locale: Locale,
+    state: &TitleBarUpdateState,
+) -> TitleBarUpdatePopoverModel {
+    let is_zh = matches!(locale, Locale::ZhCn | Locale::ZhTw);
+    let (title, check_now_label, open_page_label) = if is_zh {
+        ("检查更新", "立即检查", "前往更新页")
+    } else {
+        ("Check for updates", "Check now", "Open updates page")
+    };
+    let (summary, is_busy) = match state {
+        TitleBarUpdateState::Idle => (
+            if is_zh {
+                "点击下方按钮检查新版本，或前往更新页查看完整发布说明。".to_owned()
+            } else {
+                "Click below to check for updates, or open the updates page for details.".to_owned()
+            },
+            false,
+        ),
+        TitleBarUpdateState::Checking => (
+            if is_zh {
+                "正在检查更新…".to_owned()
+            } else {
+                "Checking for updates...".to_owned()
+            },
+            true,
+        ),
+        TitleBarUpdateState::Available { version } => (
+            if is_zh {
+                format!("发现新版本 {version}，可前往更新页查看详情并安装。")
+            } else {
+                format!("Version {version} is available. Open the updates page to install.")
+            },
+            false,
+        ),
+        TitleBarUpdateState::Downloading { percent } => (
+            if is_zh {
+                format!("正在下载更新（{percent}%）…")
+            } else {
+                format!("Downloading update ({percent}%)...")
+            },
+            true,
+        ),
+        TitleBarUpdateState::ReadyToRestart { version } => (
+            if is_zh {
+                format!("新版本 {version} 已下载就绪，可前往更新页重启安装。")
+            } else {
+                format!("Version {version} is ready to restart and install.")
+            },
+            false,
+        ),
+        TitleBarUpdateState::Error { message } => (
+            if is_zh {
+                format!("检查更新失败：{message}")
+            } else {
+                format!("Update check failed: {message}")
+            },
+            false,
+        ),
+    };
+    TitleBarUpdatePopoverModel {
+        title: title.to_owned(),
+        summary,
+        check_now_label: check_now_label.to_owned(),
+        open_page_label: open_page_label.to_owned(),
+        is_busy,
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TitleBarActionsState {
     pinned_ids: Vec<String>,
     initialized: bool,
     /// `...` 溢出浮层是否打开。
     pub popover_open: bool,
-    /// 浮层内语言下拉菜单是否展开。
+    /// 浮层内语言下拉菜单是否展开（与 `active_submenu == Language` 保持同步）。
     pub language_dropdown_open: bool,
+    /// 当前独立打开的子浮层类型（语言选择 / 轻量更新检测）。
+    pub active_submenu: TitleBarOverflowSubmenu,
     /// 当前被右键菜单打开的标题栏动作 ID（用于「钉住 / 取消钉住」）。
     pub context_menu_target: Option<String>,
 }
@@ -636,24 +767,54 @@ impl TitleBarActionsState {
         self.initialized = true;
     }
 
-    /// 切换 `...` 溢出浮层开关（关闭浮层时同步收起语言下拉菜单）。
+    /// 切换 `...` 溢出浮层开关（关闭浮层时同步收起所有独立子弹层）。
     pub fn toggle_popover(&mut self) {
         self.popover_open = !self.popover_open;
         if !self.popover_open {
             self.language_dropdown_open = false;
+            self.active_submenu = TitleBarOverflowSubmenu::None;
         }
         self.context_menu_target = None;
     }
 
-    /// 关闭 `...` 溢出浮层与子下拉菜单。
+    /// 关闭 `...` 溢出浮层与所有独立子弹层。
     pub fn close_popover(&mut self) {
         self.popover_open = false;
         self.language_dropdown_open = false;
+        self.active_submenu = TitleBarOverflowSubmenu::None;
     }
 
-    /// 切换溢出浮层内的语言下拉菜单。
+    /// 切换独立语言选择子弹层（与 `UpdateCheck` 互斥）。
     pub fn toggle_language_dropdown(&mut self) {
-        self.language_dropdown_open = !self.language_dropdown_open;
+        if self.active_submenu == TitleBarOverflowSubmenu::Language {
+            self.active_submenu = TitleBarOverflowSubmenu::None;
+            self.language_dropdown_open = false;
+        } else {
+            self.active_submenu = TitleBarOverflowSubmenu::Language;
+            self.language_dropdown_open = true;
+        }
+    }
+
+    /// 切换轻量更新检测子弹层（与 `Language` 互斥）。
+    pub fn toggle_update_popover(&mut self) {
+        if self.active_submenu == TitleBarOverflowSubmenu::UpdateCheck {
+            self.active_submenu = TitleBarOverflowSubmenu::None;
+        } else {
+            self.active_submenu = TitleBarOverflowSubmenu::UpdateCheck;
+            self.language_dropdown_open = false;
+        }
+    }
+
+    /// 仅关闭当前独立子弹层，保留溢出主浮层。
+    pub fn close_submenu(&mut self) {
+        self.active_submenu = TitleBarOverflowSubmenu::None;
+        self.language_dropdown_open = false;
+    }
+
+    /// 查询当前打开的独立子弹层类型。
+    #[must_use]
+    pub const fn active_submenu(&self) -> TitleBarOverflowSubmenu {
+        self.active_submenu
     }
 
     /// 打开指定标题栏动作图标的右键菜单。
@@ -661,6 +822,7 @@ impl TitleBarActionsState {
         self.context_menu_target = Some(id.into());
         self.popover_open = false;
         self.language_dropdown_open = false;
+        self.active_submenu = TitleBarOverflowSubmenu::None;
     }
 
     /// 关闭当前右键菜单。
@@ -1128,5 +1290,50 @@ mod tests {
         assert_monochrome_fluent(&menu[2].widget_icon, FluentIcon::Pin);
         assert!(!menu[4].disabled);
         assert_monochrome_fluent(&menu[4].widget_icon, FluentIcon::Refresh);
+    }
+
+    #[test]
+    fn always_on_top_uses_distinct_icons_and_submenu_flips_cleanly() {
+        let cfg = TitleBarActionsConfig::default();
+        let off = cfg.build_items(
+            Locale::ZhCn,
+            false,
+            ThemePreference::System,
+            ThemeKind::Dark,
+            &TitleBarUpdateState::Idle,
+        );
+        let on = cfg.build_items(
+            Locale::ZhCn,
+            true,
+            ThemePreference::System,
+            ThemeKind::Dark,
+            &TitleBarUpdateState::Idle,
+        );
+        let pin_off = off
+            .iter()
+            .find(|i| i.id == TITLE_BAR_ACTION_ALWAYS_ON_TOP)
+            .unwrap();
+        let pin_on = on
+            .iter()
+            .find(|i| i.id == TITLE_BAR_ACTION_ALWAYS_ON_TOP)
+            .unwrap();
+        assert_eq!(pin_off.icon, FluentIcon::Pin);
+        assert_eq!(pin_on.icon, FluentIcon::Unpin);
+
+        let parent = unbound_math::Rect::new(980.0, 44.0, 260.0, 320.0);
+        let viewport = unbound_math::Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let sub = compute_title_bar_submenu_rect(parent, 120.0, 220.0, 200.0, viewport);
+        assert!(sub.origin.x + sub.width() <= parent.origin.x);
+        assert!(sub.origin.x >= 0.0);
+
+        let update_model = build_title_bar_update_popover_model(
+            Locale::ZhCn,
+            &TitleBarUpdateState::Available {
+                version: "2.3.0".to_owned(),
+            },
+        );
+        assert!(update_model.summary.contains("2.3.0"));
+        assert!(!update_model.open_page_label.is_empty());
+        assert!(!update_model.check_now_label.is_empty());
     }
 }

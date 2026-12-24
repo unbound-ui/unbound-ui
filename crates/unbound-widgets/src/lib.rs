@@ -42,6 +42,7 @@ pub mod notice;
 pub mod path_picker;
 pub mod primitive;
 pub mod procedural_grid;
+pub mod progress_telemetry;
 pub mod recent_asset_card;
 pub mod reorder;
 pub mod scene_collector;
@@ -254,6 +255,10 @@ pub use primitive::{
     outset_outline_from_theme, outset_outline_radii_from_theme, outset_outline_radii_with_metrics,
     outset_outline_with_metrics, resolve_concentric_outset_radii, resolve_concentric_outset_radius,
 };
+pub use progress_telemetry::{
+    ETA_UNAVAILABLE, ProgressTelemetry, ProgressTelemetrySnapshot, ProgressUnit, format_count,
+    format_duration_compact, format_eta, format_rate,
+};
 pub use reorder::{
     DEFAULT_GROUP_FALLBACK_TITLE, DragFinish, DragPhase, DragUpdate, DropPlacement,
     ITEM_KEY_PREFIX, LinearDropPosition, LinearOrderNode, LinearOrderOverlay,
@@ -347,13 +352,14 @@ pub use title_bar_actions::{
     TITLE_BAR_LANGUAGE_ITEM_HEIGHT, TITLE_BAR_LANGUAGE_PADDING_Y, TITLE_BAR_OVERFLOW_HEADER_HEIGHT,
     TITLE_BAR_OVERFLOW_ICON_SIZE, TITLE_BAR_OVERFLOW_PADDING, TITLE_BAR_OVERFLOW_PIN_BUTTON_SIZE,
     TITLE_BAR_OVERFLOW_POPOVER_WIDTH, TITLE_BAR_OVERFLOW_ROW_HEIGHT,
-    TITLE_BAR_OVERFLOW_ROW_PADDING_X, TitleBarActionContextCommand, TitleBarActionItem,
-    TitleBarActionKind, TitleBarActionsConfig, TitleBarActionsLabels, TitleBarActionsState,
-    TitleBarActionsStripLayout, TitleBarOverflowPopoverLayout, TitleBarOverflowRowLayout,
-    TitleBarUpdateState, build_title_bar_action_context_menu,
+    TITLE_BAR_OVERFLOW_ROW_PADDING_X, TITLE_BAR_SUBMENU_GAP, TitleBarActionContextCommand,
+    TitleBarActionItem, TitleBarActionKind, TitleBarActionsConfig, TitleBarActionsLabels,
+    TitleBarActionsState, TitleBarActionsStripLayout, TitleBarOverflowPopoverLayout,
+    TitleBarOverflowRowLayout, TitleBarOverflowSubmenu, TitleBarUpdatePopoverModel,
+    TitleBarUpdateState, build_title_bar_action_context_menu, build_title_bar_update_popover_model,
     compute_title_bar_actions_strip_layout, compute_title_bar_overflow_popover_layout,
-    cycle_theme_preference_three_state, language_dropdown_height, language_dropdown_items,
-    normalize_theme_preference_three_state, theme_preference_icon,
+    compute_title_bar_submenu_rect, cycle_theme_preference_three_state, language_dropdown_height,
+    language_dropdown_items, normalize_theme_preference_three_state, theme_preference_icon,
 };
 pub use unbound_dag_layout::{
     DEFAULT_PALETTE_SLOTS, DagEdgeSegment, DagInputNode, DagLayoutEngine, DagLayoutResult,
