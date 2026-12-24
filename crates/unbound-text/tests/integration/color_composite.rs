@@ -3,6 +3,7 @@
 //! 只断言外部可观察结果：像素值、包围盒、簇标识与簇分组。
 //! 不依赖 GPU、不依赖 COM，可在无显示器环境运行。
 
+use unbound_text::composite::{CompositePlacement, composite_layers_into};
 use unbound_text::{
     BitmapLayer, ColorLayer, CompositeLayer, CompositeOutcome, LayerColor, PositionedGlyph,
     bgra_premul_to_rgba, cluster_hash, cluster_ranges, composite, composite_layers,
@@ -401,4 +402,186 @@ fn invisible_bitmap_layers_are_ignored() {
     };
     assert_eq!((out.width, out.height), (1, 1));
     assert_eq!((out.left, out.top), (5, 5));
+}
+
+// ---------------------------------------------------------------------------
+// `composite_layers_into` 复用输出缓冲与边界回归断言。
+// ---------------------------------------------------------------------------
+
+#[test]
+fn composite_layers_into_reuses_buffer_and_clears_on_none() {
+    let mut out = Vec::with_capacity(64);
+    let initial_ptr = out.as_ptr();
+    let initial_cap = out.capacity();
+
+    let rgba = [
+        255u8, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 64, 12, 34, 56, 255,
+    ];
+    let placement = composite_layers_into(
+        &[CompositeLayer::Bitmap(BitmapLayer {
+            rgba: &rgba,
+            width: 2,
+            height: 2,
+            left: -2,
+            top: 3,
+        })],
+        &mut out,
+    );
+    assert_eq!(
+        placement,
+        Some(CompositePlacement {
+            width: 2,
+            height: 2,
+            left: -2,
+            top: 3,
+        })
+    );
+    assert_eq!(out, rgba);
+    assert_eq!(out.as_ptr(), initial_ptr, "buffer must be reused in place");
+    assert!(out.capacity() >= initial_cap);
+
+    // 无可见层时清空内容但保留已分配容量。
+    assert_eq!(composite_layers_into(&[], &mut out), None);
+    assert!(out.is_empty());
+    assert_eq!(out.as_ptr(), initial_ptr);
+    assert!(out.capacity() >= initial_cap);
+}
+
+#[test]
+fn single_solid_fast_path_matches_coverage_and_alpha() {
+    let cov = [0u8, 128, 255, 64];
+    let layer = CompositeLayer::Solid(ColorLayer {
+        color: LayerColor::new(1.0, 0.5, 0.0, 0.5),
+        coverage: &cov,
+        width: 2,
+        height: 2,
+        left: 1,
+        top: -1,
+    });
+    let mut out = vec![99u8; 32]; // 预填脏数据验证会被清空覆盖
+    let placement = composite_layers_into(&[layer], &mut out);
+    assert_eq!(
+        placement,
+        Some(CompositePlacement {
+            width: 2,
+            height: 2,
+            left: 1,
+            top: -1,
+        })
+    );
+    // 像素 0: 覆盖率为 0 -> 全零透明
+    assert_eq!(&out[0..4], &[0, 0, 0, 0]);
+    // 像素 1: alpha = 0.5 * 128/255 ≈ 64
+    assert_eq!(&out[4..8], &[255, 128, 0, 64]);
+    // 像素 2: alpha = 0.5 * 255/255 = 128
+    assert_eq!(&out[8..12], &[255, 128, 0, 128]);
+    // 像素 3: alpha = 0.5 * 64/255 ≈ 32
+    assert_eq!(&out[12..16], &[255, 128, 0, 32]);
+}
+
+#[test]
+fn mismatched_solid_coverage_does_not_inflate_bounding_box() {
+    let bad = CompositeLayer::Solid(ColorLayer {
+        color: LayerColor::new(1.0, 0.0, 0.0, 1.0),
+        coverage: &[255, 255], // 声明 2x2 但只有 2 字节
+        width: 2,
+        height: 2,
+        left: -50,
+        top: -50,
+    });
+    let good = CompositeLayer::Solid(ColorLayer {
+        color: LayerColor::new(0.0, 1.0, 0.0, 1.0),
+        coverage: &[255],
+        width: 1,
+        height: 1,
+        left: 7,
+        top: 9,
+    });
+    let mut out = Vec::new();
+    let placement = composite_layers_into(&[bad, good], &mut out);
+    assert_eq!(
+        placement,
+        Some(CompositePlacement {
+            width: 1,
+            height: 1,
+            left: 7,
+            top: 9,
+        })
+    );
+    assert_eq!(out, [0, 255, 0, 255]);
+}
+
+#[test]
+fn more_than_64_layers_fallback_preserves_order_and_bounds() {
+    let cov = [255u8];
+    let mut layers: Vec<CompositeLayer<'_>> = (0..66)
+        .map(|i| {
+            CompositeLayer::Solid(ColorLayer {
+                color: LayerColor::new(1.0, 0.0, 0.0, 1.0),
+                coverage: &cov,
+                width: 1,
+                height: 1,
+                left: i,
+                top: 0,
+            })
+        })
+        .collect();
+    // 最后一层（索引 66，超过 u64 位图上限）改为不透明蓝色覆盖原点。
+    layers.push(CompositeLayer::Solid(ColorLayer {
+        color: LayerColor::new(0.0, 0.0, 1.0, 1.0),
+        coverage: &cov,
+        width: 1,
+        height: 1,
+        left: 0,
+        top: 0,
+    }));
+
+    let mut out = Vec::new();
+    let placement = composite_layers_into(&layers, &mut out);
+    assert_eq!(
+        placement,
+        Some(CompositePlacement {
+            width: 66,
+            height: 1,
+            left: 0,
+            top: 0,
+        })
+    );
+    assert_eq!(&out[0..4], &[0, 0, 255, 255]);
+    assert_eq!(&out[65 * 4..66 * 4], &[255, 0, 0, 255]);
+}
+
+#[test]
+fn composite_layers_into_handles_opaque_bitmap_over_translucent_base() {
+    let base_cov = solid(2, 1);
+    let base = CompositeLayer::Solid(ColorLayer {
+        color: LayerColor::new(1.0, 0.0, 0.0, 0.5),
+        coverage: &base_cov,
+        width: 2,
+        height: 1,
+        left: 0,
+        top: 0,
+    });
+    let top_rgba = [0u8, 255, 0, 255];
+    let top = CompositeLayer::Bitmap(BitmapLayer {
+        rgba: &top_rgba,
+        width: 1,
+        height: 1,
+        left: 1,
+        top: 0,
+    });
+
+    let mut out = Vec::new();
+    let placement = composite_layers_into(&[base, top], &mut out);
+    assert_eq!(
+        placement,
+        Some(CompositePlacement {
+            width: 2,
+            height: 1,
+            left: 0,
+            top: 0,
+        })
+    );
+    assert_eq!(&out[0..4], &[255, 0, 0, 128]);
+    assert_eq!(&out[4..8], &[0, 255, 0, 255]);
 }

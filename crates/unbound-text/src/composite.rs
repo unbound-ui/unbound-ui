@@ -13,6 +13,12 @@ use core::ops::Range;
 
 use crate::shaping::PositionedGlyph;
 
+/// `1.0 / 255.0` 的预计算倒数，避免热循环内重复执行浮点除法。
+const INV_255: f32 = 1.0 / 255.0;
+
+/// 栈上可见性位图可覆盖的层数上限；超出时回退为按需重检，避免堆分配。
+const VISIBILITY_MASK_BITS: usize = u64::BITS as usize;
+
 /// 一层的实色，分量为 `0..=1` 的直通 alpha 颜色。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct LayerColor {
@@ -76,17 +82,22 @@ pub enum Layer<'a> {
 }
 
 impl Layer<'_> {
-    /// 层矩形是否可见。零尺寸层与全透明层不参与包围盒。
+    /// 层矩形是否可见。零尺寸层、长度不匹配层与全透明层不参与包围盒。
     ///
     /// 位图层没有「实色 alpha」可查，只能扫一遍像素：全透明的位图若参与
     /// 包围盒，会把合成结果的尺寸撑大而内容仍是空白，白占一块图集。
     fn is_visible(&self) -> bool {
         match self {
-            Self::Solid(l) => l.color.a > 0.0 && l.width > 0 && l.height > 0,
+            Self::Solid(l) => {
+                l.color.a > 0.0
+                    && l.width > 0
+                    && l.height > 0
+                    && expected_byte_len(l.width, l.height, 1) == Some(l.coverage.len())
+            }
             Self::Bitmap(b) => {
                 b.width > 0
                     && b.height > 0
-                    && b.rgba.len() == (b.width as usize) * (b.height as usize) * 4
+                    && expected_byte_len(b.width, b.height, 4) == Some(b.rgba.len())
                     && b.rgba.chunks_exact(4).any(|px| px[3] > 0)
             }
         }
@@ -98,6 +109,25 @@ impl Layer<'_> {
             Self::Bitmap(b) => (b.left, b.top, b.width, b.height),
         }
     }
+}
+
+/// 计算 `width * height * channels`，防止畸形尺寸触发整数溢出。
+#[inline]
+fn expected_byte_len(width: u32, height: u32, channels: usize) -> Option<usize> {
+    (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(channels)
+}
+
+/// 复用调用方输出缓冲时返回的合成位图尺寸与原点偏移。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct CompositePlacement {
+    pub width: u32,
+    pub height: u32,
+    /// 位图左上角相对簇原点的水平偏移。
+    pub left: i32,
+    /// 位图左上角相对簇原点的垂直偏移（向下为正）。
+    pub top: i32,
 }
 
 /// 合成产物：直通 alpha 的 RGBA8 位图。
@@ -128,8 +158,14 @@ pub enum CompositeOutcome {
 /// 重叠处按顺序做 over：靠后的层在上。
 #[must_use]
 pub fn composite(layers: &[ColorLayer<'_>]) -> CompositeOutcome {
-    let mapped: Vec<Layer<'_>> = layers.iter().map(|l| Layer::Solid(*l)).collect();
-    composite_layers(&mapped)
+    match layers {
+        [] => CompositeOutcome::NotColor,
+        [single] => composite_layers(core::slice::from_ref(&Layer::Solid(*single))),
+        _ => {
+            let mapped: Vec<Layer<'_>> = layers.iter().map(|l| Layer::Solid(*l)).collect();
+            composite_layers(&mapped)
+        }
+    }
 }
 
 /// 把一簇的混合层序列（矢量层 + 位图层）压成一张位图。
@@ -138,132 +174,281 @@ pub fn composite(layers: &[ColorLayer<'_>]) -> CompositeOutcome {
 /// 位图层直接取像素里的 alpha，不再乘一个实色。
 #[must_use]
 pub fn composite_layers(layers: &[Layer<'_>]) -> CompositeOutcome {
-    if !layers.iter().any(Layer::is_visible) {
-        return CompositeOutcome::NotColor;
+    let mut data = Vec::new();
+    match composite_layers_into(layers, &mut data) {
+        Some(placement) => CompositeOutcome::Color(CompositeBitmap {
+            width: placement.width,
+            height: placement.height,
+            data,
+            left: placement.left,
+            top: placement.top,
+        }),
+        None => CompositeOutcome::NotColor,
+    }
+}
+
+/// 把一簇的混合层序列（矢量层 + 位图层）合成并写入调用方复用的 `out`（直通 alpha RGBA8）。
+///
+/// 返回 `Some(placement)` 时，`out` 的长度恰好为 `width * height * 4`；
+/// 返回 `None` 时表示没有任何可见层，`out` 会被清空但保留已分配容量。
+///
+/// 与 [`composite_layers`] 语义完全一致：并集包围盒、按序 over、内部预乘、落盘直通。
+/// 热路径优化：
+/// - 单次遍历同时完成可见性判定（前 64 层以栈上 `u64` 位图缓存）与包围盒计算，
+///   避免对位图层重复扫描像素；
+/// - 仅含 1 个可见层时直接写入 `out`，跳过临时 `f32` 预乘累加缓冲；
+/// - 多层合成与反预乘均使用行切片迭代器，消除每像素边界检查并用 `* INV_255`
+///   与单次 `1.0 / a` 替代逐通道浮点除法。
+#[must_use]
+pub fn composite_layers_into(
+    layers: &[Layer<'_>],
+    out: &mut Vec<u8>,
+) -> Option<CompositePlacement> {
+    out.clear();
+    if layers.is_empty() {
+        return None;
     }
 
     let mut min_left = i32::MAX;
     let mut min_top = i32::MAX;
     let mut max_right = i32::MIN;
     let mut max_bottom = i32::MIN;
-    for layer in layers.iter().filter(|l| l.is_visible()) {
+    let mut visible_count = 0usize;
+    let mut first_visible: Option<&Layer<'_>> = None;
+    let mut visible_mask = 0u64;
+
+    for (idx, layer) in layers.iter().enumerate() {
+        if !layer.is_visible() {
+            continue;
+        }
+        if idx < VISIBILITY_MASK_BITS {
+            visible_mask |= 1u64 << idx;
+        }
+        if first_visible.is_none() {
+            first_visible = Some(layer);
+        }
+        visible_count += 1;
         let (left, top, w, h) = layer.rect();
         min_left = min_left.min(left);
         min_top = min_top.min(top);
-        max_right = max_right.max(left.saturating_add(w as i32));
-        max_bottom = max_bottom.max(top.saturating_add(h as i32));
+        let right = left.saturating_add(i32::try_from(w).unwrap_or(i32::MAX));
+        let bottom = top.saturating_add(i32::try_from(h).unwrap_or(i32::MAX));
+        max_right = max_right.max(right);
+        max_bottom = max_bottom.max(bottom);
     }
 
-    let width = (max_right - min_left).max(0) as u32;
-    let height = (max_bottom - min_top).max(0) as u32;
+    if visible_count == 0 {
+        return None;
+    }
+
+    let width = max_right.saturating_sub(min_left).max(0) as u32;
+    let height = max_bottom.saturating_sub(min_top).max(0) as u32;
     if width == 0 || height == 0 {
-        return CompositeOutcome::NotColor;
+        return None;
     }
 
-    // 预乘累加缓冲：每像素 4 个 f32（r·a, g·a, b·a, a）。
-    let mut acc = vec![0.0f32; (width as usize) * (height as usize) * 4];
-    let stride = width as usize;
+    let total_bytes = expected_byte_len(width, height, 4)?;
+    let placement = CompositePlacement {
+        width,
+        height,
+        left: min_left,
+        top: min_top,
+    };
 
-    for layer in layers.iter().filter(|l| l.is_visible()) {
-        let (left, top, lw, lh) = layer.rect();
-        let dx = (left - min_left) as usize;
-        let dy = (top - min_top) as usize;
+    // 单层快路径：直接写入调用方 `out`，完全跳过 `f32` 预乘累加缓冲分配。
+    if visible_count == 1
+        && let Some(layer) = first_visible
+    {
         match layer {
-            Layer::Solid(l) => {
-                debug_assert_eq!(
-                    l.coverage.len(),
-                    (lw as usize) * (lh as usize),
-                    "coverage bitmap size does not match the declared rect"
-                );
-                if l.coverage.len() != (lw as usize) * (lh as usize) {
-                    continue;
-                }
-                for y in 0..lh as usize {
-                    let dst_row = (dy + y) * stride + dx;
-                    let src_row = y * lw as usize;
-                    for x in 0..lw as usize {
-                        let c = l.coverage[src_row + x];
-                        if c == 0 {
-                            continue;
-                        }
-                        let sa = l.color.a * (f32::from(c) / 255.0);
-                        if sa <= 0.0 {
-                            continue;
-                        }
-                        blend(
-                            &mut acc,
-                            (dst_row + x) * 4,
-                            l.color.r,
-                            l.color.g,
-                            l.color.b,
-                            sa,
-                        );
-                    }
-                }
-            }
             Layer::Bitmap(b) => {
-                debug_assert_eq!(
-                    b.rgba.len(),
-                    (lw as usize) * (lh as usize) * 4,
-                    "rgba bitmap size does not match the declared rect"
-                );
-                if b.rgba.len() != (lw as usize) * (lh as usize) * 4 {
-                    continue;
-                }
-                for y in 0..lh as usize {
-                    let dst_row = (dy + y) * stride + dx;
-                    let src_row = y * lw as usize;
-                    for x in 0..lw as usize {
-                        let i = (src_row + x) * 4;
-                        let sa = f32::from(b.rgba[i + 3]) / 255.0;
-                        if sa <= 0.0 {
-                            continue;
-                        }
-                        blend(
-                            &mut acc,
-                            (dst_row + x) * 4,
-                            f32::from(b.rgba[i]) / 255.0,
-                            f32::from(b.rgba[i + 1]) / 255.0,
-                            f32::from(b.rgba[i + 2]) / 255.0,
-                            sa,
-                        );
-                    }
-                }
+                out.extend_from_slice(b.rgba);
+                return Some(placement);
+            }
+            Layer::Solid(l) => {
+                write_single_solid_layer(l, total_bytes, out);
+                return Some(placement);
             }
         }
     }
 
-    let mut data = vec![0u8; (width as usize) * (height as usize) * 4];
-    for (px, chunk) in acc.chunks_exact(4).zip(data.chunks_exact_mut(4)) {
+    let pixel_count = (width as usize).checked_mul(height as usize)?;
+    let acc_len = pixel_count.checked_mul(4)?;
+    // 多层预乘累加缓冲：每像素 4 个 f32（r·a, g·a, b·a, a）。
+    let mut acc = vec![0.0f32; acc_len];
+    let stride = width as usize;
+
+    for (idx, layer) in layers.iter().enumerate() {
+        let visible = if idx < VISIBILITY_MASK_BITS {
+            (visible_mask & (1u64 << idx)) != 0
+        } else {
+            layer.is_visible()
+        };
+        if !visible {
+            continue;
+        }
+        let (left, top, lw, lh) = layer.rect();
+        let dx = left.saturating_sub(min_left) as usize;
+        let dy = top.saturating_sub(min_top) as usize;
+        match layer {
+            Layer::Solid(l) => {
+                blend_solid_layer(&mut acc, stride, dx, dy, l, lw as usize, lh as usize);
+            }
+            Layer::Bitmap(b) => {
+                blend_bitmap_layer(&mut acc, stride, dx, dy, b, lw as usize, lh as usize);
+            }
+        }
+    }
+
+    out.resize(total_bytes, 0);
+    unpremultiply_to_rgba(&acc, out);
+
+    Some(placement)
+}
+
+/// 单实色层快路径：直通 RGB 对整层恒定，仅逐像素计算 alpha 后写入 `out`。
+fn write_single_solid_layer(layer: &ColorLayer<'_>, total_bytes: usize, out: &mut Vec<u8>) {
+    out.resize(total_bytes, 0);
+    let r = to_u8(layer.color.r);
+    let g = to_u8(layer.color.g);
+    let b = to_u8(layer.color.b);
+    let alpha_scale = layer.color.a * INV_255;
+
+    for (&c, dst) in layer.coverage.iter().zip(out.chunks_exact_mut(4)) {
+        if c == 0 {
+            continue;
+        }
+        let sa = f32::from(c) * alpha_scale;
+        if sa <= 0.0 {
+            continue;
+        }
+        dst[0] = r;
+        dst[1] = g;
+        dst[2] = b;
+        dst[3] = to_u8(sa);
+    }
+}
+
+/// 把一层实色 × 覆盖率按行切片叠加到预乘累加缓冲，消除每像素边界检查。
+fn blend_solid_layer(
+    acc: &mut [f32],
+    stride: usize,
+    dx: usize,
+    dy: usize,
+    layer: &ColorLayer<'_>,
+    lw: usize,
+    lh: usize,
+) {
+    let expected = lw.saturating_mul(lh);
+    debug_assert_eq!(
+        layer.coverage.len(),
+        expected,
+        "coverage bitmap size does not match the declared rect"
+    );
+    if layer.coverage.len() != expected || lw == 0 || lh == 0 {
+        return;
+    }
+
+    let r = layer.color.r;
+    let g = layer.color.g;
+    let b = layer.color.b;
+    let alpha_scale = layer.color.a * INV_255;
+    let row_floats = lw * 4;
+
+    for (y, src_row) in layer.coverage.chunks_exact(lw).enumerate() {
+        let dst_start = ((dy + y) * stride + dx) * 4;
+        let dst_row = &mut acc[dst_start..dst_start + row_floats];
+        for (&c, dst) in src_row.iter().zip(dst_row.chunks_exact_mut(4)) {
+            if c == 0 {
+                continue;
+            }
+            let sa = f32::from(c) * alpha_scale;
+            if sa <= 0.0 {
+                continue;
+            }
+            blend_pixel(dst, r, g, b, sa);
+        }
+    }
+}
+
+/// 把一层直通 alpha RGBA8 位图按行切片叠加到预乘累加缓冲，消除每像素边界检查。
+fn blend_bitmap_layer(
+    acc: &mut [f32],
+    stride: usize,
+    dx: usize,
+    dy: usize,
+    layer: &BitmapLayer<'_>,
+    lw: usize,
+    lh: usize,
+) {
+    let expected = lw.saturating_mul(lh).saturating_mul(4);
+    debug_assert_eq!(
+        layer.rgba.len(),
+        expected,
+        "rgba bitmap size does not match the declared rect"
+    );
+    if layer.rgba.len() != expected || lw == 0 || lh == 0 {
+        return;
+    }
+
+    let row_bytes = lw * 4;
+    for (y, src_row) in layer.rgba.chunks_exact(row_bytes).enumerate() {
+        let dst_start = ((dy + y) * stride + dx) * 4;
+        let dst_row = &mut acc[dst_start..dst_start + row_bytes];
+        for (src, dst) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
+            let a = src[3];
+            if a == 0 {
+                continue;
+            }
+            let r = f32::from(src[0]) * INV_255;
+            let g = f32::from(src[1]) * INV_255;
+            let b = f32::from(src[2]) * INV_255;
+            if a == 255 {
+                dst[0] = r;
+                dst[1] = g;
+                dst[2] = b;
+                dst[3] = 1.0;
+                continue;
+            }
+            let sa = f32::from(a) * INV_255;
+            blend_pixel(dst, r, g, b, sa);
+        }
+    }
+}
+
+/// 把一层直通 alpha 的实色按 `sa` 叠加到单个预乘累加像素上（source-over）。
+#[inline]
+fn blend_pixel(dst: &mut [f32], r: f32, g: f32, b: f32, sa: f32) {
+    let inv = 1.0 - sa;
+    dst[0] = r * sa + dst[0] * inv;
+    dst[1] = g * sa + dst[1] * inv;
+    dst[2] = b * sa + dst[2] * inv;
+    dst[3] = sa + dst[3] * inv;
+}
+
+/// 将预乘 RGBA f32 累加缓冲反预乘并写入直通 alpha RGBA8 输出缓冲。
+#[inline]
+fn unpremultiply_to_rgba(acc: &[f32], out: &mut [u8]) {
+    for (px, chunk) in acc.chunks_exact(4).zip(out.chunks_exact_mut(4)) {
         let a = px[3];
         if a <= 0.0 {
             continue;
         }
-        chunk[0] = to_u8(px[0] / a);
-        chunk[1] = to_u8(px[1] / a);
-        chunk[2] = to_u8(px[2] / a);
+        if a >= 1.0 {
+            chunk[0] = to_u8(px[0]);
+            chunk[1] = to_u8(px[1]);
+            chunk[2] = to_u8(px[2]);
+            chunk[3] = 255;
+            continue;
+        }
+        let inv_a = 1.0 / a;
+        chunk[0] = to_u8(px[0] * inv_a);
+        chunk[1] = to_u8(px[1] * inv_a);
+        chunk[2] = to_u8(px[2] * inv_a);
         chunk[3] = to_u8(a);
     }
-
-    CompositeOutcome::Color(CompositeBitmap {
-        width,
-        height,
-        data,
-        left: min_left,
-        top: min_top,
-    })
 }
 
-/// 把一层直通 alpha 的实色按 `sa` 叠加到预乘累加缓冲上（source-over）。
 #[inline]
-fn blend(acc: &mut [f32], i: usize, r: f32, g: f32, b: f32, sa: f32) {
-    let inv = 1.0 - sa;
-    acc[i] = r * sa + acc[i] * inv;
-    acc[i + 1] = g * sa + acc[i + 1] * inv;
-    acc[i + 2] = b * sa + acc[i + 2] * inv;
-    acc[i + 3] = sa + acc[i + 3] * inv;
-}
-
 fn to_u8(v: f32) -> u8 {
     (v * 255.0).round().clamp(0.0, 255.0) as u8
 }
@@ -278,11 +463,13 @@ fn to_u8(v: f32) -> u8 {
 /// 处理，而不是画出半张图。
 #[must_use]
 pub fn bgra_premul_to_rgba(bgra: &[u8], width: u32, height: u32) -> Vec<u8> {
-    let pixels = (width as usize) * (height as usize);
-    if bgra.len() != pixels * 4 {
+    let Some(total_bytes) = expected_byte_len(width, height, 4) else {
+        return Vec::new();
+    };
+    if bgra.len() != total_bytes {
         return Vec::new();
     }
-    let mut out = vec![0u8; pixels * 4];
+    let mut out = vec![0u8; total_bytes];
     for (src, dst) in bgra.chunks_exact(4).zip(out.chunks_exact_mut(4)) {
         let a = src[3];
         if a == 0 {
