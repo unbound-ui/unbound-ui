@@ -1,4 +1,3 @@
-//! lang-allow: 中文注释与文档
 //! `AppRuntime` 的 `input` 域实现（为后续并行工单 `[5/6]` 自动失焦与未消费事件路由预留正交边界）。
 
 use crate::ActiveContextMenuSliderDrag;

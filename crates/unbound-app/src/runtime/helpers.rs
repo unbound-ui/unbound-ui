@@ -1,4 +1,3 @@
-//! lang-allow: 中文注释与文档
 //! 运行时图标解析、滚动条几何、屏幕脏矩形与 VRAM 回读辅助函数。
 
 use crate::assets::ExternalTextureHandle;

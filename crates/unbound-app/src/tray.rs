@@ -1,4 +1,3 @@
-//! lang-allow: 中文注释与文档
 //! `unbound-app` 托管系统托盘宿主层：管理多实例 RAII 托盘句柄、主题同步、心跳上报、事件排空与双模菜单认领。
 
 use std::cell::Cell;

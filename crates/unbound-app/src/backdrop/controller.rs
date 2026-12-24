@@ -1,5 +1,4 @@
 //! 深度窗口后景控制模块（Window Backdrop Controller）。
-//! lang-allow: Chinese backdrop localized names and descriptions
 //!
 //! 内聚平台能力探测（构建号、强调色通道导出、预乘 Alpha 支持）、
 //! 双路径计划推导（原生与自绘）、系统写入互斥下发与去重（DWM 材质、Accent Policy、深色模式），
@@ -9,42 +8,40 @@ use unbound_backdrop::{
     BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource, DEFAULT_ACRYLIC_TINT_ARGB,
     DEFAULT_BACKDROP_STRENGTH, FallbackReason, MaterialKind, PixelRect, sanitize_backdrop_strength,
 };
+use unbound_i18n::Locale;
 use unbound_theme::ThemeKind;
 
 use crate::appearance::{
     AppearanceCaps, AppearanceDiff, WindowAppearance, apply_appearance_diff_to_platform,
 };
+use crate::i18n::AppDialogStrings;
 use crate::{MicaBackdrop, ViewBuilder};
 
 /// 获取材质种类的界面中文名。
 #[must_use]
 pub const fn material_name_zh(material: MaterialKind) -> &'static str {
+    let copy = AppDialogStrings::for_locale(Locale::ZhCn);
     match material {
-        MaterialKind::None => "纯色",
-        MaterialKind::FollowSystem => "跟随系统",
-        MaterialKind::Mica => "云母",
-        MaterialKind::MicaAlt => "云母变体",
-        MaterialKind::Acrylic => "亚克力",
-        MaterialKind::Immersive => "沉浸式后景",
-        MaterialKind::AcrylicTint => "亚克力（自定义色调）",
+        MaterialKind::None => copy.backdrop_material_none,
+        MaterialKind::FollowSystem => copy.backdrop_material_follow_system,
+        MaterialKind::Mica => copy.backdrop_material_mica,
+        MaterialKind::MicaAlt => copy.backdrop_material_mica_alt,
+        MaterialKind::Acrylic => copy.backdrop_material_acrylic,
+        MaterialKind::Immersive => copy.backdrop_material_immersive,
+        MaterialKind::AcrylicTint => copy.backdrop_material_acrylic_tint,
     }
 }
 
 /// 获取回退原因的中文说明。
 #[must_use]
 pub fn fallback_reason_zh(reason: FallbackReason) -> String {
+    let copy = AppDialogStrings::for_locale(Locale::ZhCn);
     match reason {
         FallbackReason::NativeUnavailable { material } => {
-            format!(
-                "{} 无法由系统原生合成，已改走自绘",
-                material_name_zh(material)
-            )
+            copy.fmt_backdrop_fallback_native_unavailable(material_name_zh(material))
         }
         FallbackReason::NoSelfDrawnVariant { material } => {
-            format!(
-                "{} 没有自绘变体，已按更接近的材质回退",
-                material_name_zh(material)
-            )
+            copy.fmt_backdrop_fallback_no_self_drawn(material_name_zh(material))
         }
     }
 }
@@ -52,21 +49,22 @@ pub fn fallback_reason_zh(reason: FallbackReason) -> String {
 /// 将后景计划翻译为落点与回退说明（中文）。
 #[must_use]
 pub fn plan_summary_zh(plan: &BackdropPlan) -> String {
+    let copy = AppDialogStrings::for_locale(Locale::ZhCn);
     if plan.material_kind == MaterialKind::None {
-        return "纯色 · 不生成后景纹理".to_owned();
+        return copy.backdrop_plan_solid_no_texture.to_owned();
     }
     let source_str = match plan.source {
-        BackdropSource::Native => "系统原生",
-        BackdropSource::SelfDrawn => "引擎自绘",
-        BackdropSource::Auto => "自动",
+        BackdropSource::Native => copy.backdrop_source_native,
+        BackdropSource::SelfDrawn => copy.backdrop_source_self_drawn,
+        BackdropSource::Auto => copy.backdrop_source_auto,
     };
-    let mut summary = format!("{} · {source_str}", material_name_zh(plan.material_kind));
+    let summary = format!("{} · {source_str}", material_name_zh(plan.material_kind));
     if let Some(reason) = plan.fallback {
-        summary.push('（');
-        summary.push_str(&fallback_reason_zh(reason));
-        summary.push('）');
+        let reason_text = fallback_reason_zh(reason);
+        copy.fmt_backdrop_plan_summary_with_fallback(&summary, &reason_text)
+    } else {
+        summary
     }
-    summary
 }
 
 /// 深度窗口后景控制器。
@@ -413,14 +411,14 @@ mod tests {
             BackdropSelection::new(MaterialKind::Mica, BackdropSource::Auto),
             true,
         );
-        assert!(summary.contains("云母"));
-        assert!(summary.contains("系统原生"));
+        assert!(summary.contains("云母")); // lang-ok: zh-CN backdrop test assertion
+        assert!(summary.contains("系统原生")); // lang-ok: zh-CN backdrop test assertion
 
         let none_summary = ctrl.destination_summary(
             BackdropSelection::new(MaterialKind::None, BackdropSource::Auto),
             true,
         );
-        assert!(none_summary.contains("纯色"));
+        assert!(none_summary.contains("纯色")); // lang-ok: zh-CN backdrop test assertion
     }
 
     #[test]
@@ -431,8 +429,8 @@ mod tests {
             caps,
             false,
         );
-        assert!(summary.contains("亚克力"));
-        assert!(summary.contains("系统原生"));
+        assert!(summary.contains("亚克力")); // lang-ok: zh-CN backdrop test assertion
+        assert!(summary.contains("系统原生")); // lang-ok: zh-CN backdrop test assertion
     }
 
     #[test]

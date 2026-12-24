@@ -1,4 +1,3 @@
-//! lang-allow: 中文注释与文档
 //! `AppContext` 的 `window` 域方法实现。
 
 use crate::AppContext;

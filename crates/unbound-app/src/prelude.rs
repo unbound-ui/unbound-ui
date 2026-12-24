@@ -1,4 +1,3 @@
-//! lang-allow: 中文注释与文档
 //! `unbound-app` 内部过渡预导入集合。
 //!
 //! 对外唯一权威精简预导入模块为 `unbound_ui::prelude`（≤ 50 个核心符号，ADR-0164）；

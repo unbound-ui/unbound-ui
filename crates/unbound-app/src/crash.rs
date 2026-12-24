@@ -2187,21 +2187,35 @@ impl CrashRecordStore {
         let safe_detail = redact_sensitive_text(&record.detail);
         let fence = safe_markdown_fence(&safe_detail);
 
+        let copy = crate::i18n::AppDialogStrings::for_locale(crate::i18n::global_locale());
+        let title = copy.fmt_crash_export_title(&safe_summary);
         let mut md = String::with_capacity(safe_detail.len() + 256);
-        let _ = writeln!(md, "# 崩溃诊断记录：{safe_summary}\n"); // lang-ok: localized zh UI copy
+        let _ = writeln!(md, "# {title}\n");
         let _ = writeln!(md, "- **ID**: `{safe_id}`");
-        let _ = writeln!(md, "- **应用**: {safe_app} {safe_ver}"); // lang-ok: localized zh UI copy
         let _ = writeln!(
             md,
-            "- **时间 (Unix)**: {}", // lang-ok: localized zh UI copy
-            record.timestamp_unix_secs
+            "- **{}**: {safe_app} {safe_ver}",
+            copy.crash_export_app_label
         );
-        let _ = writeln!(md, "- **来源**: `{:?}`\n", record.source); // lang-ok: localized zh UI copy
-        let _ = writeln!(md, "## 详细信息\n\n{fence}text"); // lang-ok: localized zh UI copy
+        let _ = writeln!(
+            md,
+            "- **{}**: {}",
+            copy.crash_export_time_unix_label, record.timestamp_unix_secs
+        );
+        let _ = writeln!(
+            md,
+            "- **{}**: `{:?}`\n",
+            copy.crash_export_source_label, record.source
+        );
+        let _ = writeln!(
+            md,
+            "## {}\n\n{fence}text",
+            copy.crash_export_details_heading
+        );
         md.push_str(&safe_detail);
         let _ = writeln!(md, "\n{fence}");
         if !record.attachment_paths.is_empty() {
-            md.push_str("\n## 关联附件\n\n"); // lang-ok: localized zh UI copy
+            let _ = writeln!(md, "\n## {}\n", copy.crash_export_attachments_heading);
             for p in &record.attachment_paths {
                 let safe_path = sanitize_markdown_inline(&redact_sensitive_text(p));
                 let _ = writeln!(md, "- `{safe_path}`");
@@ -3065,6 +3079,51 @@ mod tests {
         };
         assert!(CrashRecordStore::export_record_markdown(&record, &link).is_err());
         assert_eq!(std::fs::read(&victim).expect("victim intact"), b"safe");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn crash_export_markdown_localizes_headings_via_typed_catalog() {
+        let dir = std::env::temp_dir().join(format!("unbound-crash-i18n-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let record = CrashRecord {
+            id: "rec-i18n".to_owned(),
+            timestamp_unix_secs: 1_700_000_002,
+            app_name: "demo".to_owned(),
+            app_version: "1.0.0".to_owned(),
+            source: CrashSource::RuntimeFault,
+            summary: "panic summary".to_owned(),
+            detail: "stack frame".to_owned(),
+            attachment_paths: vec!["/tmp/a.log".to_owned()],
+            silent: false,
+        };
+
+        {
+            let _guard = crate::i18n::test_support::GlobalLocaleGuard::with_locale(
+                unbound_i18n::Locale::EnUs,
+            );
+            let en_path = dir.join("en.md");
+            CrashRecordStore::export_record_markdown(&record, &en_path).expect("export en");
+            let en = std::fs::read_to_string(&en_path).expect("read en");
+            let copy = crate::i18n::AppDialogStrings::for_locale(unbound_i18n::Locale::EnUs);
+            assert!(en.contains(&copy.fmt_crash_export_title("panic summary")));
+            assert!(en.contains(copy.crash_export_details_heading));
+            assert!(en.contains(copy.crash_export_attachments_heading));
+        }
+
+        {
+            let _guard = crate::i18n::test_support::GlobalLocaleGuard::with_locale(
+                unbound_i18n::Locale::ZhCn,
+            );
+            let zh_path = dir.join("zh.md");
+            CrashRecordStore::export_record_markdown(&record, &zh_path).expect("export zh");
+            let zh = std::fs::read_to_string(&zh_path).expect("read zh");
+            let copy = crate::i18n::AppDialogStrings::for_locale(unbound_i18n::Locale::ZhCn);
+            assert!(zh.contains(&copy.fmt_crash_export_title("panic summary")));
+            assert!(zh.contains(copy.crash_export_details_heading));
+            assert!(zh.contains(copy.crash_export_attachments_heading));
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

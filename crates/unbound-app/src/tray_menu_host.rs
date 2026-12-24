@@ -1197,40 +1197,46 @@ impl TrayRescueAction {
     }
 }
 
-/// 构造兜底系统托盘的标准脱困与诊断菜单项列表（中/英双语）。
+/// 按指定 [`unbound_i18n::Locale`] 构造兜底系统托盘的标准脱困与诊断菜单项列表（全 7 语种）。
+#[must_use]
+pub(crate) fn build_standard_rescue_tray_menu_for_locale(
+    locale: unbound_i18n::Locale,
+) -> Vec<(TrayRescueAction, &'static str)> {
+    let copy = crate::i18n::AppDialogStrings::for_locale(locale);
+    vec![
+        (
+            TrayRescueAction::RestartNormal,
+            copy.tray_rescue_restart_normal,
+        ),
+        (
+            TrayRescueAction::RestartIsolateActivePage,
+            copy.tray_rescue_restart_isolate_page,
+        ),
+        (
+            TrayRescueAction::RestartSafeMode,
+            copy.tray_rescue_restart_safe_mode,
+        ),
+        (
+            TrayRescueAction::OpenCrashDirectory,
+            copy.tray_rescue_open_crash_dir,
+        ),
+        (
+            TrayRescueAction::ExportDiagnosticBundle,
+            copy.tray_rescue_export_diagnostic_bundle,
+        ),
+        (TrayRescueAction::Quit, copy.tray_rescue_quit),
+    ]
+}
+
+/// 构造兜底系统托盘的标准脱困与诊断菜单项列表（中/英双语兼容入口）。
 #[must_use]
 pub fn build_standard_rescue_tray_menu(is_zh: bool) -> Vec<(TrayRescueAction, &'static str)> {
-    if is_zh {
-        vec![
-            (TrayRescueAction::RestartNormal, "重启应用"), // lang-ok: localized zh UI copy
-            (
-                TrayRescueAction::RestartIsolateActivePage,
-                "隔离当前页面并重启", // lang-ok: localized zh UI copy
-            ),
-            (TrayRescueAction::RestartSafeMode, "安全模式重启"), // lang-ok: localized zh UI copy
-            (TrayRescueAction::OpenCrashDirectory, "打开崩溃日志目录"), // lang-ok: localized zh UI copy
-            (TrayRescueAction::ExportDiagnosticBundle, "导出诊断包"), // lang-ok: localized zh UI copy
-            (TrayRescueAction::Quit, "退出"), // lang-ok: localized zh UI copy
-        ]
+    let locale = if is_zh {
+        unbound_i18n::Locale::ZhCn
     } else {
-        vec![
-            (TrayRescueAction::RestartNormal, "Restart app"),
-            (
-                TrayRescueAction::RestartIsolateActivePage,
-                "Restart & isolate active page",
-            ),
-            (TrayRescueAction::RestartSafeMode, "Restart in safe mode"),
-            (
-                TrayRescueAction::OpenCrashDirectory,
-                "Open crash logs folder",
-            ),
-            (
-                TrayRescueAction::ExportDiagnosticBundle,
-                "Export diagnostic bundle",
-            ),
-            (TrayRescueAction::Quit, "Quit"),
-        ]
-    }
+        unbound_i18n::Locale::EnUs
+    };
+    build_standard_rescue_tray_menu_for_locale(locale)
 }
 
 #[cfg(test)]
@@ -1991,5 +1997,31 @@ mod tests {
         let rect_huge = compute_tray_menu_popup_rect(&anchor, Vec2::new(f32::MAX, f32::INFINITY));
         assert_eq!(rect_huge.width, super::MAX_TRAY_MENU_POPUP_EXTENT_PX);
         assert_eq!(rect_huge.height, 1);
+    }
+
+    #[test]
+    fn rescue_tray_menu_covers_all_seven_locales_without_raw_keys() {
+        for locale in unbound_i18n::Locale::ALL {
+            let items = super::build_standard_rescue_tray_menu_for_locale(locale);
+            assert_eq!(items.len(), 6);
+            for (_, label) in &items {
+                assert!(
+                    !label.trim().is_empty(),
+                    "rescue tray label must not be empty for {locale:?}"
+                );
+                assert!(
+                    !unbound_i18n::looks_like_raw_i18n_key(label),
+                    "rescue tray label leaked raw key for {locale:?}: {label}"
+                );
+            }
+        }
+        let en = super::build_standard_rescue_tray_menu(false);
+        let zh = super::build_standard_rescue_tray_menu(true);
+        assert_eq!(en[0].1, "Restart app");
+        assert_eq!(
+            zh[0].1,
+            crate::i18n::AppDialogStrings::for_locale(unbound_i18n::Locale::ZhCn)
+                .tray_rescue_restart_normal
+        );
     }
 }

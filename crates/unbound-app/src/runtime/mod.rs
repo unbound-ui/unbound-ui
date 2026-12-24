@@ -1,4 +1,3 @@
-//! lang-allow: 中文注释与文档
 //! 应用运行时（`AppRuntime`）核心生命周期、事件循环与渲染提交。
 
 mod devtools;

@@ -1,4 +1,3 @@
-//! lang-allow: 中文注释与文档
 //! 声明式视图构建器（`ViewBuilder`）核心构树原语与域能力句柄入口。
 
 mod assets;
