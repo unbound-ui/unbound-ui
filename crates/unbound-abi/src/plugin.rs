@@ -36,6 +36,21 @@ pub struct ByteBuffer {
     pub len: u32,
 }
 
+impl ByteBuffer {
+    /// 校验跨 ABI 缓冲区的长度/容量/空指针不变量。
+    #[inline]
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        if self.len > self.capacity {
+            return false;
+        }
+        if self.capacity > 0 && self.ptr.is_null() {
+            return false;
+        }
+        true
+    }
+}
+
 /// 加载时移交给 guest 的分配器虚表。
 ///
 /// guest 安装一个转发至此虚表的 `#[global_allocator]`，使 `guest.dll` 内
@@ -97,21 +112,31 @@ pub struct HostRenderContext {
 impl HostRenderContext {
     /// 安全封装：在 `parent` 下追加节点。
     ///
+    /// 若 `desc` 为空指针，直接返回 `RawNodeId(NO_NODE)` 而不解引用。
+    ///
     /// # Safety
-    /// 调用期间 `desc` 必须指向有效的 `RawNodeDesc`。
+    /// 非空时调用期间 `desc` 必须指向有效的 `RawNodeDesc`。
     #[inline]
     pub unsafe fn push(&self, parent: RawNodeId, desc: *const RawNodeDesc) -> RawNodeId {
+        if desc.is_null() {
+            return RawNodeId(crate::desc::NO_NODE);
+        }
         // SAFETY: 转发至 host 提供的函数，host 会自行校验 `ctx`；
-        // 按签名约定，`desc` 由调用方负责保证有效性。
+        // 上方已拦截空指针，按签名约定非空 `desc` 由调用方保证有效性。
         unsafe { (self.push_node)(self.ctx, parent, desc) }
     }
 
     /// 安全封装：为节点附加 UTF-8 文本。
     ///
+    /// 若 `ptr` 为空指针且 `len > 0`，直接忽略以防止下游构造悬空切片引发 UB。
+    ///
     /// # Safety
-    /// `ptr`/`len` 必须描述已初始化的 UTF-8 字节切片。
+    /// `len > 0` 时 `ptr`/`len` 必须描述已初始化的 UTF-8 字节切片。
     #[inline]
     pub unsafe fn text(&self, node: RawNodeId, ptr: *const u8, len: usize) {
+        if ptr.is_null() && len > 0 {
+            return;
+        }
         // SAFETY: 同上。
         unsafe { (self.set_text)(self.ctx, node, ptr, len) }
     }
@@ -224,6 +249,16 @@ pub struct GuestPluginVTable {
     pub build_view: unsafe extern "C" fn(state: GuestState, ctx: *mut HostRenderContext),
     /// 序列化完整状态用于时间旅行快照。
     pub snapshot: unsafe extern "C" fn(state: GuestState, out: *mut ByteBuffer),
+}
+
+impl GuestPluginVTable {
+    /// 同时校验 ABI 主版本号与结构体字节大小，防止读取旧版更小虚表末尾之外的字段。
+    #[inline]
+    #[must_use]
+    pub fn is_compatible(&self) -> bool {
+        self.abi_version == ABI_VERSION
+            && (self.struct_size as usize) >= core::mem::size_of::<Self>()
+    }
 }
 
 // SAFETY: 该虚表仅由函数指针与整数构成。
@@ -342,5 +377,71 @@ mod tests {
             &GUEST_ENTRY_SYMBOL[..GUEST_ENTRY_SYMBOL.len() - 1],
             b"unbound_guest_entry"
         );
+    }
+
+    #[test]
+    fn byte_buffer_validates_null_and_bounds() {
+        let empty = ByteBuffer::default();
+        assert!(empty.is_valid());
+
+        let null_with_cap = ByteBuffer {
+            ptr: core::ptr::null_mut(),
+            capacity: 16,
+            len: 0,
+        };
+        assert!(!null_with_cap.is_valid());
+
+        let mut storage = [0u8; 8];
+        let overflow_len = ByteBuffer {
+            ptr: storage.as_mut_ptr(),
+            capacity: 8,
+            len: 9,
+        };
+        assert!(!overflow_len.is_valid());
+
+        let valid = ByteBuffer {
+            ptr: storage.as_mut_ptr(),
+            capacity: 8,
+            len: 4,
+        };
+        assert!(valid.is_valid());
+    }
+
+    #[test]
+    fn host_render_context_guards_null_desc_and_null_nonzero_text() {
+        unsafe extern "C" fn panic_push(
+            _ctx: *mut c_void,
+            _parent: RawNodeId,
+            _desc: *const RawNodeDesc,
+        ) -> RawNodeId {
+            panic!("push_node must not be invoked with null desc");
+        }
+        unsafe extern "C" fn panic_text(
+            _ctx: *mut c_void,
+            _node: RawNodeId,
+            _ptr: *const u8,
+            _len: usize,
+        ) {
+            panic!("set_text must not be invoked with null ptr and len > 0");
+        }
+
+        let mut dummy = 0u8;
+        let ctx = HostRenderContext {
+            ctx: core::ptr::addr_of_mut!(dummy).cast(),
+            push_node: panic_push,
+            set_text: panic_text,
+            ..HostRenderContext::default()
+        };
+        assert!(ctx.is_connected());
+        unsafe {
+            assert!(ctx.push(RawNodeId::ROOT, core::ptr::null()).is_none());
+            ctx.text(RawNodeId::ROOT, core::ptr::null(), 16);
+        }
+
+        let truncated = HostRenderContext {
+            struct_size: 4,
+            ..ctx
+        };
+        assert!(!truncated.is_connected());
     }
 }

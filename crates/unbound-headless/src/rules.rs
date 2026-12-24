@@ -78,26 +78,51 @@ impl Diagnostic {
     #[must_use]
     pub fn to_json(&self) -> String {
         let mut out = String::with_capacity(256);
+        self.write_json(&mut out);
+        out
+    }
+
+    /// 直接写入现有字符串缓冲区，避免 [`crate::Report::to_json`] 热路径逐条分配临时 `String`。
+    pub(crate) fn write_json(&self, out: &mut String) {
         out.push('{');
         let _ = write!(out, "\"rule\":\"{}\"", self.rule.name());
         let _ = write!(out, ",\"node\":{}", self.node);
-        let _ = write!(out, ",\"source\":\"{}\"", escape(&self.loc.to_string()));
-        let _ = write!(out, ",\"path\":\"{}\"", escape(&self.path));
-        let _ = write!(
-            out,
-            ",\"rect\":[{},{},{},{}]",
-            self.rect.origin.x, self.rect.origin.y, self.rect.size.x, self.rect.size.y
-        );
-        let chain: Vec<String> = self.chain.iter().map(u64::to_string).collect();
-        let _ = write!(out, ",\"chain\":[{}]", chain.join(","));
-        let _ = write!(out, ",\"message\":\"{}\"", escape(&self.message));
-        out.push('}');
-        out
+        out.push_str(",\"source\":\"");
+        write_escaped(out, self.loc.file);
+        let _ = write!(out, ":{}:{}\"", self.loc.line, self.loc.column);
+        out.push_str(",\"path\":\"");
+        write_escaped(out, &self.path);
+        out.push_str("\",\"rect\":[");
+        write_json_f32(out, self.rect.origin.x);
+        out.push(',');
+        write_json_f32(out, self.rect.origin.y);
+        out.push(',');
+        write_json_f32(out, self.rect.size.x);
+        out.push(',');
+        write_json_f32(out, self.rect.size.y);
+        out.push_str("],\"chain\":[");
+        for (i, id) in self.chain.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "{id}");
+        }
+        out.push_str("],\"message\":\"");
+        write_escaped(out, &self.message);
+        out.push_str("\"}");
     }
 }
 
-fn escape(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
+#[inline]
+fn write_json_f32(out: &mut String, value: f32) {
+    if value.is_finite() {
+        let _ = write!(out, "{value}");
+    } else {
+        out.push_str("null");
+    }
+}
+
+fn write_escaped(out: &mut String, input: &str) {
     for c in input.chars() {
         match c {
             '"' => out.push_str("\\\""),
@@ -111,6 +136,12 @@ fn escape(input: &str) -> String {
             c => out.push(c),
         }
     }
+}
+
+#[cfg(test)]
+fn escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    write_escaped(&mut out, input);
     out
 }
 
@@ -164,15 +195,44 @@ fn check_finite(frame: &Frame, diagnostics: &mut Vec<Diagnostic>) {
                 node.id,
                 format!("negative extent {:?}", node.rect.size),
             );
-        } else if let Some(clip) = node.clip {
-            if !clip.is_finite() {
-                push(
-                    frame,
-                    diagnostics,
-                    Rule::NoNaNOrInf,
-                    node.id,
-                    format!("non-finite clip {clip:?}"),
-                );
+        } else if let Some(clip) = node.clip
+            && (!clip.is_finite() || clip.size.x < 0.0 || clip.size.y < 0.0)
+        {
+            push(
+                frame,
+                diagnostics,
+                Rule::NoNaNOrInf,
+                node.id,
+                format!("invalid clip {clip:?}"),
+            );
+        } else {
+            match &node.kind {
+                NodeKind::Text { ink, .. }
+                    if !ink.is_finite() || ink.size.x < 0.0 || ink.size.y < 0.0 =>
+                {
+                    push(
+                        frame,
+                        diagnostics,
+                        Rule::NoNaNOrInf,
+                        node.id,
+                        format!("invalid text ink {ink:?}"),
+                    );
+                }
+                NodeKind::Interactive { min_size, .. }
+                    if !min_size.x.is_finite()
+                        || !min_size.y.is_finite()
+                        || min_size.x < 0.0
+                        || min_size.y < 0.0 =>
+                {
+                    push(
+                        frame,
+                        diagnostics,
+                        Rule::NoNaNOrInf,
+                        node.id,
+                        format!("invalid interactive min_size {min_size:?}"),
+                    );
+                }
+                _ => {}
             }
         }
     }
@@ -262,7 +322,7 @@ fn check_siblings(frame: &Frame, diagnostics: &mut Vec<Diagnostic>) {
                 .children
                 .iter()
                 .filter_map(|id| frame.get(*id))
-                .filter(|node| !node.overlays_siblings),
+                .filter(|node| !node.overlays_siblings && node.rect.is_finite()),
         );
         flow.sort_by(|a, b| a.rect.min().x.total_cmp(&b.rect.min().x));
         for (i, a) in flow.iter().enumerate() {
@@ -809,5 +869,59 @@ mod tests {
         for rule in Rule::ALL {
             assert!(rule.name().starts_with("Assert"));
         }
+    }
+
+    #[test]
+    fn non_finite_text_ink_and_min_size_are_caught() {
+        let mut b = root();
+        b.open(
+            NodeKind::Text {
+                ink: rect(f32::NAN, 0.0, 20.0, 10.0),
+                ellipsis: false,
+            },
+            rect(0.0, 0.0, 20.0, 10.0),
+            "BadInk",
+        );
+        b.close();
+        b.open(
+            NodeKind::Interactive {
+                min_size: unbound_math::Vec2::new(f32::INFINITY, 24.0),
+                occluded: false,
+            },
+            rect(30.0, 0.0, 40.0, 40.0),
+            "BadMinSize",
+        );
+        b.close();
+        b.close();
+
+        let diagnostics = check(&b.build());
+        let non_finite: Vec<_> = diagnostics
+            .iter()
+            .filter(|d| d.rule == Rule::NoNaNOrInf)
+            .collect();
+        assert_eq!(non_finite.len(), 2, "{diagnostics:?}");
+    }
+
+    #[test]
+    fn diagnostic_json_serializes_non_finite_coords_as_null() {
+        let mut b = root();
+        b.open(
+            NodeKind::Container,
+            rect(f32::NAN, f32::INFINITY, 10.0, f32::NEG_INFINITY),
+            "Bad",
+        );
+        b.close();
+        b.close();
+
+        let diagnostics = check(&b.build());
+        let json = diagnostics[0].to_json();
+        assert!(json.contains("\"rect\":[null,null,10,null]"), "{json}");
+        assert!(
+            !json.contains("[NaN")
+                && !json.contains(",NaN")
+                && !json.contains(",inf")
+                && !json.contains(",-inf"),
+            "{json}"
+        );
     }
 }

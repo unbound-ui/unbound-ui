@@ -179,6 +179,23 @@ impl LayerTier {
         }
     }
 
+    /// 将原始 ABI 字节安全解码为 [`LayerTier`]；未知字节返回 `None`。
+    #[inline]
+    #[must_use]
+    pub const fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Flow),
+            1 => Some(Self::PageChrome),
+            2 => Some(Self::ImmersiveStage),
+            3 => Some(Self::GlobalIsland),
+            4 => Some(Self::TransientPopup),
+            5 => Some(Self::GlobalNotice),
+            6 => Some(Self::ModalStack),
+            7 => Some(Self::TopMost),
+            _ => None,
+        }
+    }
+
     /// 将任意业务 `z16` 分类到对应的 [`LayerTier`]（哨兵间隙向上归并至下一档或 `TopMost`）。
     #[inline]
     #[must_use]
@@ -281,6 +298,27 @@ pub enum LocalSlot {
     DragProxy = 8,
     /// 无宿主全局顶层提示（`TopMost` 高段）。
     Tooltip = 9,
+}
+
+impl LocalSlot {
+    /// 将原始 ABI 字节安全解码为 [`LocalSlot`]；未知字节返回 `None`。
+    #[inline]
+    #[must_use]
+    pub const fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Scrim),
+            1 => Some(Self::Backdrop),
+            2 => Some(Self::Body),
+            3 => Some(Self::Chrome),
+            4 => Some(Self::OwnedPopup),
+            5 => Some(Self::OwnedHover),
+            6 => Some(Self::OwnedTooltip),
+            7 => Some(Self::NoticeHost),
+            8 => Some(Self::DragProxy),
+            9 => Some(Self::Tooltip),
+            _ => None,
+        }
+    }
 }
 
 /// 打包后的 16 位业务叠层深度（单一真值源）。
@@ -624,6 +662,15 @@ pub const fn pack_layer_z(
             Ok(PackedZ(gen_base + slot_off + local_offset))
         }
         LayerTier::TopMost => {
+            if generation != 0 {
+                return Err(LayerOverflow {
+                    tier,
+                    slot,
+                    generation,
+                    requested_offset: generation as u16,
+                    max_offset: 0,
+                });
+            }
             let (slot_base, slot_max) = match slot {
                 LocalSlot::DragProxy => (
                     LayerTier::TOP_MOST_DRAG_PROXY_BASE,
@@ -698,7 +745,7 @@ pub const fn decode_layer_z(packed: PackedZ) -> DecodedLayerZ {
             local_offset: z,
         },
         LayerTier::PageChrome => {
-            let rel = z - LayerTier::PAGE_CHROME_BASE;
+            let rel = z.saturating_sub(LayerTier::PAGE_CHROME_BASE);
             DecodedLayerZ {
                 tier,
                 generation: (rel / LayerTier::PAGE_CHROME_STRIDE) as u8,
@@ -707,15 +754,24 @@ pub const fn decode_layer_z(packed: PackedZ) -> DecodedLayerZ {
             }
         }
         LayerTier::ImmersiveStage => {
-            let rel = z - LayerTier::IMMERSIVE_STAGE_BASE;
+            let rel = z.saturating_sub(LayerTier::IMMERSIVE_STAGE_BASE);
             let generation = (rel / LayerTier::IMMERSIVE_STAGE_STRIDE) as u8;
             let in_gen = rel % LayerTier::IMMERSIVE_STAGE_STRIDE;
             let (slot, local_offset) = if in_gen < LayerTier::STAGE_BODY_OFFSET {
-                (LocalSlot::Scrim, in_gen - LayerTier::STAGE_SCRIM_OFFSET)
+                (
+                    LocalSlot::Scrim,
+                    in_gen.saturating_sub(LayerTier::STAGE_SCRIM_OFFSET),
+                )
             } else if in_gen < LayerTier::STAGE_CHROME_OFFSET {
-                (LocalSlot::Body, in_gen - LayerTier::STAGE_BODY_OFFSET)
+                (
+                    LocalSlot::Body,
+                    in_gen.saturating_sub(LayerTier::STAGE_BODY_OFFSET),
+                )
             } else {
-                (LocalSlot::Chrome, in_gen - LayerTier::STAGE_CHROME_OFFSET)
+                (
+                    LocalSlot::Chrome,
+                    in_gen.saturating_sub(LayerTier::STAGE_CHROME_OFFSET),
+                )
             };
             DecodedLayerZ {
                 tier,
@@ -725,7 +781,7 @@ pub const fn decode_layer_z(packed: PackedZ) -> DecodedLayerZ {
             }
         }
         LayerTier::GlobalIsland => {
-            let rel = z - LayerTier::GLOBAL_ISLAND_BASE;
+            let rel = z.saturating_sub(LayerTier::GLOBAL_ISLAND_BASE);
             DecodedLayerZ {
                 tier,
                 generation: (rel / LayerTier::GLOBAL_ISLAND_STRIDE) as u8,
@@ -734,7 +790,7 @@ pub const fn decode_layer_z(packed: PackedZ) -> DecodedLayerZ {
             }
         }
         LayerTier::TransientPopup => {
-            let rel = z - LayerTier::TRANSIENT_POPUP_BASE;
+            let rel = z.saturating_sub(LayerTier::TRANSIENT_POPUP_BASE);
             DecodedLayerZ {
                 tier,
                 generation: (rel / LayerTier::TRANSIENT_POPUP_STRIDE) as u8,
@@ -746,33 +802,36 @@ pub const fn decode_layer_z(packed: PackedZ) -> DecodedLayerZ {
             tier,
             generation: 0,
             slot: LocalSlot::NoticeHost,
-            local_offset: z - LayerTier::GLOBAL_NOTICE_BASE,
+            local_offset: z.saturating_sub(LayerTier::GLOBAL_NOTICE_BASE),
         },
         LayerTier::ModalStack => {
-            let rel = z - LayerTier::MODAL_STACK_BASE;
+            let rel = z.saturating_sub(LayerTier::MODAL_STACK_BASE);
             let generation = (rel / LayerTier::MODAL_STACK_STRIDE) as u8;
             let in_gen = rel % LayerTier::MODAL_STACK_STRIDE;
             let (slot, local_offset) = if in_gen < LayerTier::MODAL_BODY_OFFSET {
                 (
                     LocalSlot::Backdrop,
-                    in_gen - LayerTier::MODAL_BACKDROP_OFFSET,
+                    in_gen.saturating_sub(LayerTier::MODAL_BACKDROP_OFFSET),
                 )
             } else if in_gen < LayerTier::MODAL_OWNED_POPUP_OFFSET {
-                (LocalSlot::Body, in_gen - LayerTier::MODAL_BODY_OFFSET)
+                (
+                    LocalSlot::Body,
+                    in_gen.saturating_sub(LayerTier::MODAL_BODY_OFFSET),
+                )
             } else if in_gen < LayerTier::MODAL_OWNED_HOVER_OFFSET {
                 (
                     LocalSlot::OwnedPopup,
-                    in_gen - LayerTier::MODAL_OWNED_POPUP_OFFSET,
+                    in_gen.saturating_sub(LayerTier::MODAL_OWNED_POPUP_OFFSET),
                 )
             } else if in_gen < LayerTier::MODAL_OWNED_TOOLTIP_OFFSET {
                 (
                     LocalSlot::OwnedHover,
-                    in_gen - LayerTier::MODAL_OWNED_HOVER_OFFSET,
+                    in_gen.saturating_sub(LayerTier::MODAL_OWNED_HOVER_OFFSET),
                 )
             } else {
                 (
                     LocalSlot::OwnedTooltip,
-                    in_gen - LayerTier::MODAL_OWNED_TOOLTIP_OFFSET,
+                    in_gen.saturating_sub(LayerTier::MODAL_OWNED_TOOLTIP_OFFSET),
                 )
             };
             DecodedLayerZ {
@@ -795,7 +854,7 @@ pub const fn decode_layer_z(packed: PackedZ) -> DecodedLayerZ {
                     tier,
                     generation: 0,
                     slot: LocalSlot::DragProxy,
-                    local_offset: z - LayerTier::TOP_MOST_DRAG_PROXY_BASE,
+                    local_offset: z.saturating_sub(LayerTier::TOP_MOST_DRAG_PROXY_BASE),
                 }
             }
         }
@@ -815,6 +874,20 @@ pub enum DismissPolicy {
     Manual = 2,
 }
 
+impl DismissPolicy {
+    /// 将原始 ABI 字节安全解码为 [`DismissPolicy`]；未知字节返回 `None`。
+    #[inline]
+    #[must_use]
+    pub const fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Auto),
+            1 => Some(Self::Hint),
+            2 => Some(Self::Manual),
+            _ => None,
+        }
+    }
+}
+
 /// `Esc` 退栈策略。
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -826,6 +899,20 @@ pub enum EscapePolicy {
     CloseSelf = 1,
     /// 强模态屏障：截断 `Esc` 向下穿透。
     StrongModal = 2,
+}
+
+impl EscapePolicy {
+    /// 将原始 ABI 字节安全解码为 [`EscapePolicy`]；未知字节返回 `None`。
+    #[inline]
+    #[must_use]
+    pub const fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Ignore),
+            1 => Some(Self::CloseSelf),
+            2 => Some(Self::StrongModal),
+            _ => None,
+        }
+    }
 }
 
 /// 声明式统一覆盖层规格（供 `view.overlay(key, LayerSpec)` 消费）。
@@ -1025,5 +1112,31 @@ mod tests {
             LayerDepth::from_packed(packed).as_u16_clamped(),
             packed.raw()
         );
+    }
+
+    #[test]
+    fn decode_layer_z_never_underflows_across_entire_u16_range() {
+        // 含哨兵间隙 1_000..=1_023 与顶部保留带 64_896..=65_535，均不得下溢 panic。
+        for z in 0..=u16::MAX {
+            let decoded = decode_layer_z(PackedZ(z));
+            if (1_000..=1_023).contains(&z) {
+                assert_eq!(decoded.tier, LayerTier::PageChrome);
+                assert_eq!(decoded.generation, 0);
+                assert_eq!(decoded.local_offset, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn pack_layer_z_rejects_nonzero_topmost_generation_and_enum_decoders_are_total() {
+        assert!(pack_layer_z(LayerTier::TopMost, 1, LocalSlot::DragProxy, 0).is_err());
+        assert!(pack_layer_z(LayerTier::TopMost, 1, LocalSlot::Tooltip, 0).is_err());
+
+        for v in 0..=u8::MAX {
+            assert_eq!(LayerTier::from_u8(v).is_some(), v <= 7);
+            assert_eq!(LocalSlot::from_u8(v).is_some(), v <= 9);
+            assert_eq!(DismissPolicy::from_u8(v).is_some(), v <= 2);
+            assert_eq!(EscapePolicy::from_u8(v).is_some(), v <= 2);
+        }
     }
 }

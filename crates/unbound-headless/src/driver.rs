@@ -102,13 +102,15 @@ impl TestApp {
     }
 
     /// 使用显式语义根 ID 创建会话。
+    ///
+    /// 非有限或负值视口尺寸会被安全归零，防止初始相机变换产生 `NaN`/`±Inf`。
     #[must_use]
     pub fn with_root(viewport: (f32, f32), root: u64) -> Self {
         Self {
             world: UiWorld::new(),
             router: Router::new(PointerConfig::default()),
             semantics: Semantics::new(root),
-            viewport: Vec2::new(viewport.0, viewport.1),
+            viewport: sanitize_viewport(viewport),
             zoom: 1.0,
             pan: Vec2::ZERO,
             focus: None,
@@ -122,8 +124,15 @@ impl TestApp {
     ///
     /// 在两次点击之间调用可避免路由器将其配对为双击，
     /// 或将两个合成事件隔离开到不同帧中。
+    /// 非有限或负增量会被忽略，保持逻辑时钟单调有限。
     pub fn advance(&mut self, seconds: f64) {
-        self.time += seconds;
+        if !seconds.is_finite() || seconds < 0.0 {
+            return;
+        }
+        let next = self.time + seconds;
+        if next.is_finite() {
+            self.time = next;
+        }
     }
 
     /// 当前逻辑时间（秒）。
@@ -138,10 +147,21 @@ impl TestApp {
         self.generation
     }
 
+    /// 有效缩放倍率：若 `zoom` 被外部改写为非有限或非正值，回退至 `1.0` 以避免除零。
+    #[inline]
+    fn effective_zoom(&self) -> f32 {
+        if self.zoom.is_finite() && self.zoom > 0.0 {
+            self.zoom
+        } else {
+            1.0
+        }
+    }
+
     /// 由 `zoom` 与 `pan` 隐含的相机锚点。
     #[must_use]
     pub fn anchor(&self) -> Vec2 {
-        self.viewport * 0.5 - self.pan / self.zoom
+        let zoom = self.effective_zoom();
+        self.viewport * 0.5 - self.pan / zoom
     }
 
     /// 将窗口位置映射为画布坐标。
@@ -150,37 +170,63 @@ impl TestApp {
     /// 因此逆变换为 `canvas = (screen - viewport / 2) / zoom + anchor`。
     #[must_use]
     pub fn screen_to_canvas(&self, screen: Vec2) -> Vec2 {
-        (screen - self.viewport * 0.5) / self.zoom + self.anchor()
+        let zoom = self.effective_zoom();
+        (screen - self.viewport * 0.5) / zoom + self.anchor()
     }
 
     /// 将画布坐标映射回窗口坐标。
     #[must_use]
     pub fn canvas_to_screen(&self, canvas: Vec2) -> Vec2 {
-        (canvas - self.anchor()) * self.zoom + self.viewport * 0.5
+        let zoom = self.effective_zoom();
+        (canvas - self.anchor()) * zoom + self.viewport * 0.5
     }
 
     /// 按窗口空间增量平移相机。
     ///
     /// 会在新的画布点位重新拾取悬停与光标：指针未动，但其下方的画布已移动。
-    ///
+    /// 非有限增量会被忽略，避免相机状态被 `NaN`/`±Inf` 污染。
     pub fn pan_by(&mut self, delta: Vec2) {
-        self.pan += delta;
+        if !is_finite_vec2(delta) {
+            return;
+        }
+        let next_pan = self.pan + delta;
+        if !is_finite_vec2(next_pan) {
+            return;
+        }
+        self.pan = next_pan;
         self.refresh_pointer();
     }
 
     /// 围绕窗口空间锚点缩放，保持锚点下的画布位置不变。
+    ///
+    /// 非有限或非正缩放因子、非有限锚点会被忽略，避免 `NaN` 污染相机状态。
     pub fn zoom_at(&mut self, anchor: Vec2, factor: f32) {
+        if !factor.is_finite() || factor <= 0.0 || !is_finite_vec2(anchor) {
+            return;
+        }
+        let current_zoom = self.effective_zoom();
+        let next_zoom = (current_zoom * factor).clamp(0.25, 8.0);
+        if !next_zoom.is_finite() || next_zoom <= 0.0 {
+            return;
+        }
         let before = self.screen_to_canvas(anchor);
-        self.zoom = (self.zoom * factor).clamp(0.25, 8.0);
-        let anchor_canvas = before - (anchor - self.viewport * 0.5) / self.zoom;
-        self.pan = (self.viewport * 0.5 - anchor_canvas) * self.zoom;
+        let anchor_canvas = before - (anchor - self.viewport * 0.5) / next_zoom;
+        let next_pan = (self.viewport * 0.5 - anchor_canvas) * next_zoom;
+        if !is_finite_vec2(next_pan) {
+            return;
+        }
+        self.zoom = next_zoom;
+        self.pan = next_pan;
         self.refresh_pointer();
     }
 
     /// 将指针移动到指定窗口位置并更新悬停状态。
     ///
-    /// 返回当前悬停的节点（如有）。
+    /// 返回当前悬停的节点（如有）。非有限坐标会被忽略。
     pub fn move_to(&mut self, screen: Vec2) -> Option<u64> {
+        if !is_finite_vec2(screen) {
+            return self.router.hover();
+        }
         self.pointer = Some(screen);
         self.router.pointer_move(self.screen_to_canvas(screen));
         self.router.hover()
@@ -226,6 +272,9 @@ impl TestApp {
     /// 查询指定窗口位置下的节点，不移动指针。
     #[must_use]
     pub fn pick(&self, screen: Vec2) -> Option<u64> {
+        if !is_finite_vec2(screen) {
+            return None;
+        }
         self.router
             .pick(self.screen_to_canvas(screen))
             .map(|region| region.node)
@@ -382,4 +431,24 @@ impl TestApp {
 #[must_use]
 pub fn node_key(node: NodeId) -> u64 {
     node.data().as_ffi()
+}
+
+#[inline]
+fn is_finite_vec2(v: Vec2) -> bool {
+    v.x.is_finite() && v.y.is_finite()
+}
+
+#[inline]
+fn sanitize_viewport(viewport: (f32, f32)) -> Vec2 {
+    let w = if viewport.0.is_finite() && viewport.0 >= 0.0 {
+        viewport.0
+    } else {
+        0.0
+    };
+    let h = if viewport.1.is_finite() && viewport.1 >= 0.0 {
+        viewport.1
+    } else {
+        0.0
+    };
+    Vec2::new(w, h)
 }

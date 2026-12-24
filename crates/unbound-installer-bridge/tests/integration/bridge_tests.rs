@@ -648,3 +648,116 @@ fn linux_per_machine_readonly_blocks_mutations_and_enter_refresh_debounces() {
     // 停留在同一页不再触发刷新。
     assert!(!bridge.poll_view_enter_refresh(&mut settings, &registry, 5000));
 }
+
+#[test]
+fn protocol_rejects_oversized_payloads_and_invalid_artifact_ids() {
+    use unbound_installer_bridge::protocol::{MAX_PROTOCOL_OPERATIONS, MAX_PROTOCOL_PAYLOAD_BYTES};
+
+    let oversized = " ".repeat(MAX_PROTOCOL_PAYLOAD_BYTES + 1);
+    assert!(matches!(
+        decode_query_response(&oversized),
+        Err(ProtocolError::InvalidJson(_))
+    ));
+    assert!(matches!(
+        decode_apply_result(&oversized),
+        Err(ProtocolError::InvalidJson(_))
+    ));
+
+    for bad_id in ["", "   ", "../evil", "a/b", "a\\b", "bad\nid", "bad\0id"] {
+        let query_json = format!(
+            r#"{{"protocol_version":1,"artifacts":[{{"id":{}}}]}}"#,
+            serde_json::to_string(bad_id).unwrap()
+        );
+        assert!(
+            matches!(
+                decode_query_response(&query_json),
+                Err(ProtocolError::InvalidJson(_))
+            ),
+            "bad_id {bad_id:?} must be rejected in query response"
+        );
+
+        let plan = ArtifactsApplyPlan::v1(vec![InstallArtifactOperation::new(
+            bad_id,
+            InstallArtifactAction::Enable,
+        )]);
+        assert!(
+            matches!(encode_apply_plan(&plan), Err(ProtocolError::InvalidJson(_))),
+            "bad_id {bad_id:?} must be rejected in apply plan"
+        );
+    }
+
+    let too_many_ops: Vec<_> = (0..=MAX_PROTOCOL_OPERATIONS)
+        .map(|i| {
+            InstallArtifactOperation::new(format!("ext.item.{i}"), InstallArtifactAction::Enable)
+        })
+        .collect();
+    let oversized_plan = ArtifactsApplyPlan::v1(too_many_ops);
+    assert!(matches!(
+        encode_apply_plan(&oversized_plan),
+        Err(ProtocolError::InvalidJson(_))
+    ));
+}
+
+#[test]
+fn default_backend_rejects_path_traversal_file_names_and_invalid_plan_ids() {
+    let dir = unique_test_dir("path_traversal");
+    fs::write(dir.join(".unbound-installer-receipt.json"), "{}").expect("write receipt");
+
+    for bad_name in ["../uninstall", "/bin/sh", "sub/uninstall", "", "a\0b"] {
+        let backend = DefaultInstallArtifactsBackend::for_install_dir(&dir)
+            .with_maintenance_stub_name(bad_name);
+        assert!(
+            backend
+                .query()
+                .expect("traversal stub name must not fail")
+                .is_none(),
+            "stub name {bad_name:?} must be rejected"
+        );
+
+        let backend_receipt =
+            DefaultInstallArtifactsBackend::for_install_dir(&dir).with_receipt_file_name(bad_name);
+        assert!(
+            backend_receipt
+                .query()
+                .expect("traversal receipt name must not fail")
+                .is_none(),
+            "receipt name {bad_name:?} must be rejected"
+        );
+    }
+
+    let backend = DefaultInstallArtifactsBackend::for_install_dir(&dir);
+    let bad_plan = ArtifactsApplyPlan::v1(vec![InstallArtifactOperation::new(
+        "../escape",
+        InstallArtifactAction::Enable,
+    )]);
+    assert!(matches!(
+        backend.apply(&bad_plan),
+        Err(InstallArtifactsError::InvalidPlan(_))
+    ));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn runtime_wait_idle_recovers_if_custom_backend_panics() {
+    struct PanickingBackend;
+    impl InstallArtifactsBackend for PanickingBackend {
+        fn query(&self) -> Result<Option<ArtifactsQueryResponse>, InstallArtifactsError> {
+            panic!("simulated backend panic");
+        }
+        fn apply(
+            &self,
+            _plan: &ArtifactsApplyPlan,
+        ) -> Result<ArtifactsApplyResult, InstallArtifactsError> {
+            panic!("simulated backend panic");
+        }
+    }
+
+    let runtime = InstallArtifactsRuntime::with_backend(Arc::new(PanickingBackend), None);
+    assert!(runtime.start_probe());
+    assert!(
+        runtime.wait_idle(Duration::from_secs(5)),
+        "in_flight_workers must be decremented on worker panic"
+    );
+    assert!(!runtime.is_busy());
+}

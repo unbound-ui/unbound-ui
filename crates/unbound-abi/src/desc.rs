@@ -112,13 +112,27 @@ impl Dim {
     }
 
     /// 若可解析，则基于确定的容器尺寸进行解析。
+    ///
+    /// 非有限输入（`NaN`/`±Inf`）或非有限计算结果一律返回 `None`，防止跨 ABI 畸形浮点污染布局。
     #[must_use]
     pub fn resolve(self, basis: Option<f32>) -> Option<f32> {
+        if !self.value.is_finite() {
+            return None;
+        }
         match self.kind() {
             DimUnit::Px => Some(self.value),
-            DimUnit::Percent => basis.map(|b| b * self.value / 100.0),
+            DimUnit::Percent => basis.and_then(|b| {
+                if !b.is_finite() {
+                    return None;
+                }
+                let resolved = b * (self.value / 100.0);
+                resolved.is_finite().then_some(resolved)
+            }),
             DimUnit::Fr => match basis {
-                Some(b) if self.value > 0.0 => Some(b / self.value),
+                Some(b) if b.is_finite() && self.value > 0.0 => {
+                    let resolved = b / self.value;
+                    resolved.is_finite().then_some(resolved)
+                }
                 _ => None,
             },
             DimUnit::Auto => None,
@@ -1230,6 +1244,22 @@ impl RawNodeDesc {
         self.has(NodeFlags::CLIP)
     }
 
+    /// 安全返回生效的显式列轨道切片（将跨 ABI 的 `grid_col_count` 夹紧在数组上限内）。
+    #[inline]
+    #[must_use]
+    pub fn grid_col_tracks(&self) -> &[Dim] {
+        let count = usize::from(self.grid_col_count).min(self.grid_cols.len());
+        &self.grid_cols[..count]
+    }
+
+    /// 安全返回生效的显式行轨道切片（将跨 ABI 的 `grid_row_count` 夹紧在数组上限内）。
+    #[inline]
+    #[must_use]
+    pub fn grid_row_tracks(&self) -> &[Dim] {
+        let count = usize::from(self.grid_row_count).min(self.grid_rows.len());
+        &self.grid_rows[..count]
+    }
+
     #[inline]
     #[must_use]
     pub fn is_interactive(&self) -> bool {
@@ -1477,6 +1507,41 @@ mod tests {
                 OUTLINE_Z_ELEVATED.as_u16_clamped() <= OUTLINE_Z_MAX.as_u16_clamped()
                     && OUTLINE_Z_MAX.as_u16_clamped() < 700
             );
+        }
+    }
+
+    #[test]
+    fn dim_resolve_rejects_non_finite_values_and_overflow() {
+        assert_eq!(Dim::px(f32::NAN).resolve(Some(100.0)), None);
+        assert_eq!(Dim::px(f32::INFINITY).resolve(Some(100.0)), None);
+        assert_eq!(Dim::percent(50.0).resolve(Some(f32::NAN)), None);
+        assert_eq!(Dim::percent(f32::MAX).resolve(Some(f32::MAX)), None);
+        assert_eq!(Dim::fr(f32::INFINITY).resolve(Some(100.0)), None);
+        assert_eq!(Dim::fr(f32::MIN_POSITIVE).resolve(Some(f32::MAX)), None);
+    }
+
+    #[test]
+    fn grid_track_slices_clamp_out_of_bounds_abi_counts() {
+        let desc = RawNodeDesc {
+            grid_col_count: u8::MAX,
+            grid_row_count: 99,
+            ..RawNodeDesc::default()
+        };
+        assert_eq!(desc.grid_col_tracks().len(), desc.grid_cols.len());
+        assert_eq!(desc.grid_row_tracks().len(), desc.grid_rows.len());
+    }
+
+    #[test]
+    fn all_u8_enum_decoders_handle_full_byte_range() {
+        for v in 0..=u8::MAX {
+            let _ = DimUnit::from_u8(v);
+            let _ = NodeTag::from_u8(v);
+            let _ = Display::from_u8(v);
+            let _ = FlexDirection::from_u8(v);
+            let _ = Align::from_u8(v);
+            let _ = Justify::from_u8(v);
+            let _ = Position::from_u8(v);
+            let _ = NodeCursorIcon::from_u8(v);
         }
     }
 }

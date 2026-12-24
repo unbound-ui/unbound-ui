@@ -13,19 +13,23 @@
 
 use std::collections::hash_map::RandomState;
 use std::fmt;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::hash::{BuildHasher, Hasher};
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::protocol::{
     ARTIFACTS_PROTOCOL_VERSION, ArtifactsApplyPlan, ArtifactsApplyResult, ArtifactsQueryResponse,
-    INSTALLER_RECEIPT_FILE_NAME, MAINTENANCE_STUB_FILE_NAME, ProtocolError, decode_apply_result,
-    decode_query_response, encode_apply_plan,
+    INSTALLER_RECEIPT_FILE_NAME, MAINTENANCE_STUB_FILE_NAME, MAX_PROTOCOL_OPERATIONS,
+    MAX_PROTOCOL_PAYLOAD_BYTES, ProtocolError, decode_apply_result, decode_query_response,
+    encode_apply_plan, is_valid_artifact_id,
 };
+
+/// 维护代理 `stderr` 摘要的最大保留字节数（8 KiB），防止失控日志撑爆 UI 状态内存。
+const MAX_STDERR_SUMMARY_BYTES: usize = 8 * 1024;
 
 /// Windows 无控制台窗口进程创建标志（纯常量，避免引入任何 Win32 FFI crate）。
 #[cfg(windows)]
@@ -188,9 +192,17 @@ impl DefaultInstallArtifactsBackend {
         self.temp_root.clone().unwrap_or_else(std::env::temp_dir)
     }
 
-    /// 解析收据文件路径与维护代理路径；若收据不存在（单次 `metadata()` 检查），立即返回 `None`。
+    /// 解析收据文件路径与维护代理路径；若文件名不安全或收据不存在（单次 `metadata()` 检查），立即返回 `None`。
     fn resolve_receipt_and_stub(&self) -> Option<(PathBuf, PathBuf)> {
+        if !is_safe_single_file_name(&self.receipt_file_name)
+            || !is_safe_single_file_name(&self.maintenance_stub_name)
+        {
+            return None;
+        }
         let install_dir = self.resolved_install_dir()?;
+        if install_dir.as_os_str().is_empty() {
+            return None;
+        }
         let receipt_path = install_dir.join(&self.receipt_file_name);
         // 严格执行单次 `metadata()` 快速判定：无收据时零子进程立即早退。
         let receipt_meta = fs::metadata(&receipt_path).ok()?;
@@ -231,6 +243,14 @@ impl InstallArtifactsBackend for DefaultInstallArtifactsBackend {
             return Ok(None);
         }
 
+        if output.stdout.len() > MAX_PROTOCOL_PAYLOAD_BYTES {
+            return Err(InstallArtifactsError::Protocol(ProtocolError::InvalidJson(
+                format!(
+                    "query stdout ({} bytes) exceeds limit {MAX_PROTOCOL_PAYLOAD_BYTES}",
+                    output.stdout.len()
+                ),
+            )));
+        }
         let stdout = String::from_utf8_lossy(&output.stdout);
         let trimmed = stdout.trim();
         if trimmed.is_empty() {
@@ -253,6 +273,21 @@ impl InstallArtifactsBackend for DefaultInstallArtifactsBackend {
         if plan.operations.is_empty() {
             return Err(InstallArtifactsError::InvalidPlan(
                 "apply plan must contain at least one operation".to_owned(),
+            ));
+        }
+        if plan.operations.len() > MAX_PROTOCOL_OPERATIONS {
+            return Err(InstallArtifactsError::InvalidPlan(format!(
+                "apply plan operations count {} exceeds limit {MAX_PROTOCOL_OPERATIONS}",
+                plan.operations.len()
+            )));
+        }
+        if plan
+            .operations
+            .iter()
+            .any(|op| !is_valid_artifact_id(&op.id))
+        {
+            return Err(InstallArtifactsError::InvalidPlan(
+                "apply plan contains invalid artifact id".to_owned(),
             ));
         }
 
@@ -285,29 +320,47 @@ impl InstallArtifactsBackend for DefaultInstallArtifactsBackend {
             .output()
             .map_err(|err| InstallArtifactsError::Io(err.to_string()))?;
 
-        // 优先回读 `--result-file`：即使维护代理因 `partial` / `elevation_cancelled` / `failed`
-        // 以非零状态码退出，仍可能已写出完整的结构化结果 JSON。
-        let parsed = match fs::read_to_string(&result_path) {
-            Ok(raw) if !raw.trim().is_empty() => {
+        // 优先回读 `--result-file`（受限读取防超大文件 OOM）：即使维护代理因 `partial` /
+        // `elevation_cancelled` / `failed` 以非零状态码退出，仍可能已写出完整的结构化结果 JSON。
+        let parsed = match read_bounded_to_string(&result_path, MAX_PROTOCOL_PAYLOAD_BYTES) {
+            Ok(Some(raw)) if !raw.trim().is_empty() => {
                 decode_apply_result(raw.trim()).map_err(Into::into)
             }
-            Ok(_) | Err(_) => {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let trimmed_stdout = stdout.trim();
-                if !trimmed_stdout.is_empty()
-                    && let Ok(result) = decode_apply_result(trimmed_stdout)
-                {
-                    Ok(result)
-                } else if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-                    Err(InstallArtifactsError::CommandFailed {
-                        exit_code: output.status.code(),
-                        stderr,
-                    })
+            Err(BoundedReadError::TooLarge) => {
+                Err(InstallArtifactsError::Protocol(ProtocolError::InvalidJson(
+                    format!("result file exceeds limit {MAX_PROTOCOL_PAYLOAD_BYTES} bytes"),
+                )))
+            }
+            Ok(_) | Err(BoundedReadError::Io) => {
+                if output.stdout.len() > MAX_PROTOCOL_PAYLOAD_BYTES {
+                    Err(InstallArtifactsError::Protocol(ProtocolError::InvalidJson(
+                        format!(
+                            "apply stdout ({} bytes) exceeds limit {MAX_PROTOCOL_PAYLOAD_BYTES}",
+                            output.stdout.len()
+                        ),
+                    )))
                 } else {
-                    Err(InstallArtifactsError::Io(
-                        "maintenance agent completed without writing a result payload".to_owned(),
-                    ))
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    let trimmed_stdout = stdout.trim();
+                    if !trimmed_stdout.is_empty()
+                        && let Ok(result) = decode_apply_result(trimmed_stdout)
+                    {
+                        Ok(result)
+                    } else if !output.status.success() {
+                        let stderr_full = String::from_utf8_lossy(&output.stderr);
+                        let stderr =
+                            truncate_utf8_bytes(stderr_full.trim(), MAX_STDERR_SUMMARY_BYTES)
+                                .to_owned();
+                        Err(InstallArtifactsError::CommandFailed {
+                            exit_code: output.status.code(),
+                            stderr,
+                        })
+                    } else {
+                        Err(InstallArtifactsError::Io(
+                            "maintenance agent completed without writing a result payload"
+                                .to_owned(),
+                        ))
+                    }
                 }
             }
         };
@@ -316,6 +369,60 @@ impl InstallArtifactsBackend for DefaultInstallArtifactsBackend {
         drop(temp_run_dir);
         parsed
     }
+}
+
+/// 校验文件名仅为单个普通路径组件（禁止空串、NUL、`..`、路径分隔符与绝对路径），
+/// 防止 `install_dir.join(name)` 发生路径遍历或根目录覆盖。
+fn is_safe_single_file_name(name: &str) -> bool {
+    if name.is_empty() || name.contains('\0') || name.contains('/') || name.contains('\\') {
+        return false;
+    }
+    let mut components = Path::new(name).components();
+    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
+}
+
+enum BoundedReadError {
+    TooLarge,
+    Io,
+}
+
+/// 受字节上限约束的文件文本读取：最多读取 `max_bytes + 1` 字节，超限即拒绝以防 OOM。
+fn read_bounded_to_string(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<Option<String>, BoundedReadError> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(BoundedReadError::Io),
+    };
+    let mut buf = Vec::new();
+    let limit = (max_bytes as u64).saturating_add(1);
+    file.take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|_| BoundedReadError::Io)?;
+    if buf.len() > max_bytes {
+        return Err(BoundedReadError::TooLarge);
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|_| BoundedReadError::Io)
+}
+
+/// 按 UTF-8 字符边界安全截断字符串，确保字节长度不超过 `max_bytes` 且绝不在多字节字符中间切分。
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = 0;
+    for (idx, ch) in s.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    s.get(..end).unwrap_or_default()
 }
 
 /// 构造维护代理子进程命令并在 Windows 启用无控制台窗口标志。
