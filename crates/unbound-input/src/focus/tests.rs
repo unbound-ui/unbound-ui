@@ -2,11 +2,14 @@
 
 use super::{
     ActivationPolicy, DefaultActionPolicy, DirectionalNavigationMode, EscapePolicy, F6Result,
-    FocusCause, FocusConfig, FocusId, FocusKey, FocusManager, FocusNode, FocusScope,
-    FocusTrapLevel, FocusTree, FocusVisualPolicy, KeyCapturePolicy, NavAction, NavState,
-    NavTopology, ReturnFocusEntry, RovingActivation, RovingKey, RovingOrientation, RovingPolicy,
-    ScopeId, TabNavigationMode, TextInputMode, TreeNavContext, TreeNavOp, VirtualCollectionKind,
-    derive_focus_id, derive_item_id, derive_scope_id, step_nav, step_nav_with_custom,
+    FocusCause, FocusConfig, FocusDirection, FocusId, FocusKey, FocusManager, FocusNode,
+    FocusScope, FocusTrap, FocusTrapLevel, FocusTree, FocusVisualPolicy, InputSourceKind,
+    KeyCapturePolicy, NavAction, NavState, NavTopology, ReturnFocusEntry, ReturnFocusOutcome,
+    RovingActivation, RovingKey, RovingOrientation, RovingPolicy, ScopeId, ScrollAxis, Spatial2D,
+    Spatial2DConfig, SpatialNeighbors, SpatialNode, TabNavigationMode, TextInputMode,
+    TreeNavContext, TreeNavOp, VirtualCollectionKind, derive_focus_id, derive_item_id,
+    derive_scope_id, find_spatial_2d_candidate, find_spatial_2d_candidate_by_vector, step_nav,
+    step_nav_spatial_2d, step_nav_with_custom,
 };
 
 const fn fid(raw: u64) -> FocusId {
@@ -2148,4 +2151,636 @@ fn step_nav_with_custom_passes_clamped_focus() {
     assert_eq!(seen_focus, Some(3));
     assert_eq!(outcome.focused_index, Some(3));
     assert!(!outcome.moved);
+}
+
+// =========================================================================
+// M1 #2884: 纯语义手柄导航、Spatial2D 空间寻路与嵌套 FocusTrap 记忆恢复
+// =========================================================================
+
+#[test]
+fn nav_action_semantic_cancel_tab_switch_and_scroll_axis() {
+    // 1. Cancel 在非空与空集合均输出 cancelled = true 且不移动焦点。
+    let non_empty_cancel = step_nav(
+        NavTopology::Linear {
+            orientation: RovingOrientation::Horizontal,
+            wrap: false,
+        },
+        NavState {
+            focused_index: Some(1),
+            selected_index: Some(0),
+            count: 3,
+            page_size: 2,
+        },
+        NavAction::Cancel,
+        RovingActivation::FollowFocus,
+        None,
+    );
+    assert!(non_empty_cancel.cancelled);
+    assert!(!non_empty_cancel.moved);
+    assert!(!non_empty_cancel.activated);
+    assert_eq!(non_empty_cancel.focused_index, Some(1));
+    assert_eq!(non_empty_cancel.selected_index, Some(0));
+
+    let empty_cancel = step_nav(
+        NavTopology::Linear {
+            orientation: RovingOrientation::Vertical,
+            wrap: false,
+        },
+        NavState::default(),
+        NavAction::Cancel,
+        RovingActivation::ManualActivate,
+        None,
+    );
+    assert!(empty_cancel.cancelled);
+    assert_eq!(empty_cancel.focused_index, None);
+
+    // 2. TabPrev / TabNext 在线性与网格拓扑均支持步进与回绕。
+    let next_tab = step_nav(
+        NavTopology::Linear {
+            orientation: RovingOrientation::Vertical,
+            wrap: true,
+        },
+        NavState {
+            focused_index: Some(2),
+            selected_index: Some(2),
+            count: 3,
+            page_size: 1,
+        },
+        NavAction::TabNext,
+        RovingActivation::FollowFocus,
+        None,
+    );
+    assert!(next_tab.moved);
+    assert_eq!(next_tab.focused_index, Some(0));
+    assert_eq!(next_tab.selected_index, Some(0));
+
+    let prev_tab = step_nav(
+        NavTopology::FixedGrid {
+            columns: 2,
+            wrap: true,
+        },
+        NavState {
+            focused_index: Some(0),
+            selected_index: None,
+            count: 4,
+            page_size: 2,
+        },
+        NavAction::TabPrev,
+        RovingActivation::ManualActivate,
+        None,
+    );
+    assert!(prev_tab.moved);
+    assert_eq!(prev_tab.focused_index, Some(3));
+    assert_eq!(prev_tab.selected_index, None);
+
+    // 3. ScrollAxis 支持 1D/2D、死区过滤与非有限值清洗。
+    let axis_2d = ScrollAxis::from_f32(0.5, -0.75);
+    assert_eq!(axis_2d, ScrollAxis::new(500, -750));
+    assert!((axis_2d.x() - 0.5).abs() < 1e-6);
+    assert!((axis_2d.y() + 0.75).abs() < 1e-6);
+    assert!(!axis_2d.is_zero());
+
+    let axis_1d = ScrollAxis::vertical(1.25);
+    assert_eq!(axis_1d, ScrollAxis::new(0, 1250));
+    let axis_h = ScrollAxis::horizontal(-0.25);
+    assert_eq!(axis_h, ScrollAxis::new(-250, 0));
+
+    let stick_dead = ScrollAxis::from_normalized_stick(0.1, -0.1, 0.2);
+    assert!(stick_dead.is_zero());
+    let stick_live = ScrollAxis::from_normalized_stick(1.0, 0.0, 0.2);
+    assert_eq!(stick_live, ScrollAxis::new(1000, 0));
+    let stick_nan = ScrollAxis::from_f32(f32::NAN, f32::INFINITY);
+    assert!(stick_nan.is_zero());
+
+    let scroll_outcome = step_nav(
+        NavTopology::Linear {
+            orientation: RovingOrientation::Vertical,
+            wrap: false,
+        },
+        NavState {
+            focused_index: Some(1),
+            selected_index: Some(1),
+            count: 4,
+            page_size: 2,
+        },
+        NavAction::ScrollAxis(axis_2d),
+        RovingActivation::ManualActivate,
+        None,
+    );
+    assert_eq!(scroll_outcome.scroll_axis, Some(axis_2d));
+    assert!(!scroll_outcome.moved);
+    assert!(!scroll_outcome.cancelled);
+
+    let zero_scroll_outcome = step_nav(
+        NavTopology::Linear {
+            orientation: RovingOrientation::Vertical,
+            wrap: false,
+        },
+        NavState::default(),
+        NavAction::ScrollAxis(ScrollAxis::ZERO),
+        RovingActivation::ManualActivate,
+        None,
+    );
+    assert_eq!(zero_scroll_outcome.scroll_axis, None);
+    assert!(NavAction::Cancel.is_cancel());
+    assert!(NavAction::TabPrev.is_tab_switch());
+    assert!(NavAction::TabNext.is_tab_switch());
+    assert_eq!(NavAction::ScrollAxis(axis_2d).scroll_axis(), Some(axis_2d));
+}
+
+#[test]
+fn input_source_kind_focus_ring_policy_and_manager_tracking() {
+    assert!(InputSourceKind::Keyboard.shows_focus_ring());
+    assert!(InputSourceKind::Gamepad.shows_focus_ring());
+    assert!(!InputSourceKind::Mouse.shows_focus_ring());
+    assert!(!InputSourceKind::Touch.shows_focus_ring());
+    assert!(InputSourceKind::Gamepad.is_gamepad());
+    assert!(InputSourceKind::Mouse.is_pointer());
+    assert!(InputSourceKind::Touch.is_pointer());
+    assert_eq!(
+        InputSourceKind::Gamepad.to_focus_cause(),
+        FocusCause::Gamepad
+    );
+
+    let tree = build_linear_tree(&[1, 2]);
+    let mut mgr = FocusManager::new(FocusConfig::default());
+
+    let ev = mgr
+        .request_focus_in_tree(&tree, fid(1), FocusCause::Gamepad)
+        .expect("gamepad focus should succeed");
+    assert_eq!(ev.cause, FocusCause::Gamepad);
+    assert_eq!(mgr.last_input_source(), InputSourceKind::Gamepad);
+    assert!(mgr.focus_visual(fid(1)).show_focus_ring);
+
+    // 切换为鼠标来源时，Auto 策略隐藏焦点环；切回手柄时恢复显示。
+    assert!(mgr.set_input_source(InputSourceKind::Mouse));
+    assert_eq!(mgr.last_input_source(), InputSourceKind::Mouse);
+    assert!(!mgr.focus_visual(fid(1)).show_focus_ring);
+
+    assert!(mgr.set_input_source(InputSourceKind::Touch));
+    assert!(!mgr.focus_visual(fid(1)).show_focus_ring);
+
+    assert!(mgr.set_input_source(InputSourceKind::Gamepad));
+    assert!(mgr.focus_visual(fid(1)).show_focus_ring);
+}
+
+#[test]
+fn spatial_2d_regular_grid_all_four_directions() {
+    // 3x3 常规网格：节点 1..=9
+    let mut nodes = Vec::new();
+    for row in 0..3_u64 {
+        for col in 0..3_u64 {
+            let id = fid(row * 3 + col + 1);
+            let rect = [col as f32 * 100.0, row as f32 * 60.0, 80.0, 40.0];
+            nodes.push(SpatialNode::new(id, rect));
+        }
+    }
+    let spatial = Spatial2D::default();
+    let center = &nodes[4]; // id = 5, (row=1, col=1)
+
+    assert_eq!(
+        spatial.find_next(center, FocusDirection::Up, &nodes),
+        Some(fid(2))
+    );
+    assert_eq!(
+        spatial.find_next(center, FocusDirection::Down, &nodes),
+        Some(fid(8))
+    );
+    assert_eq!(
+        spatial.find_next(center, FocusDirection::Left, &nodes),
+        Some(fid(4))
+    );
+    assert_eq!(
+        spatial.find_next(center, FocusDirection::Right, &nodes),
+        Some(fid(6))
+    );
+}
+
+#[test]
+fn spatial_2d_staggered_non_grid_hud_overlap_and_angle_cone() {
+    let origin = SpatialNode::new(fid(1), [0.0, 100.0, 80.0, 40.0]);
+    // 候选 2：侧轴（Y）有重叠，虽主轴稍远，应严格优于无重叠的候选 3。
+    let aligned_overlap = SpatialNode::new(fid(2), [180.0, 110.0, 80.0, 40.0]);
+    // 候选 3：主轴更近，但 Y 轴完全无重叠（错位偏下）。
+    let closer_no_overlap = SpatialNode::new(fid(3), [100.0, 180.0, 80.0, 40.0]);
+
+    let spatial = Spatial2D::default();
+    assert_eq!(
+        spatial.find_next(
+            &origin,
+            FocusDirection::Right,
+            &[closer_no_overlap, aligned_overlap]
+        ),
+        Some(fid(2))
+    );
+
+    // 仅剩无重叠错位候选时，角度更贴近方向轴者优先，超出角度锥者被过滤。
+    let gentle_stagger = SpatialNode::new(fid(10), [140.0, 160.0, 60.0, 30.0]);
+    let steep_outside_cone = SpatialNode::new(fid(11), [20.0, 500.0, 60.0, 30.0]);
+    let strict_spatial = Spatial2D::new(Spatial2DConfig {
+        min_direction_cos: 0.5,
+        ..Spatial2DConfig::default()
+    });
+    assert_eq!(
+        strict_spatial.find_next(&origin, FocusDirection::Right, &[steep_outside_cone]),
+        None
+    );
+    assert_eq!(
+        strict_spatial.find_next(
+            &origin,
+            FocusDirection::Right,
+            &[steep_outside_cone, gentle_stagger],
+        ),
+        Some(fid(10))
+    );
+}
+
+#[test]
+fn spatial_2d_boundary_no_target_and_invalid_rects() {
+    let top_left = SpatialNode::new(fid(1), [0.0, 0.0, 60.0, 40.0]);
+    let right_node = SpatialNode::new(fid(2), [100.0, 0.0, 60.0, 40.0]);
+    let nan_node = SpatialNode::new(fid(3), [f32::NAN, 0.0, 60.0, 40.0]);
+    let zero_node = SpatialNode::new(fid(4), [-80.0, 0.0, 0.0, 40.0]);
+
+    let spatial = Spatial2D::default();
+    let all = [top_left, right_node, nan_node, zero_node];
+
+    assert_eq!(
+        spatial.find_next(&top_left, FocusDirection::Left, &all),
+        None
+    );
+    assert_eq!(spatial.find_next(&top_left, FocusDirection::Up, &all), None);
+    assert_eq!(
+        spatial.find_next(&right_node, FocusDirection::Right, &all),
+        None
+    );
+    assert_eq!(
+        spatial.find_next(&top_left, FocusDirection::Right, &all),
+        Some(fid(2))
+    );
+    assert_eq!(
+        spatial.find_next(&nan_node, FocusDirection::Right, &all),
+        None
+    );
+}
+
+#[test]
+fn spatial_2d_tie_breaking_is_deterministic_and_order_independent() {
+    // 源节点中心 (40, 120)，两个对称候选分别位于 (140, 60) 与 (140, 180)，
+    // 相对源节点向右的几何距离、重叠与角度完全相等，按 FocusId::raw() 升序确定性决胜。
+    let origin = SpatialNode::new(fid(1), [0.0, 100.0, 80.0, 40.0]);
+    let low_id = SpatialNode::new(fid(10), [100.0, 40.0, 80.0, 40.0]);
+    let high_id = SpatialNode::new(fid(20), [100.0, 160.0, 80.0, 40.0]);
+
+    let config = Spatial2DConfig::default();
+    let res_a =
+        find_spatial_2d_candidate(&origin, FocusDirection::Right, &[low_id, high_id], config);
+    let res_b =
+        find_spatial_2d_candidate(&origin, FocusDirection::Right, &[high_id, low_id], config);
+    assert_eq!(res_a, Some(fid(10)));
+    assert_eq!(res_b, Some(fid(10)));
+}
+
+#[test]
+fn spatial_2d_explicit_neighbor_override_and_fallback() {
+    // 显式邻居覆写可直接指向任意合法目标（例如跨区快捷键回绕），缺失时回退几何寻路。
+    let origin = SpatialNode::new(fid(1), [0.0, 0.0, 60.0, 40.0]).with_neighbors(
+        SpatialNeighbors::new()
+            .with_right(fid(99))
+            .with_left(fid(404)),
+    );
+    let geo_right = SpatialNode::new(fid(2), [80.0, 0.0, 60.0, 40.0]);
+    let explicit_far = SpatialNode::new(fid(99), [400.0, 300.0, 60.0, 40.0]);
+    let geo_left = SpatialNode::new(fid(3), [-100.0, 0.0, 60.0, 40.0]);
+
+    let spatial = Spatial2D::default();
+    let all = [origin, geo_right, explicit_far, geo_left];
+    assert_eq!(
+        spatial.find_next(&origin, FocusDirection::Right, &all),
+        Some(fid(99))
+    );
+    // 左向显式邻居 404 不在候选中，自动回退至几何左侧候选 3。
+    assert_eq!(
+        spatial.find_next(&origin, FocusDirection::Left, &all),
+        Some(fid(3))
+    );
+}
+
+#[test]
+fn spatial_2d_analog_vector_and_step_nav_spatial_2d() {
+    let nodes = [
+        SpatialNode::new(fid(1), [0.0, 0.0, 50.0, 50.0]),
+        SpatialNode::new(fid(2), [100.0, 0.0, 50.0, 50.0]),
+        SpatialNode::new(fid(3), [0.0, 100.0, 50.0, 50.0]),
+        SpatialNode::new(fid(4), [100.0, 100.0, 50.0, 50.0]),
+    ];
+    let config = Spatial2DConfig::default();
+
+    // 左摇杆对角向量 (1, 1) 精准命中右下节点 4；零向量或 NaN 返回 None。
+    assert_eq!(
+        find_spatial_2d_candidate_by_vector(&nodes[0], [1.0, 1.0], &nodes, config),
+        Some(fid(4))
+    );
+    assert_eq!(
+        find_spatial_2d_candidate_by_vector(&nodes[0], [0.0, 0.0], &nodes, config),
+        None,
+    );
+    assert_eq!(
+        find_spatial_2d_candidate_by_vector(&nodes[0], [f32::NAN, 1.0], &nodes, config),
+        None
+    );
+
+    // step_nav_spatial_2d 与 NavTopology::Spatial2D 状态机集成。
+    let right = step_nav_spatial_2d(
+        NavState {
+            focused_index: Some(0),
+            selected_index: None,
+            count: nodes.len(),
+            page_size: 2,
+        },
+        NavAction::Right,
+        RovingActivation::FollowFocus,
+        &nodes,
+        Spatial2D::default(),
+    );
+    assert!(right.moved);
+    assert_eq!(right.focused_index, Some(1));
+    assert_eq!(right.selected_index, Some(1));
+
+    let down = step_nav_spatial_2d(
+        NavState {
+            focused_index: right.focused_index,
+            selected_index: right.selected_index,
+            count: nodes.len(),
+            page_size: 2,
+        },
+        NavAction::Down,
+        RovingActivation::ManualActivate,
+        &nodes,
+        Spatial2D::default(),
+    );
+    assert!(down.moved);
+    assert_eq!(down.focused_index, Some(3));
+    assert_eq!(down.selected_index, Some(1));
+}
+
+#[test]
+fn focus_manager_handle_spatial_2d_respects_modal_trap_and_gamepad_source() {
+    let mut tree = FocusTree::new();
+    tree.begin_scope(
+        FocusScope::new(sid(100)).with_directional_navigation(DirectionalNavigationMode::enabled()),
+    );
+    tree.push_node(FocusNode::new(fid(1)));
+    tree.begin_scope(
+        FocusScope::new(sid(200)).with_directional_navigation(DirectionalNavigationMode::enabled()),
+    );
+    tree.push_node(FocusNode::new(fid(2)));
+    tree.push_node(FocusNode::new(fid(3)));
+    tree.end_scope();
+    tree.end_scope();
+
+    let nodes = [
+        SpatialNode::new(fid(1), [0.0, 0.0, 60.0, 40.0]),
+        SpatialNode::new(fid(2), [100.0, 0.0, 60.0, 40.0]),
+        SpatialNode::new(fid(3), [200.0, 0.0, 60.0, 40.0]),
+    ];
+
+    let mut mgr = FocusManager::default();
+    mgr.enter_focus_trap(
+        &tree,
+        FocusTrap::modal(sid(200)).with_initial_focus(fid(2)),
+        FocusCause::Gamepad,
+    );
+    assert_eq!(mgr.focused(), Some(fid(2)));
+
+    // 向左的 fid(1) 位于模态陷阱之外，禁止跳出。
+    assert_eq!(
+        mgr.handle_spatial_2d(
+            &tree,
+            FocusDirection::Left,
+            &nodes,
+            Spatial2D::default(),
+            InputSourceKind::Gamepad,
+        ),
+        None
+    );
+    // 向右的 fid(3) 位于模态陷阱内，正常跳焦并维持手柄来源与焦点环。
+    let moved = mgr
+        .handle_spatial_2d(
+            &tree,
+            FocusDirection::Right,
+            &nodes,
+            Spatial2D::default(),
+            InputSourceKind::Gamepad,
+        )
+        .expect("should move to fid(3) inside modal");
+    assert_eq!(moved.to, Some(fid(3)));
+    assert_eq!(moved.cause, FocusCause::Gamepad);
+    assert_eq!(mgr.last_input_source(), InputSourceKind::Gamepad);
+    assert!(mgr.focus_visual(fid(3)).show_focus_ring);
+}
+
+#[test]
+fn focus_trap_nested_modal_and_popup_push_pop_exact_restore() {
+    let mut tree = FocusTree::new();
+    tree.push_node(FocusNode::new(fid(1)));
+    tree.push_node(FocusNode::new(fid(2)));
+    tree.begin_scope(FocusScope::new(sid(10)).with_navigation(TabNavigationMode::Cycle));
+    tree.push_node(FocusNode::new(fid(11)));
+    tree.push_node(FocusNode::new(fid(12)));
+    tree.end_scope();
+    tree.begin_scope(FocusScope::new(sid(20)).with_navigation(TabNavigationMode::Cycle));
+    tree.push_node(FocusNode::new(fid(21)));
+    tree.push_node(FocusNode::new(fid(22)));
+    tree.end_scope();
+    tree.begin_scope(FocusScope::new(sid(30)));
+    tree.push_node(FocusNode::new(fid(31)));
+    tree.end_scope();
+
+    let mut mgr = FocusManager::default();
+    mgr.request_focus_in_tree(&tree, fid(2), FocusCause::Gamepad);
+    assert!(mgr.visual_active());
+
+    // 压入 Modal 1 -> 焦点捕获至 fid(11)，Tab 严格限制在 Modal 1 内。
+    let c1 = mgr
+        .enter_focus_trap(&tree, FocusTrap::modal(sid(10)), FocusCause::Gamepad)
+        .expect("modal 1 should capture focus");
+    assert_eq!(c1.to, Some(fid(11)));
+    let tab1 = mgr
+        .handle_key(&tree, FocusKey::Tab)
+        .expect("tab in modal 1");
+    assert_eq!(tab1.to, Some(fid(12)));
+
+    // 嵌套压入 Modal 2（指定初始焦点 fid(22)）。
+    let c2 = mgr
+        .enter_focus_trap(
+            &tree,
+            FocusTrap::modal(sid(20)).with_initial_focus(fid(22)),
+            FocusCause::Gamepad,
+        )
+        .expect("modal 2 should capture initial focus");
+    assert_eq!(c2.to, Some(fid(22)));
+
+    // 在 Modal 2 之上再压入轻关闭 Popup 3。
+    let c3 = mgr
+        .enter_focus_trap(
+            &tree,
+            FocusTrap::light_dismiss(sid(30)),
+            FocusCause::Gamepad,
+        )
+        .expect("popup 3 should capture focus");
+    assert_eq!(c3.to, Some(fid(31)));
+
+    // 依次退栈：Popup 3 -> Modal 2 (fid(22)) -> Modal 1 (fid(12)) -> Base (fid(2))。
+    let r3 = mgr
+        .exit_top_focus_trap(&tree, false)
+        .expect("popup 3 exit report");
+    assert_eq!(r3.overlay_scope, sid(30));
+    assert_eq!(r3.outcome, ReturnFocusOutcome::Exact(fid(22)));
+    assert_eq!(mgr.focused(), Some(fid(22)));
+
+    let r2 = mgr
+        .exit_top_focus_trap(&tree, false)
+        .expect("modal 2 exit report");
+    assert_eq!(r2.overlay_scope, sid(20));
+    assert_eq!(r2.outcome, ReturnFocusOutcome::Exact(fid(12)));
+    assert_eq!(mgr.focused(), Some(fid(12)));
+
+    let r1 = mgr
+        .exit_top_focus_trap(&tree, false)
+        .expect("modal 1 exit report");
+    assert_eq!(r1.overlay_scope, sid(10));
+    assert_eq!(r1.outcome, ReturnFocusOutcome::Exact(fid(2)));
+    assert_eq!(mgr.focused(), Some(fid(2)));
+    assert!(mgr.focus_visual(fid(2)).show_focus_ring);
+    assert!(mgr.trap_stack().is_empty());
+    assert!(mgr.return_focus_stack().is_empty());
+}
+
+#[test]
+fn focus_trap_destroyed_target_and_direct_scope_recovers_nearest_ancestor() {
+    // Frame 1: ROOT -> ScopeA(100) -> [fid(101), SubScopeB(110) -> fid(111)], Modal(200) -> fid(201)
+    let mut tree1 = FocusTree::new();
+    tree1.push_node(FocusNode::new(fid(1)));
+    tree1.begin_scope(FocusScope::new(sid(100)));
+    tree1.push_node(FocusNode::new(fid(101)));
+    tree1.begin_scope(FocusScope::new(sid(110)));
+    tree1.push_node(FocusNode::new(fid(111)));
+    tree1.end_scope();
+    tree1.end_scope();
+    tree1.begin_scope(FocusScope::new(sid(200)));
+    tree1.push_node(FocusNode::new(fid(201)));
+    tree1.end_scope();
+
+    let mut mgr = FocusManager::default();
+    mgr.request_focus_in_tree(&tree1, fid(111), FocusCause::Keyboard);
+    mgr.enter_focus_trap(&tree1, FocusTrap::modal(sid(200)), FocusCause::Keyboard);
+    assert_eq!(mgr.focused(), Some(fid(201)));
+
+    // Frame 2: 原目标 fid(111) 与其直接作用域 SubScopeB(110) 均已销毁，仅祖父域 ScopeA(100) 存活。
+    let mut tree2 = FocusTree::new();
+    tree2.push_node(FocusNode::new(fid(1)));
+    tree2.begin_scope(FocusScope::new(sid(100)));
+    tree2.push_node(FocusNode::new(fid(101)));
+    tree2.end_scope();
+
+    let report = mgr
+        .exit_focus_trap(&tree2, sid(200), false)
+        .expect("should return fallback report");
+    assert_eq!(
+        report.outcome,
+        ReturnFocusOutcome::NearestAncestor {
+            scope: sid(100),
+            target: fid(101),
+        }
+    );
+    assert_eq!(mgr.focused(), Some(fid(101)));
+}
+
+#[test]
+fn focus_trap_nested_modal_destroyed_outer_target_stays_within_outer_modal() {
+    let mut tree1 = FocusTree::new();
+    tree1.push_node(FocusNode::new(fid(1)));
+    tree1.begin_scope(FocusScope::new(sid(10)));
+    tree1.push_node(FocusNode::new(fid(11)));
+    tree1.push_node(FocusNode::new(fid(12)));
+    tree1.end_scope();
+    tree1.begin_scope(FocusScope::new(sid(20)));
+    tree1.push_node(FocusNode::new(fid(21)));
+    tree1.end_scope();
+
+    let mut mgr = FocusManager::default();
+    mgr.request_focus_in_tree(&tree1, fid(1), FocusCause::Gamepad);
+    mgr.enter_focus_trap(&tree1, FocusTrap::modal(sid(10)), FocusCause::Gamepad);
+    assert_eq!(mgr.focused(), Some(fid(11)));
+    mgr.enter_focus_trap(&tree1, FocusTrap::modal(sid(20)), FocusCause::Gamepad);
+    assert_eq!(mgr.focused(), Some(fid(21)));
+
+    // 内层 Modal 2 关闭前，外层 Modal 1 原先聚焦的 fid(11) 已被销毁，仅剩 fid(12)。
+    let mut tree2 = FocusTree::new();
+    tree2.push_node(FocusNode::new(fid(1)));
+    tree2.begin_scope(FocusScope::new(sid(10)));
+    tree2.push_node(FocusNode::new(fid(12)));
+    tree2.end_scope();
+
+    let report = mgr
+        .exit_focus_trap(&tree2, sid(20), false)
+        .expect("modal 2 exit report");
+    assert_eq!(
+        report.outcome,
+        ReturnFocusOutcome::NearestAncestor {
+            scope: sid(10),
+            target: fid(12),
+        }
+    );
+    assert_eq!(mgr.focused(), Some(fid(12)));
+    assert_eq!(mgr.active_modal_scope(), Some(sid(10)));
+}
+
+#[test]
+fn focus_trap_destroyed_target_and_ancestors_falls_back_to_default_or_cleared() {
+    let mut tree1 = FocusTree::new();
+    tree1.push_node(FocusNode::new(fid(1)));
+    tree1.begin_scope(FocusScope::new(sid(100)));
+    tree1.push_node(FocusNode::new(fid(101)));
+    tree1.end_scope();
+    tree1.begin_scope(FocusScope::new(sid(200)));
+    tree1.push_node(FocusNode::new(fid(201)));
+    tree1.end_scope();
+
+    let mut mgr = FocusManager::default();
+    mgr.request_focus_in_tree(&tree1, fid(101), FocusCause::Keyboard);
+    mgr.enter_focus_trap(&tree1, FocusTrap::modal(sid(200)), FocusCause::Keyboard);
+
+    // 原节点与 ScopeA(100) 全部销毁，应回退至根作用域默认焦点 fid(1)。
+    let mut tree2 = FocusTree::new();
+    tree2.push_node(FocusNode::new(fid(1)));
+
+    let report = mgr
+        .exit_focus_trap(&tree2, sid(200), false)
+        .expect("default fallback report");
+    assert_eq!(report.outcome, ReturnFocusOutcome::DefaultFallback(fid(1)));
+    assert_eq!(mgr.focused(), Some(fid(1)));
+
+    // skip_restore = true 时仅出栈不覆盖当前焦点。
+    mgr.enter_focus_trap(
+        &tree1,
+        FocusTrap::light_dismiss(sid(200)),
+        FocusCause::Pointer,
+    );
+    let skipped = mgr
+        .exit_focus_trap(&tree1, sid(200), true)
+        .expect("skipped report");
+    assert_eq!(skipped.outcome, ReturnFocusOutcome::Skipped);
+    assert_eq!(skipped.changed, None);
+
+    // 整树无任何可聚焦节点时，合法清焦并返回 Cleared。
+    mgr.request_focus_in_tree(&tree1, fid(1), FocusCause::Keyboard);
+    mgr.enter_focus_trap(&tree1, FocusTrap::modal(sid(200)), FocusCause::Keyboard);
+    let empty_tree = FocusTree::new();
+    let cleared = mgr
+        .exit_focus_trap(&empty_tree, sid(200), false)
+        .expect("cleared report");
+    assert_eq!(cleared.outcome, ReturnFocusOutcome::Cleared);
+    assert_eq!(mgr.focused(), None);
 }
