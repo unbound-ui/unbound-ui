@@ -845,7 +845,9 @@ impl OverlayMotionRuntime {
                     newly_started_or_recovered = true;
                 }
                 entry.live_mounted = true;
-                entry.ghost_captured = false;
+                if was_non_live || was_exiting {
+                    entry.ghost_captured = false;
+                }
                 entry.panel_rect = panel_rect;
                 entry.parent_clip_rect = parent_clip_rect;
                 entry.edge = edge;
