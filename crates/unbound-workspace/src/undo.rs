@@ -184,11 +184,11 @@ mod tests {
         assert_eq!(undone1.as_ref(), Some(&s3));
         assert_eq!(stack.undo_entries(), &[s1.clone(), s2.clone()]);
         let expected_redo_1 = sample_snapshot(10, TopologyChangeKind::ResizeCommit);
-        assert_eq!(stack.redo_entries(), &[expected_redo_1.clone()]);
+        assert_eq!(stack.redo_entries(), std::slice::from_ref(&expected_redo_1));
 
         let undone2 = stack.undo(sample_root(20), NodeId::new(20));
         assert_eq!(undone2.as_ref(), Some(&s2));
-        assert_eq!(stack.undo_entries(), &[s1.clone()]);
+        assert_eq!(stack.undo_entries(), std::slice::from_ref(&s1));
         let expected_redo_2 = sample_snapshot(20, TopologyChangeKind::DockWithinWindow);
         assert_eq!(
             stack.redo_entries(),

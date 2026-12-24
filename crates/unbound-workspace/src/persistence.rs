@@ -13,7 +13,7 @@ use crate::error::WorkspaceError;
 use crate::history::{ClosedTabHistory, PersistedClosedHistory};
 use crate::id::{ContentId, NodeId, WindowId};
 use crate::policy::WorkspacePolicy;
-use crate::tree::{LayoutNode, TabSlot, TabSlotKind, normalize_tree};
+use crate::tree::{LayoutNode, MAX_LAYOUT_TREE_DEPTH, TabSlot, TabSlotKind, normalize_tree};
 use crate::workspace::Workspace;
 
 /// 当前支持的工作区会话快照协议版本号。
@@ -134,14 +134,9 @@ pub fn clamp_window_to_work_areas(
     geometry: &WindowGeometrySnapshot,
     monitors: &[WorkAreaRect],
 ) -> WindowGeometrySnapshot {
-    let valid_monitors: Vec<WorkAreaRect> = monitors
-        .iter()
-        .copied()
-        .filter(|rect| rect.is_valid())
-        .collect();
-    if valid_monitors.is_empty() {
+    let Some(primary_monitor) = monitors.iter().copied().find(|rect| rect.is_valid()) else {
         return geometry.clone();
-    }
+    };
 
     let mut bounds = geometry.normal_bounds;
     if bounds.width <= 0 {
@@ -151,7 +146,7 @@ pub fn clamp_window_to_work_areas(
         bounds.height = FALLBACK_WINDOW_HEIGHT;
     }
 
-    if has_sufficient_titlebar_visibility(bounds, &valid_monitors) {
+    if has_sufficient_titlebar_visibility(bounds, monitors) {
         return WindowGeometrySnapshot {
             normal_bounds: bounds,
             is_maximized: geometry.is_maximized,
@@ -161,14 +156,20 @@ pub fn clamp_window_to_work_areas(
     }
 
     // 优先选择与窗口主体交集面积最大的可见显示器；若全部无交集（如外接屏拔出），拉回主屏（首个有效显示器）。
-    let target = valid_monitors
-        .iter()
-        .copied()
-        .max_by_key(|mon| bounds.intersection_area(*mon))
-        .filter(|mon| bounds.intersection_area(*mon) > 0)
-        .unwrap_or(valid_monitors[0]);
+    let mut best_target = primary_monitor;
+    let mut best_area: i64 = 0;
+    for &mon in monitors {
+        if !mon.is_valid() {
+            continue;
+        }
+        let area = bounds.intersection_area(mon);
+        if area > best_area {
+            best_area = area;
+            best_target = mon;
+        }
+    }
 
-    let clamped_bounds = clamp_rect_into_monitor(bounds, target);
+    let clamped_bounds = clamp_rect_into_monitor(bounds, best_target);
 
     WindowGeometrySnapshot {
         normal_bounds: clamped_bounds,
@@ -186,13 +187,17 @@ fn has_sufficient_titlebar_visibility(bounds: WorkAreaRect, monitors: &[WorkArea
 
     let titlebar_rect = WorkAreaRect::new(bounds.x, bounds.y, bounds.width, titlebar_height);
 
-    monitors.iter().any(|&mon| {
-        let top_within_monitor =
-            i64::from(bounds.y) >= i64::from(mon.y) && i64::from(bounds.y) < mon.bottom();
-        top_within_monitor
-            && titlebar_rect.overlap_width(mon) >= min_visible_width
-            && titlebar_rect.overlap_height(mon) >= min_visible_height
-    })
+    monitors
+        .iter()
+        .copied()
+        .filter(|rect| rect.is_valid())
+        .any(|mon| {
+            let top_within_monitor =
+                i64::from(bounds.y) >= i64::from(mon.y) && i64::from(bounds.y) < mon.bottom();
+            top_within_monitor
+                && titlebar_rect.overlap_width(mon) >= min_visible_width
+                && titlebar_rect.overlap_height(mon) >= min_visible_height
+        })
 }
 
 /// 将矩形尺寸与位置钳制进目标显示器工作区内部。
@@ -507,6 +512,17 @@ pub(crate) fn prune_layout_slots(
     node: LayoutNode,
     should_remove: &mut impl FnMut(ContentId) -> bool,
 ) -> Option<LayoutNode> {
+    prune_layout_slots_inner(node, should_remove, 0)
+}
+
+fn prune_layout_slots_inner(
+    node: LayoutNode,
+    should_remove: &mut impl FnMut(ContentId) -> bool,
+    depth: usize,
+) -> Option<LayoutNode> {
+    if depth > MAX_LAYOUT_TREE_DEPTH {
+        return None;
+    }
     match node {
         LayoutNode::TabGroup(mut group) => {
             let mut kept_slots = Vec::with_capacity(group.slots.len());
@@ -518,7 +534,9 @@ pub(crate) fn prune_layout_slots(
                         }
                     }
                     TabSlotKind::Nested(sub) => {
-                        if let Some(pruned_sub) = prune_layout_slots(*sub, should_remove) {
+                        if let Some(pruned_sub) =
+                            prune_layout_slots_inner(*sub, should_remove, depth + 1)
+                        {
                             kept_slots.push(TabSlot {
                                 id: slot.id,
                                 pinned: slot.pinned,
@@ -550,7 +568,9 @@ pub(crate) fn prune_layout_slots(
 
             for (idx, child) in split.children.into_iter().enumerate() {
                 let weight = split.weights.get(idx).copied().unwrap_or(1.0);
-                if let Some(pruned_child) = prune_layout_slots(child, should_remove) {
+                if let Some(pruned_child) =
+                    prune_layout_slots_inner(child, should_remove, depth + 1)
+                {
                     kept_children.push(pruned_child);
                     kept_weights.push(weight);
                 }

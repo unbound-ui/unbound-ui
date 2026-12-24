@@ -1392,13 +1392,15 @@ impl SettingsViewState {
 
     /// 推进聚焦脉冲动画时钟；若脉冲自然结束且对应当前高亮项，一并清除 `highlighted_item_id`。
     pub fn tick_focus_pulse(&mut self, dt_secs: f32) -> bool {
-        let target_before = self.focus_pulse.target_id().map(str::to_owned);
+        if !dt_secs.is_finite() || dt_secs < 0.0 {
+            return self.focus_pulse.is_active();
+        }
+        let target_matches_highlight = self
+            .focus_pulse
+            .target_id()
+            .is_some_and(|target| self.highlighted_item_id.as_deref() == Some(target));
         let still_active = self.focus_pulse.tick(dt_secs);
-        if !still_active
-            && !self.focus_pulse.is_armed()
-            && let Some(dismissed) = target_before
-            && self.highlighted_item_id.as_deref() == Some(dismissed.as_str())
-        {
+        if !still_active && !self.focus_pulse.is_armed() && target_matches_highlight {
             self.highlighted_item_id = None;
         }
         still_active
@@ -2267,7 +2269,11 @@ pub fn apply_event(
         }
         SettingsEvent::InputAndSearchChanged(section) => {
             let mut sanitized = section.clone();
-            sanitized.wheel_scroll_multiplier = sanitized.wheel_scroll_multiplier.clamp(0.25, 5.0);
+            sanitized.wheel_scroll_multiplier = if sanitized.wheel_scroll_multiplier.is_finite() {
+                sanitized.wheel_scroll_multiplier.clamp(0.25, 5.0)
+            } else {
+                1.0
+            };
             sanitized.mouse_drag_threshold_px = sanitized.mouse_drag_threshold_px.clamp(1, 32);
             sanitized.drag_guard = sanitized.drag_guard.sanitized();
             sanitized.single_click_cooldown_ms = sanitized.single_click_cooldown_ms.min(1000);

@@ -1786,8 +1786,38 @@ fn builtin_item(
     }
 }
 
-/// 为八大内置模块构建标准描述符与完整五语种搜索元数据（供默认注册表与复合模块搜索聚合复用）。
+/// 返回内置模块只读缓存描述符引用（进程内按模块惰性初始化一次，零重复分配，线程安全）。
+pub(crate) fn builtin_module_descriptor_ref(
+    module: BuiltinSettingsModule,
+) -> &'static SettingsModuleDescriptor {
+    static CACHE: [std::sync::OnceLock<SettingsModuleDescriptor>; 15] =
+        [const { std::sync::OnceLock::new() }; 15];
+    let idx = match module {
+        BuiltinSettingsModule::Appearance => 0,
+        BuiltinSettingsModule::Background => 1,
+        BuiltinSettingsModule::Display => 2,
+        BuiltinSettingsModule::Language => 3,
+        BuiltinSettingsModule::Workspace => 4,
+        BuiltinSettingsModule::InputAndSearch => 5,
+        BuiltinSettingsModule::Shortcuts => 6,
+        BuiltinSettingsModule::Network => 7,
+        BuiltinSettingsModule::Updates => 8,
+        BuiltinSettingsModule::PromptsAndBehavior => 9,
+        BuiltinSettingsModule::Storage => 10,
+        BuiltinSettingsModule::Diagnostics => 11,
+        BuiltinSettingsModule::Mcp => 12,
+        BuiltinSettingsModule::SystemAndPermissions => 13,
+        BuiltinSettingsModule::Installation => 14,
+    };
+    CACHE[idx].get_or_init(|| build_builtin_module_descriptor(module))
+}
+
+/// 为内置模块构建标准描述符与完整多语种搜索元数据（供默认注册表与复合模块搜索聚合复用）。
 pub(crate) fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDescriptor {
+    builtin_module_descriptor_ref(module).clone()
+}
+
+fn build_builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDescriptor {
     match module {
         BuiltinSettingsModule::Appearance => SettingsModuleDescriptor {
             id: SettingsModuleId::Builtin(module),

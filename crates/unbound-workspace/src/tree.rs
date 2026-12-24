@@ -11,6 +11,9 @@ use crate::policy::WorkspacePolicy;
 /// 权重归一化总和校验容差。
 pub const WEIGHT_SUM_EPSILON: f64 = 1e-6;
 
+/// 布局树允许的最大结构递归深度（含 `Split` 与 `Nested` 叠加），防止畸形输入触发栈溢出。
+pub const MAX_LAYOUT_TREE_DEPTH: usize = 64;
+
 /// 分屏方向（主轴排布方向）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SplitOrientation {
@@ -262,9 +265,28 @@ impl TabSlot {
     /// - 普通 `Page` 槽位直接以 `is_singleton(cid)` 判定；
     /// - `Nested` 嵌套工作台递归展开全部叶子 `ContentId`，非空且全部为单例时返回 `true`。
     pub fn is_all_singletons(&self, is_singleton: impl Fn(ContentId) -> bool) -> bool {
-        let mut content_ids = Vec::new();
-        self.collect_content_ids(&mut content_ids);
-        !content_ids.is_empty() && content_ids.into_iter().all(is_singleton)
+        let mut found_any = false;
+        self.all_singletons_inner(&is_singleton, &mut found_any, 0) && found_any
+    }
+
+    fn all_singletons_inner(
+        &self,
+        is_singleton: &impl Fn(ContentId) -> bool,
+        found_any: &mut bool,
+        depth: usize,
+    ) -> bool {
+        if depth > MAX_LAYOUT_TREE_DEPTH {
+            return false;
+        }
+        match &self.kind {
+            TabSlotKind::Page(cid) => {
+                *found_any = true;
+                is_singleton(*cid)
+            }
+            TabSlotKind::Nested(sub) => {
+                sub.all_singletons_inner(is_singleton, found_any, depth + 1)
+            }
+        }
     }
 }
 
@@ -358,12 +380,26 @@ impl TabGroupNode {
 
 /// 稳定分区：将所有 `pinned == true` 的槽位移至最左侧，保持各自原有相对顺序。
 fn partition_pinned_slots(slots: &mut Vec<TabSlot>) {
-    let mut pinned = Vec::new();
-    let mut regular = Vec::new();
-    for mut slot in slots.drain(..) {
+    let mut seen_unpinned = false;
+    let mut needs_reorder = false;
+    for slot in slots.iter_mut() {
         if slot.pinned {
             // 固定标签严格不属于任何标签色彩组。
             slot.color_group_id = None;
+            if seen_unpinned {
+                needs_reorder = true;
+            }
+        } else {
+            seen_unpinned = true;
+        }
+    }
+    if !needs_reorder {
+        return;
+    }
+    let mut regular = Vec::with_capacity(slots.len());
+    let mut pinned = Vec::with_capacity(slots.len());
+    for slot in slots.drain(..) {
+        if slot.pinned {
             pinned.push(slot);
         } else {
             regular.push(slot);
@@ -373,34 +409,64 @@ fn partition_pinned_slots(slots: &mut Vec<TabSlot>) {
     slots.extend(regular);
 }
 
+/// 判断槽位列表中的色彩组是否已经全部构成连续块（无任何色彩组被拆散）。
+fn are_color_group_blocks_contiguous(slots: &[TabSlot]) -> bool {
+    let mut closed = HashSet::new();
+    let mut current: Option<ColorGroupId> = None;
+    for slot in slots {
+        let cg = slot.color_group_id;
+        if cg != current {
+            if let Some(prev) = current {
+                closed.insert(prev);
+            }
+            if let Some(next) = cg {
+                if closed.contains(&next) {
+                    return false;
+                }
+            }
+            current = cg;
+        }
+    }
+    true
+}
+
 /// 稳定紧缩同一标签色彩组的槽位，确保每个色彩组在标签栏内构成唯一连续块。
 ///
 /// 首次出现某色彩组时，将该组内所有剩余成员按原相对顺序紧随其后收拢；
 /// 未归属任何色彩组的槽位保持原有相对位置。
 fn compact_color_group_blocks(slots: &mut Vec<TabSlot>) {
-    let mut emitted_groups = HashSet::new();
-    let mut result = Vec::with_capacity(slots.len());
-    let mut taken = vec![false; slots.len()];
+    if slots.len() <= 1 || !slots.iter().any(|s| s.color_group_id.is_some()) {
+        return;
+    }
+    if are_color_group_blocks_contiguous(slots) {
+        return;
+    }
 
-    for idx in 0..slots.len() {
-        if taken[idx] {
+    let mut owned: Vec<Option<TabSlot>> = slots.drain(..).map(Some).collect();
+    let mut emitted_groups = HashSet::new();
+    let len = owned.len();
+
+    for idx in 0..len {
+        let Some(slot) = owned[idx].take() else {
             continue;
-        }
-        let cg = slots[idx].color_group_id;
-        taken[idx] = true;
-        result.push(slots[idx].clone());
+        };
+        let cg = slot.color_group_id;
+        slots.push(slot);
         if let Some(cg_id) = cg {
             if emitted_groups.insert(cg_id) {
-                for other_idx in (idx + 1)..slots.len() {
-                    if !taken[other_idx] && slots[other_idx].color_group_id == Some(cg_id) {
-                        taken[other_idx] = true;
-                        result.push(slots[other_idx].clone());
+                for other in &mut owned[(idx + 1)..] {
+                    if other
+                        .as_ref()
+                        .is_some_and(|s| s.color_group_id == Some(cg_id))
+                    {
+                        if let Some(taken_slot) = other.take() {
+                            slots.push(taken_slot);
+                        }
                     }
                 }
             }
         }
     }
-    *slots = result;
 }
 
 /// N 路分屏容器节点。
@@ -445,19 +511,34 @@ pub(crate) fn normalize_weight_vec(weights: &mut Vec<f64>, expected_len: usize) 
         weights.clear();
         return;
     }
+    let fill_equal = |buf: &mut Vec<f64>| {
+        buf.clear();
+        buf.resize(expected_len, 1.0 / (expected_len as f64));
+    };
     let valid_shape =
         weights.len() == expected_len && weights.iter().all(|w| w.is_finite() && *w > 0.0);
     if !valid_shape {
-        *weights = vec![1.0 / (expected_len as f64); expected_len];
+        fill_equal(weights);
         return;
     }
     let sum: f64 = weights.iter().sum();
     if !sum.is_finite() || sum <= 0.0 {
-        *weights = vec![1.0 / (expected_len as f64); expected_len];
+        fill_equal(weights);
         return;
     }
+    let mut norm_sum = 0.0;
+    let mut all_positive_finite = true;
     for w in weights.iter_mut() {
         *w /= sum;
+        if !w.is_finite() || *w <= 0.0 || *w > 1.0 {
+            all_positive_finite = false;
+            break;
+        }
+        norm_sum += *w;
+    }
+    if !all_positive_finite || !norm_sum.is_finite() || (norm_sum - 1.0).abs() > WEIGHT_SUM_EPSILON
+    {
+        fill_equal(weights);
     }
 }
 
@@ -678,6 +759,84 @@ impl LayoutNode {
         }
     }
 
+    pub(crate) fn all_singletons_inner(
+        &self,
+        is_singleton: &impl Fn(ContentId) -> bool,
+        found_any: &mut bool,
+        depth: usize,
+    ) -> bool {
+        if depth > MAX_LAYOUT_TREE_DEPTH {
+            return false;
+        }
+        match self {
+            Self::TabGroup(group) => group
+                .slots
+                .iter()
+                .all(|slot| slot.all_singletons_inner(is_singleton, found_any, depth + 1)),
+            Self::Split(split) => split
+                .children
+                .iter()
+                .all(|child| child.all_singletons_inner(is_singleton, found_any, depth + 1)),
+        }
+    }
+
+    /// 零分配按深度优先顺序遍历全部标签组 `NodeId`（含嵌套工作台内部）。
+    pub(crate) fn for_each_group_id(&self, f: &mut impl FnMut(NodeId)) {
+        match self {
+            Self::TabGroup(group) => {
+                f(group.id);
+                for slot in &group.slots {
+                    if let TabSlotKind::Nested(sub) = &slot.kind {
+                        sub.for_each_group_id(f);
+                    }
+                }
+            }
+            Self::Split(split) => {
+                for child in &split.children {
+                    child.for_each_group_id(f);
+                }
+            }
+        }
+    }
+
+    /// 零分配按深度优先顺序遍历整棵树的全部叶子 `ContentId`。
+    pub(crate) fn for_each_content_id(&self, f: &mut impl FnMut(ContentId)) {
+        match self {
+            Self::TabGroup(group) => {
+                for slot in &group.slots {
+                    match &slot.kind {
+                        TabSlotKind::Page(cid) => f(*cid),
+                        TabSlotKind::Nested(sub) => sub.for_each_content_id(f),
+                    }
+                }
+            }
+            Self::Split(split) => {
+                for child in &split.children {
+                    child.for_each_content_id(f);
+                }
+            }
+        }
+    }
+
+    /// 零分配早停检测：树中是否存在位于 `excluded_slot` 之外的任意叶子 `Page`。
+    pub(crate) fn has_leaf_page_other_than(&self, excluded_slot: SlotId) -> bool {
+        match self {
+            Self::TabGroup(group) => group.slots.iter().any(|slot| {
+                if slot.id == excluded_slot {
+                    return false;
+                }
+                match &slot.kind {
+                    TabSlotKind::Page(_) => true,
+                    TabSlotKind::Nested(sub) => sub.has_leaf_page_other_than(excluded_slot),
+                }
+            }),
+            Self::Split(split) => split
+                .children
+                .iter()
+                .any(|child| child.has_leaf_page_other_than(excluded_slot)),
+        }
+    }
+
     /// 递归替换布局树中匹配 `from` 的叶子 `ContentId` 为 `to`。
     pub fn replace_content_id(&mut self, from: ContentId, to: ContentId) -> bool {
         let mut replaced = false;
@@ -817,13 +976,44 @@ impl LayoutNode {
     }
 
     fn collect_bounds_into(&self, rect: NormalizedRect, out: &mut Vec<(NodeId, NormalizedRect)>) {
+        self.collect_bounds_inner(rect, out, 0);
+    }
+
+    fn collect_bounds_inner(
+        &self,
+        rect: NormalizedRect,
+        out: &mut Vec<(NodeId, NormalizedRect)>,
+        depth: usize,
+    ) {
+        if depth > MAX_LAYOUT_TREE_DEPTH {
+            return;
+        }
         match self {
             Self::TabGroup(group) => {
                 out.push((group.id, rect));
             }
             Self::Split(split) => {
+                let count = split.children.len();
+                if count == 0 {
+                    return;
+                }
+                let valid_weights = split.weights.len() == count
+                    && split.weights.iter().all(|w| w.is_finite() && *w > 0.0);
+                let weight_sum = if valid_weights {
+                    split.weights.iter().sum::<f64>()
+                } else {
+                    0.0
+                };
+                let use_explicit = valid_weights && weight_sum.is_finite() && weight_sum > 0.0;
+                let equal_weight = 1.0 / (count as f64);
+
                 let mut offset = 0.0;
-                for (child, &weight) in split.children.iter().zip(split.weights.iter()) {
+                for (idx, child) in split.children.iter().enumerate() {
+                    let weight = if use_explicit {
+                        split.weights[idx] / weight_sum
+                    } else {
+                        equal_weight
+                    };
                     let child_rect = match split.orientation {
                         SplitOrientation::Horizontal => NormalizedRect {
                             x: rect.x + rect.w * offset,
@@ -838,7 +1028,7 @@ impl LayoutNode {
                             h: rect.h * weight,
                         },
                     };
-                    child.collect_bounds_into(child_rect, out);
+                    child.collect_bounds_inner(child_rect, out, depth + 1);
                     offset += weight;
                 }
             }
@@ -853,6 +1043,17 @@ impl LayoutNode {
 /// 4. 自动展平同向子 `Split` 并按比例重新分配权重；
 /// 5. 重归一化所有 `SplitNode` 权重使总和精确为 `1.0`。
 pub fn normalize_tree(root: LayoutNode, policy: &WorkspacePolicy) -> Option<LayoutNode> {
+    normalize_tree_inner(root, policy, 0)
+}
+
+fn normalize_tree_inner(
+    root: LayoutNode,
+    policy: &WorkspacePolicy,
+    structural_depth: usize,
+) -> Option<LayoutNode> {
+    if structural_depth > MAX_LAYOUT_TREE_DEPTH {
+        return None;
+    }
     match root {
         LayoutNode::TabGroup(mut group) => {
             let mut normalized_slots = Vec::with_capacity(group.slots.len());
@@ -860,23 +1061,30 @@ pub fn normalize_tree(root: LayoutNode, policy: &WorkspacePolicy) -> Option<Layo
                 match slot.kind {
                     TabSlotKind::Page(_) => normalized_slots.push(slot),
                     TabSlotKind::Nested(sub) => {
-                        let Some(norm_sub) = normalize_tree(*sub, policy) else {
+                        let Some(norm_sub) =
+                            normalize_tree_inner(*sub, policy, structural_depth + 1)
+                        else {
                             // 嵌套子树已清空，剔除该空槽位。
                             continue;
                         };
                         let should_unwrap = policy.auto_unwrap_single_nested
                             && !slot.pinned
                             && slot.custom_title.is_none();
-                        if should_unwrap {
-                            if let Some(unwrapped) = try_unwrap_single_page_nested(&norm_sub) {
-                                // 若外层嵌套槽位原本处于激活状态，拆包后将激活指向迁移至内层页槽位。
-                                if group.active_slot == Some(slot.id) {
-                                    group.active_slot = Some(unwrapped.id);
+                        let norm_sub = if should_unwrap {
+                            match try_unwrap_single_page_nested(norm_sub) {
+                                Ok(unwrapped) => {
+                                    // 若外层嵌套槽位原本处于激活状态，拆包后将激活指向迁移至内层页槽位。
+                                    if group.active_slot == Some(slot.id) {
+                                        group.active_slot = Some(unwrapped.id);
+                                    }
+                                    normalized_slots.push(unwrapped);
+                                    continue;
                                 }
-                                normalized_slots.push(unwrapped);
-                                continue;
+                                Err(kept) => kept,
                             }
-                        }
+                        } else {
+                            norm_sub
+                        };
                         normalized_slots.push(TabSlot {
                             id: slot.id,
                             pinned: slot.pinned,
@@ -893,22 +1101,32 @@ pub fn normalize_tree(root: LayoutNode, policy: &WorkspacePolicy) -> Option<Layo
                 return None;
             }
 
-            // 去重色彩组定义，清理悬空引用，确保同组连续块并裁剪空色彩组。
-            let mut seen_cg_defs = HashSet::new();
-            group.color_groups.retain(|cg| seen_cg_defs.insert(cg.id));
-            for slot in &mut normalized_slots {
-                if let Some(cg_id) = slot.color_group_id {
-                    if !seen_cg_defs.contains(&cg_id) {
+            // 快路径：无色彩组定义且无槽位引用色彩组时跳过所有 HashSet 分配与块紧缩。
+            let has_slot_cg_ref = normalized_slots.iter().any(|s| s.color_group_id.is_some());
+            if !group.color_groups.is_empty() || has_slot_cg_ref {
+                if group.color_groups.is_empty() {
+                    for slot in &mut normalized_slots {
                         slot.color_group_id = None;
                     }
+                } else {
+                    // 去重色彩组定义，清理悬空引用，确保同组连续块并裁剪空色彩组。
+                    let mut seen_cg_defs = HashSet::with_capacity(group.color_groups.len());
+                    group.color_groups.retain(|cg| seen_cg_defs.insert(cg.id));
+                    for slot in &mut normalized_slots {
+                        if let Some(cg_id) = slot.color_group_id {
+                            if !seen_cg_defs.contains(&cg_id) {
+                                slot.color_group_id = None;
+                            }
+                        }
+                    }
+                    compact_color_group_blocks(&mut normalized_slots);
+                    let live_cg_ids: HashSet<ColorGroupId> = normalized_slots
+                        .iter()
+                        .filter_map(|slot| slot.color_group_id)
+                        .collect();
+                    group.color_groups.retain(|cg| live_cg_ids.contains(&cg.id));
                 }
             }
-            compact_color_group_blocks(&mut normalized_slots);
-            let live_cg_ids: HashSet<ColorGroupId> = normalized_slots
-                .iter()
-                .filter_map(|slot| slot.color_group_id)
-                .collect();
-            group.color_groups.retain(|cg| live_cg_ids.contains(&cg.id));
 
             group.slots = normalized_slots;
             let active_valid = group
@@ -923,11 +1141,12 @@ pub fn normalize_tree(root: LayoutNode, policy: &WorkspacePolicy) -> Option<Layo
             // 先确保原始权重与子节点长度对齐，避免外部构造异常导致配对丢失。
             normalize_weight_vec(&mut split.weights, split.children.len());
 
-            let mut flattened_children = Vec::new();
-            let mut flattened_weights = Vec::new();
+            let mut flattened_children = Vec::with_capacity(split.children.len());
+            let mut flattened_weights = Vec::with_capacity(split.weights.len());
 
             for (child, parent_weight) in split.children.into_iter().zip(split.weights) {
-                let Some(norm_child) = normalize_tree(child, policy) else {
+                let Some(norm_child) = normalize_tree_inner(child, policy, structural_depth + 1)
+                else {
                     continue;
                 };
                 match norm_child {
@@ -969,17 +1188,17 @@ pub fn normalize_tree(root: LayoutNode, policy: &WorkspacePolicy) -> Option<Layo
     }
 }
 
-/// 当嵌套子树仅包含单个标签组且组内仅剩 1 个普通 `Page` 时，拆包返回该页面槽位。
-fn try_unwrap_single_page_nested(node: &LayoutNode) -> Option<TabSlot> {
-    if let LayoutNode::TabGroup(inner_group) = node {
-        if inner_group.slots.len() == 1 {
-            let only = &inner_group.slots[0];
-            if matches!(only.kind, TabSlotKind::Page(_)) {
-                return Some(only.clone());
-            }
+/// 当嵌套子树仅包含单个标签组且组内仅剩 1 个普通 `Page` 时，按值拆包返回该页面槽位（零克隆）。
+fn try_unwrap_single_page_nested(node: LayoutNode) -> Result<TabSlot, LayoutNode> {
+    match node {
+        LayoutNode::TabGroup(mut inner_group)
+            if inner_group.slots.len() == 1
+                && matches!(inner_group.slots[0].kind, TabSlotKind::Page(_)) =>
+        {
+            Ok(inner_group.slots.remove(0))
         }
+        other => Err(other),
     }
-    None
 }
 
 /// 校验整棵布局树的全部结构不变量：
@@ -989,6 +1208,15 @@ fn try_unwrap_single_page_nested(node: &LayoutNode) -> Option<TabSlot> {
 /// - 固定标签分区严格位于最左侧，激活槽位有效；
 /// - 嵌套深度不超过 `policy.max_nesting_depth`。
 pub fn validate_tree(root: &LayoutNode, policy: &WorkspacePolicy) -> Result<(), WorkspaceError> {
+    let _ = validate_tree_and_collect_contents(root, policy)?;
+    Ok(())
+}
+
+/// 校验整棵布局树并返回校验阶段顺带收集的全部叶子 `ContentId` 集合，避免调用方重复遍历与二次分配。
+pub(crate) fn validate_tree_and_collect_contents(
+    root: &LayoutNode,
+    policy: &WorkspacePolicy,
+) -> Result<HashSet<ContentId>, WorkspaceError> {
     let mut node_ids = HashSet::new();
     let mut slot_ids = HashSet::new();
     let mut content_ids = HashSet::new();
@@ -996,17 +1224,24 @@ pub fn validate_tree(root: &LayoutNode, policy: &WorkspacePolicy) -> Result<(), 
     validate_node(
         root,
         0,
+        0,
         policy,
         &mut node_ids,
         &mut slot_ids,
         &mut content_ids,
         &mut color_group_ids,
-    )
+    )?;
+    Ok(content_ids)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal recursive tree validator shares dedup sets across traversal"
+)]
 fn validate_node(
     node: &LayoutNode,
     depth: usize,
+    structural_depth: usize,
     policy: &WorkspacePolicy,
     node_ids: &mut HashSet<NodeId>,
     slot_ids: &mut HashSet<SlotId>,
@@ -1017,6 +1252,12 @@ fn validate_node(
         return Err(WorkspaceError::MaxNestingDepthExceeded {
             max_depth: policy.max_nesting_depth,
             attempted_depth: depth,
+        });
+    }
+    if structural_depth > MAX_LAYOUT_TREE_DEPTH {
+        return Err(WorkspaceError::MaxNestingDepthExceeded {
+            max_depth: MAX_LAYOUT_TREE_DEPTH,
+            attempted_depth: structural_depth,
         });
     }
 
@@ -1098,6 +1339,7 @@ fn validate_node(
                         validate_node(
                             sub,
                             depth + 1,
+                            structural_depth + 1,
                             policy,
                             node_ids,
                             slot_ids,
@@ -1153,6 +1395,7 @@ fn validate_node(
                 validate_node(
                     child,
                     depth,
+                    structural_depth + 1,
                     policy,
                     node_ids,
                     slot_ids,
@@ -1177,25 +1420,23 @@ pub fn find_nearest_surviving_group(
 
     let mut split_path = Vec::new();
     if find_split_path(old_root, dead_group_id, &mut split_path) {
-        // 从最近一层父分屏向外层回溯，优先检查同级前兄弟再检查后兄弟。
-        for &(split_id, child_idx) in split_path.iter().rev() {
-            if let Some(split) = old_root.find_split(split_id) {
-                let len = split.children.len();
-                for dist in 1..len {
-                    if let Some(prev_idx) = child_idx.checked_sub(dist) {
-                        if let Some(gid) =
-                            first_surviving_in_subtree(&split.children[prev_idx], new_root)
-                        {
-                            return Some(gid);
-                        }
+        // 从最近一层父分屏向外层回溯，优先检查同级前兄弟再检查后兄弟（直接借用 SplitNode，避免重复寻根）。
+        for &(split, child_idx) in split_path.iter().rev() {
+            let len = split.children.len();
+            for dist in 1..len {
+                if let Some(prev_idx) = child_idx.checked_sub(dist) {
+                    if let Some(gid) =
+                        first_surviving_in_subtree(&split.children[prev_idx], new_root)
+                    {
+                        return Some(gid);
                     }
-                    let next_idx = child_idx + dist;
-                    if next_idx < len {
-                        if let Some(gid) =
-                            first_surviving_in_subtree(&split.children[next_idx], new_root)
-                        {
-                            return Some(gid);
-                        }
+                }
+                let next_idx = child_idx + dist;
+                if next_idx < len {
+                    if let Some(gid) =
+                        first_surviving_in_subtree(&split.children[next_idx], new_root)
+                    {
+                        return Some(gid);
                     }
                 }
             }
@@ -1205,11 +1446,11 @@ pub fn find_nearest_surviving_group(
     new_root.first_group_id()
 }
 
-/// 记录从根到目标 `TabGroup` 经过的 `(SplitNodeId, child_index)` 路径。
-fn find_split_path(
-    node: &LayoutNode,
+/// 记录从根到目标 `TabGroup` 经过的 `(&SplitNode, child_index)` 路径。
+fn find_split_path<'a>(
+    node: &'a LayoutNode,
     target_group_id: NodeId,
-    path: &mut Vec<(NodeId, usize)>,
+    path: &mut Vec<(&'a SplitNode, usize)>,
 ) -> bool {
     match node {
         LayoutNode::TabGroup(group) => {
@@ -1227,7 +1468,7 @@ fn find_split_path(
         }
         LayoutNode::Split(split) => {
             for (idx, child) in split.children.iter().enumerate() {
-                path.push((split.id, idx));
+                path.push((split, idx));
                 if find_split_path(child, target_group_id, path) {
                     return true;
                 }
@@ -1238,12 +1479,27 @@ fn find_split_path(
     }
 }
 
-/// 在给定旧子树中返回第一个在新树中仍然存活的标签组。
+/// 在给定旧子树中零分配深度优先返回第一个在新树中仍然存活的标签组。
 fn first_surviving_in_subtree(old_subtree: &LayoutNode, new_root: &LayoutNode) -> Option<NodeId> {
-    old_subtree
-        .collect_group_ids()
-        .into_iter()
-        .find(|&gid| new_root.find_group(gid).is_some())
+    match old_subtree {
+        LayoutNode::TabGroup(group) => {
+            if new_root.find_group(group.id).is_some() {
+                return Some(group.id);
+            }
+            for slot in &group.slots {
+                if let TabSlotKind::Nested(sub) = &slot.kind {
+                    if let Some(found) = first_surviving_in_subtree(sub, new_root) {
+                        return Some(found);
+                    }
+                }
+            }
+            None
+        }
+        LayoutNode::Split(split) => split
+            .children
+            .iter()
+            .find_map(|child| first_surviving_in_subtree(child, new_root)),
+    }
 }
 
 /// 递归重映射整棵布局子树内部全部 `NodeId`、`SlotId` 与 `ColorGroupId`，

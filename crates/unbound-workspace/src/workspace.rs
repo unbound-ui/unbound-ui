@@ -249,12 +249,12 @@ impl WindowLayout {
     ) -> Option<NodeId> {
         let focused = focused?;
         let mut matched = None;
-        for group_id in self.root.collect_group_ids() {
+        self.root.for_each_group_id(&mut |group_id| {
             let scope = scope_of_group(group_id);
             if tree.is_within_scope(focused, scope) {
                 matched = Some(group_id);
             }
-        }
+        });
         matched
     }
 
@@ -938,9 +938,9 @@ impl WindowLayout {
         }
 
         let mut new_slots = Vec::with_capacity(remaining.len() + group_slots.len());
-        new_slots.extend(remaining[..insert_at].iter().cloned());
+        new_slots.extend(remaining.drain(..insert_at));
         new_slots.extend(group_slots);
-        new_slots.extend(remaining[insert_at..].iter().cloned());
+        new_slots.extend(remaining);
         group.slots = new_slots;
         tx.commit()?;
         Ok(())
@@ -1293,29 +1293,39 @@ impl WindowLayout {
             .ok_or(WorkspaceError::SlotNotFound(slot_id))?;
         let close_order = self.policy.close_activation_order;
 
-        // 先在草稿中尝试摘离，判断是否会导致整个窗口变空。
-        let mut probe_root = self.root.clone();
-        let slot = remove_slot_from_group(&mut probe_root, source_group_id, slot_id, close_order)?;
-        let mut content_ids = Vec::new();
-        slot.collect_content_ids(&mut content_ids);
-
-        let event = WorkspaceLifecycleEvent::DetachedForTransfer {
-            slot_id,
-            content_ids,
-            from_window: self.window_id,
-            from_group: source_group_id,
-        };
-
-        if normalize_tree(probe_root, &self.policy).is_none() {
+        // 零拷贝判断是否会导致整个窗口变空（避免克隆整棵树并空跑一次归一化）。
+        if !self.root.has_leaf_page_other_than(slot_id) {
+            let slot = self
+                .root
+                .find_group(source_group_id)
+                .and_then(|g| g.slots.iter().find(|s| s.id == slot_id))
+                .cloned()
+                .ok_or(WorkspaceError::SlotNotFound(slot_id))?;
+            let mut content_ids = Vec::new();
+            slot.collect_content_ids(&mut content_ids);
+            let event = WorkspaceLifecycleEvent::DetachedForTransfer {
+                slot_id,
+                content_ids,
+                from_window: self.window_id,
+                from_group: source_group_id,
+            };
             // 窗口内最后一个标签被摘离：交由宿主关闭空窗，不在原窗保留无效空根。
             return Ok((slot, vec![event], true));
         }
 
+        let from_window = self.window_id;
         let mut tx = self.begin_transaction();
         let detached =
             remove_slot_from_group(tx.draft_root_mut(), source_group_id, slot_id, close_order)?;
+        let mut content_ids = Vec::new();
+        detached.collect_content_ids(&mut content_ids);
         tx.mark_exit_zoom();
-        tx.push_event(event);
+        tx.push_event(WorkspaceLifecycleEvent::DetachedForTransfer {
+            slot_id,
+            content_ids,
+            from_window,
+            from_group: source_group_id,
+        });
         let commit = tx.commit()?;
         Ok((detached, commit.events, false))
     }
@@ -1754,32 +1764,7 @@ impl WindowLayout {
 
         // 跨窗迁入整棵子树时取消外层固定标记，并收集全部迁入生命周期事件。
         let mut events = Vec::new();
-        let mut collect_and_unpin = |node: &mut LayoutNode| {
-            let group_ids = node.collect_group_ids();
-            for gid in group_ids {
-                if let Some(group) = node.find_group_mut(gid) {
-                    for slot in &mut group.slots {
-                        let content_ids = slot.leaf_content_ids();
-                        if slot.pinned {
-                            slot.pinned = false;
-                            events.push(WorkspaceLifecycleEvent::UnpinnedByDrag {
-                                slot_id: slot.id,
-                                content_ids: content_ids.clone(),
-                                window_id: to_window,
-                                group_id: gid,
-                            });
-                        }
-                        events.push(WorkspaceLifecycleEvent::AttachedFromTransfer {
-                            slot_id: slot.id,
-                            content_ids,
-                            to_window,
-                            to_group: gid,
-                        });
-                    }
-                }
-            }
-        };
-        collect_and_unpin(&mut subtree);
+        unpin_and_collect_transfer_events(&mut subtree, to_window, &mut events);
 
         let focused_group_id = subtree.first_group_id().ok_or(WorkspaceError::EmptyRoot)?;
         let active_slot_id = subtree
@@ -1957,11 +1942,7 @@ impl WindowLayout {
         }
 
         let close_order = self.policy.close_activation_order;
-        let mut probe_root = self.root.clone();
-        let _ = remove_slot_from_group(&mut probe_root, group_id, slot_id, close_order)?;
-        let would_empty_window = normalize_tree(probe_root, &self.policy)
-            .as_ref()
-            .is_none_or(|root| root.total_leaf_tab_count() == 0);
+        let would_empty_window = !self.root.has_leaf_page_other_than(slot_id);
 
         if would_empty_window {
             match self.policy.last_tab_policy(self.is_main_window) {
@@ -2097,13 +2078,12 @@ impl WindowLayout {
             .draft_root_mut()
             .find_group_mut(group_id)
             .ok_or(WorkspaceError::GroupNotFound(group_id))?;
-        let mut active_was_closed = false;
-        for (sid, _, _, _) in &candidates {
-            if group.active_slot == Some(*sid) {
-                active_was_closed = true;
-            }
-            group.slots.retain(|s| s.id != *sid);
-        }
+        let closing_ids: std::collections::HashSet<SlotId> =
+            candidates.iter().map(|(sid, _, _, _)| *sid).collect();
+        let active_was_closed = group
+            .active_slot
+            .is_some_and(|active| closing_ids.contains(&active));
+        group.slots.retain(|s| !closing_ids.contains(&s.id));
         if active_was_closed {
             group.active_slot = Some(anchor_slot_id);
         }
@@ -2384,6 +2364,17 @@ fn directional_distance(
     cand: NormalizedRect,
     direction: SplitDirection,
 ) -> Option<(f64, f64)> {
+    if !src.x.is_finite()
+        || !src.y.is_finite()
+        || !src.w.is_finite()
+        || !src.h.is_finite()
+        || !cand.x.is_finite()
+        || !cand.y.is_finite()
+        || !cand.w.is_finite()
+        || !cand.h.is_finite()
+    {
+        return None;
+    }
     const EPS: f64 = 1e-6;
     match direction {
         SplitDirection::Right => {
@@ -2449,21 +2440,106 @@ fn compute_adjusted_pair_weights(
     min_ratio: f64,
     max_ratio: f64,
 ) -> Result<Vec<f64>, WorkspaceError> {
-    if divider_index + 1 >= weights.len() {
+    let Some(next_index) = divider_index.checked_add(1) else {
+        return Err(WorkspaceError::IndexOutOfBounds {
+            index: divider_index,
+            len: weights.len().saturating_sub(1),
+        });
+    };
+    if next_index >= weights.len() {
         return Err(WorkspaceError::IndexOutOfBounds {
             index: divider_index,
             len: weights.len().saturating_sub(1),
         });
     }
+    if !delta.is_finite() {
+        return Err(WorkspaceError::InvalidWeight {
+            split_id: NodeId::new(0),
+            index: divider_index,
+            weight: delta,
+        });
+    }
     let mut updated = weights.to_vec();
-    let pair_sum = updated[divider_index] + updated[divider_index + 1];
-    let clamped_min = min_ratio.clamp(0.01, 0.49);
-    let clamped_max = max_ratio.clamp(0.51, 0.99);
-    let desired_ratio = (updated[divider_index] + delta) / pair_sum;
-    let clamped_ratio = desired_ratio.clamp(clamped_min, clamped_max);
-    updated[divider_index] = pair_sum * clamped_ratio;
-    updated[divider_index + 1] = pair_sum - updated[divider_index];
+    let left = updated[divider_index];
+    let right = updated[next_index];
+    let pair_sum = left + right;
+    if !left.is_finite() || !right.is_finite() || !pair_sum.is_finite() || pair_sum <= 0.0 {
+        return Err(WorkspaceError::InvalidWeight {
+            split_id: NodeId::new(0),
+            index: divider_index,
+            weight: pair_sum,
+        });
+    }
+    let safe_min = if min_ratio.is_finite() {
+        min_ratio.clamp(0.01, 0.49)
+    } else {
+        0.01
+    };
+    let safe_max = if max_ratio.is_finite() {
+        max_ratio.clamp(0.51, 0.99)
+    } else {
+        0.99
+    };
+    let desired_ratio = (left + delta) / pair_sum;
+    if !desired_ratio.is_finite() {
+        return Err(WorkspaceError::InvalidWeight {
+            split_id: NodeId::new(0),
+            index: divider_index,
+            weight: desired_ratio,
+        });
+    }
+    let clamped_ratio = desired_ratio.clamp(safe_min, safe_max);
+    let new_left = pair_sum * clamped_ratio;
+    let new_right = pair_sum - new_left;
+    if !new_left.is_finite() || !new_right.is_finite() || new_left <= 0.0 || new_right <= 0.0 {
+        return Err(WorkspaceError::InvalidWeight {
+            split_id: NodeId::new(0),
+            index: divider_index,
+            weight: new_left,
+        });
+    }
+    updated[divider_index] = new_left;
+    updated[next_index] = new_right;
     Ok(updated)
+}
+
+/// 单遍递归遍历子树，取消外层固定标记并收集迁入生命周期事件，避免 `O(N^2)` 重复寻址。
+fn unpin_and_collect_transfer_events(
+    node: &mut LayoutNode,
+    to_window: WindowId,
+    events: &mut Vec<WorkspaceLifecycleEvent>,
+) {
+    match node {
+        LayoutNode::TabGroup(group) => {
+            let gid = group.id;
+            for slot in &mut group.slots {
+                let content_ids = slot.leaf_content_ids();
+                if slot.pinned {
+                    slot.pinned = false;
+                    events.push(WorkspaceLifecycleEvent::UnpinnedByDrag {
+                        slot_id: slot.id,
+                        content_ids: content_ids.clone(),
+                        window_id: to_window,
+                        group_id: gid,
+                    });
+                }
+                events.push(WorkspaceLifecycleEvent::AttachedFromTransfer {
+                    slot_id: slot.id,
+                    content_ids,
+                    to_window,
+                    to_group: gid,
+                });
+                if let TabSlotKind::Nested(sub) = &mut slot.kind {
+                    unpin_and_collect_transfer_events(sub, to_window, events);
+                }
+            }
+        }
+        LayoutNode::Split(split) => {
+            for child in &mut split.children {
+                unpin_and_collect_transfer_events(child, to_window, events);
+            }
+        }
+    }
 }
 
 /// 从指定标签组中移除槽位，并按 `CloseActivationOrder` 更新剩余槽位的激活指向。
