@@ -235,9 +235,13 @@ pub fn from_coverage_into(
 ) -> f32 {
     let w = width as usize;
     let h = height as usize;
-    let pixel_count = w * h;
+    let pixel_count = w.checked_mul(h).expect("sdf bitmap dimensions overflow");
     assert!(coverage.len() >= pixel_count, "coverage bitmap too small");
-    let spread = spread.max(0.5);
+    let spread = if spread.is_finite() {
+        spread.clamp(0.5, 1024.0)
+    } else {
+        4.0
+    };
     out.clear();
     if w == 0 || h == 0 {
         return spread;
@@ -259,7 +263,10 @@ pub fn from_coverage_into(
         }
     }
 
-    out.resize(pixel_count * 4, 0);
+    let out_bytes = pixel_count
+        .checked_mul(4)
+        .expect("sdf output byte length overflow");
+    out.resize(out_bytes, 0);
 
     // 毫无边缘的位图（空白字形边距或全覆盖方块）没有有意义的有向距离：
     // 此时应饱和截断而非除以不存在的边界，否则所有纹素都会变成 0.5。
@@ -585,5 +592,19 @@ mod tests {
         let mut single_z = [0.0f32; 2];
         edt_1d(&[3.5], &mut single_d, &mut single_v, &mut single_z);
         assert_eq!(single_d, [3.5]);
+    }
+
+    #[test]
+    fn from_coverage_into_sanitizes_non_finite_spread() {
+        let cov = [0u8, 255, 255, 0];
+        let mut scratch = SdfScratch::default();
+        let mut out = Vec::new();
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let effective = from_coverage_into(&mut scratch, &cov, 2, 2, bad, &mut out);
+            assert_eq!(effective, 4.0);
+            assert_eq!(out.len(), 16);
+        }
+        let clamped_hi = from_coverage_into(&mut scratch, &cov, 2, 2, 99_999.0, &mut out);
+        assert_eq!(clamped_hi, 1024.0);
     }
 }

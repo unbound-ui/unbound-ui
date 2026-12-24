@@ -66,10 +66,17 @@ pub fn read_file(path: impl AsRef<std::path::Path>) -> Result<Vec<u8>, AssetErro
     if path.as_os_str().is_empty() {
         return Err(AssetError::Decode("asset file path is empty".to_owned()));
     }
+    /// 初始预分配缓冲上限（16 MiB），避免超大稀疏或伪造元数据触发一次性巨额分配。
+    const MAX_INITIAL_READ_CAPACITY: usize = 16 * 1024 * 1024;
     let file = std::fs::File::open(path).map_err(|error| AssetError::Decode(error.to_string()))?;
     let meta = file
         .metadata()
         .map_err(|error| AssetError::Decode(error.to_string()))?;
+    if !meta.is_file() {
+        return Err(AssetError::Decode(
+            "asset path is not a regular file".to_owned(),
+        ));
+    }
     if meta.len() > MAX_ASSET_FILE_BYTES {
         return Err(AssetError::Decode(format!(
             "asset file exceeds maximum size limit ({} > {} bytes)",
@@ -77,7 +84,9 @@ pub fn read_file(path: impl AsRef<std::path::Path>) -> Result<Vec<u8>, AssetErro
             MAX_ASSET_FILE_BYTES
         )));
     }
-    let initial_cap = usize::try_from(meta.len()).unwrap_or(0);
+    let initial_cap = usize::try_from(meta.len())
+        .unwrap_or(0)
+        .min(MAX_INITIAL_READ_CAPACITY);
     let mut bytes = Vec::with_capacity(initial_cap);
     let mut limited = file.take(MAX_ASSET_FILE_BYTES.saturating_add(1));
     limited
@@ -113,6 +122,12 @@ mod tests {
     #[test]
     fn an_empty_file_path_is_rejected_without_os_probe() {
         let error = read_file("").unwrap_err();
+        assert!(matches!(error, AssetError::Decode(_)));
+    }
+
+    #[test]
+    fn a_directory_path_is_rejected_as_non_regular_file() {
+        let error = read_file(std::env::temp_dir()).unwrap_err();
         assert!(matches!(error, AssetError::Decode(_)));
     }
 }

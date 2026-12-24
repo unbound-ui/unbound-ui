@@ -26,16 +26,25 @@ pub struct RoundedSlot {
     pub radii: [f32; 4],
 }
 
+/// 将圆角半径清理为非负有限值。
+#[inline]
+fn sanitize_radius(radius: f32) -> f32 {
+    if radius.is_finite() {
+        radius.max(0.0)
+    } else {
+        0.0
+    }
+}
+
 /// 将垂直相邻的选区矩形合并为圆角区段。
 ///
 /// 当两个连续行框垂直相邻（间距在 1 px 内）且水平跨度相同时合并。
 /// 要求水平跨度相等是刻意为之：两个**不同**跨度的并集呈 L 形，
 /// 若用单个矩形伪造会高亮未选中的文本。不同跨度保持为独立槽位，
 /// 这正是桌面编辑器为折行选区绘制的样式。
-///
-///
 #[must_use]
 pub fn merge_line_rects(lines: &[Rect], radius: f32) -> Vec<RoundedSlot> {
+    let radius = sanitize_radius(radius);
     let mut slots: Vec<RoundedSlot> = Vec::new();
     for rect in lines {
         if rect.size.x <= 0.0 || rect.size.y <= 0.0 || !rect.is_finite() {
@@ -77,30 +86,31 @@ pub fn merge_line_rects(lines: &[Rect], radius: f32) -> Vec<RoundedSlot> {
 pub fn outline_polygon(slot: &RoundedSlot) -> Vec<Vec2> {
     const ARC_STEPS: usize = 6;
     const QUARTER: f32 = core::f32::consts::FRAC_PI_2;
+    if !slot.rect.is_finite() {
+        return Vec::new();
+    }
     let min = slot.rect.min();
     let max = slot.rect.max();
+    let r = [
+        sanitize_radius(slot.radii[0]),
+        sanitize_radius(slot.radii[1]),
+        sanitize_radius(slot.radii[2]),
+        sanitize_radius(slot.radii[3]),
+    ];
     // TL、TR、BR、BL 对应的 (圆心, 起始角度)。
     let corners = [
         (
-            Vec2::new(min.x + slot.radii[0], min.y + slot.radii[0]),
+            Vec2::new(min.x + r[0], min.y + r[0]),
             core::f32::consts::PI,
-            slot.radii[0],
+            r[0],
         ),
         (
-            Vec2::new(max.x - slot.radii[1], min.y + slot.radii[1]),
+            Vec2::new(max.x - r[1], min.y + r[1]),
             core::f32::consts::PI + QUARTER,
-            slot.radii[1],
+            r[1],
         ),
-        (
-            Vec2::new(max.x - slot.radii[2], max.y - slot.radii[2]),
-            0.0,
-            slot.radii[2],
-        ),
-        (
-            Vec2::new(min.x + slot.radii[3], max.y - slot.radii[3]),
-            QUARTER,
-            slot.radii[3],
-        ),
+        (Vec2::new(max.x - r[2], max.y - r[2]), 0.0, r[2]),
+        (Vec2::new(min.x + r[3], max.y - r[3]), QUARTER, r[3]),
     ];
     let mut points = Vec::with_capacity(ARC_STEPS * 4 + 4);
     for (centre, start, radius) in corners {
@@ -127,8 +137,28 @@ pub fn outline_polygon(slot: &RoundedSlot) -> Vec<Vec2> {
 ///
 #[must_use]
 pub fn ime_cursor_area(caret: Rect, camera: &Affine2, dpi: f32, window: Vec2) -> Rect {
+    if !caret.is_finite() {
+        return Rect::new(0.0, 0.0, 1.0, 1.0);
+    }
     let transformed = camera.transform_rect_bounds(&caret);
-    let scale = dpi.max(0.1);
+    if !transformed.is_finite() {
+        return Rect::new(0.0, 0.0, 1.0, 1.0);
+    }
+    let scale = if dpi.is_finite() {
+        dpi.clamp(0.1, 16.0)
+    } else {
+        1.0
+    };
+    let win_w = if window.x.is_finite() {
+        window.x.max(0.0)
+    } else {
+        0.0
+    };
+    let win_h = if window.y.is_finite() {
+        window.y.max(0.0)
+    } else {
+        0.0
+    };
     // 矩形对齐到整物理像素。原点四舍五入到最近像素，尺寸由取整后的角点决定，
     // 因此区域每侧最多与光标相差 1 像素，绝不会整体放大。
     //
@@ -138,8 +168,8 @@ pub fn ime_cursor_area(caret: Rect, camera: &Affine2, dpi: f32, window: Vec2) ->
     let bottom = (transformed.max().y * scale).round();
     let width = (right - x).max(1.0);
     let height = (bottom - y).max(1.0);
-    let max_x = (window.x - width).max(0.0);
-    let max_y = (window.y - height).max(0.0);
+    let max_x = (win_w - width).max(0.0);
+    let max_y = (win_h - height).max(0.0);
     Rect::new(x.clamp(0.0, max_x), y.clamp(0.0, max_y), width, height)
 }
 
@@ -301,5 +331,43 @@ mod tests {
                 slot.rect
             );
         }
+    }
+
+    #[test]
+    fn selection_helpers_handle_non_finite_inputs_gracefully() {
+        let slots = merge_line_rects(&[rect(0.0, 0.0, 50.0, 20.0)], f32::NAN);
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].radii, [0.0; 4]);
+
+        let bad_slot = RoundedSlot {
+            rect: rect(f32::NAN, 0.0, 10.0, 10.0),
+            radii: [f32::INFINITY; 4],
+        };
+        assert!(outline_polygon(&bad_slot).is_empty());
+
+        let good_rect_bad_radii = RoundedSlot {
+            rect: rect(0.0, 0.0, 40.0, 20.0),
+            radii: [f32::NAN, -3.0, f32::INFINITY, 0.0],
+        };
+        let poly = outline_polygon(&good_rect_bad_radii);
+        assert_eq!(poly.len(), 4);
+        assert!(poly.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+
+        let area = ime_cursor_area(
+            rect(f32::NAN, 10.0, 2.0, 16.0),
+            &Affine2::IDENTITY,
+            f32::NAN,
+            Vec2::new(f32::INFINITY, f32::NAN),
+        );
+        assert!(area.is_finite());
+        assert!(area.size.x >= 1.0 && area.size.y >= 1.0);
+
+        let area2 = ime_cursor_area(
+            rect(10.0, 10.0, 2.0, 16.0),
+            &Affine2::IDENTITY,
+            f32::INFINITY,
+            Vec2::new(f32::NAN, 600.0),
+        );
+        assert!(area2.is_finite());
     }
 }

@@ -298,15 +298,21 @@ impl Atlas {
         h: u32,
         evicted: &mut Vec<GlyphKey>,
     ) -> Option<GlyphSlot> {
-        if w == 0 || h == 0 || w > self.config.page_size || h > self.config.page_size {
+        let pad = self.config.padding;
+        let need_w = w.checked_add(pad)?;
+        let need_h = h.checked_add(pad)?;
+        if w == 0
+            || h == 0
+            || self.config.page_size == 0
+            || self.config.max_layers == 0
+            || need_w > self.config.page_size
+            || need_h > self.config.page_size
+        {
             return None;
         }
         if let Some(existing) = self.touch(&key) {
             return Some(existing);
         }
-        let pad = self.config.padding;
-        let need_w = w + pad;
-        let need_h = h + pad;
 
         // 首先尝试在不淘汰任何条目的情况下分配。
         if let Some(slot) = self.try_place(need_w, need_h, w, h) {
@@ -1315,5 +1321,29 @@ mod tests {
         assert_eq!(atlas.slots.capacity(), 0);
         assert_eq!(atlas.free.len(), 0);
         assert_eq!(atlas.free.capacity(), 0);
+    }
+
+    #[test]
+    fn oversized_glyph_with_padding_fails_fast_without_evictions() {
+        let mut evicted = Vec::new();
+        let cfg = AtlasConfig {
+            page_size: 64,
+            max_layers: 1,
+            padding: 1,
+        };
+        let mut atlas = Atlas::new(cfg, 1);
+        let existing_key = GlyphKey::new(1, 14.0, 0, false, 1);
+        assert!(atlas.allocate(existing_key, 16, 16, &mut evicted).is_some());
+        assert!(evicted.is_empty());
+
+        // `w = 64` 叠加 `padding = 1` 后需要 65 px > 64，必须立即失败且不得触发任何淘汰。
+        let oversized_key = GlyphKey::new(2, 64.0, 0, false, 1);
+        assert!(
+            atlas
+                .allocate(oversized_key, 64, 16, &mut evicted)
+                .is_none()
+        );
+        assert!(evicted.is_empty());
+        assert!(atlas.slots.contains_key(&existing_key));
     }
 }

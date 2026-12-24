@@ -327,6 +327,16 @@ fn push_plain_segment(
     });
 }
 
+/// 将字节索引向前对齐到合法的 UTF-8 字符边界（跳过续字节 `10xxxxxx`），
+/// 防止畸形或超长转义序列截断在多字节字符中间触发切片 panic。
+fn align_to_utf8_char_boundary(bytes: &[u8], mut idx: usize) -> usize {
+    idx = idx.min(bytes.len());
+    while idx < bytes.len() && (bytes[idx] & 0xC0) == 0x80 {
+        idx += 1;
+    }
+    idx
+}
+
 /// 从 `esc_idx`（指向 `0x1B`）消费一条转义序列并返回下一个待处理字节索引。
 ///
 /// 当 `state` 为 `Some` 且遇到合法 SGR（`CSI ... m`）时同步更新样式状态。
@@ -336,7 +346,7 @@ fn consume_escape_sequence(bytes: &[u8], esc_idx: usize, state: Option<&mut Ansi
         return bytes.len();
     }
 
-    match bytes[next] {
+    let raw_next = match bytes[next] {
         // CSI: ESC [ param_bytes(0x30..=0x3F)* intermediate(0x20..=0x2F)* final(0x40..=0x7E)
         b'[' => {
             let param_start = next + 1;
@@ -368,7 +378,8 @@ fn consume_escape_sequence(bytes: &[u8], esc_idx: usize, state: Option<&mut Ansi
         // 双字节 ESC 序列（含三字节字符集指定如 ESC ( B）。
         b'(' | b')' | b'*' | b'+' => (next + 2).min(bytes.len()),
         _ => (next + 1).min(bytes.len()),
-    }
+    };
+    align_to_utf8_char_boundary(bytes, raw_next)
 }
 
 /// 扫描带长度上限的字符串型控制序列（OSC / DCS / APC / PM / SOS），直至 BEL 或 ST（`ESC \`）。
@@ -658,5 +669,27 @@ mod tests {
             ansi_256_to_span_color(255),
             SpanColor::Rgba([238, 238, 238, 255])
         );
+    }
+
+    #[test]
+    fn malformed_escapes_before_multibyte_utf8_preserve_trailing_text() {
+        // ESC 后紧跟多字节 UTF-8 或三字节字符集前缀截断在多字节字符中时，
+        // 解析器必须对齐到合法 UTF-8 边界，不得发生切片 panic。
+        let cases = ["a\x1b🚀tail", "a\x1b(éok", "a\x1b[31🚀ok"];
+        for input in cases {
+            let parsed = parse_ansi_single_line(input);
+            assert!(parsed.plain.starts_with('a'));
+            assert!(parsed.plain.ends_with("tail") || parsed.plain.ends_with("ok"));
+            let stripped = strip_ansi(input);
+            assert_eq!(stripped, parsed.plain);
+        }
+
+        // 未闭合超长 OSC 命中 4 KiB 护栏且刚好落在多字节字符中间。
+        let mut long_osc = String::from("pre\x1b]");
+        long_osc.push_str(&"a".repeat(MAX_BOUNDED_SEQ_BYTES - 1));
+        long_osc.push_str("🚀post");
+        let parsed = parse_ansi_single_line(&long_osc);
+        assert!(parsed.plain.starts_with("pre"));
+        assert!(parsed.plain.ends_with("post"));
     }
 }
