@@ -68,21 +68,31 @@ pub fn clamped_slide_distance(panel_height: f32) -> f32 {
 #[must_use]
 pub fn shadow_safe_clip_rect(panel_rect: Rect, edge: SlideEdge) -> Rect {
     let bleed = POPUP_SLIDE_SHADOW_BLEED_DP;
-    let width = panel_rect.size.x.max(0.0);
-    let height = panel_rect.size.y.max(0.0);
+    let ox = if panel_rect.origin.x.is_finite() {
+        panel_rect.origin.x
+    } else {
+        0.0
+    };
+    let oy = if panel_rect.origin.y.is_finite() {
+        panel_rect.origin.y
+    } else {
+        0.0
+    };
+    let width = if panel_rect.size.x.is_finite() {
+        panel_rect.size.x.max(0.0)
+    } else {
+        0.0
+    };
+    let height = if panel_rect.size.y.is_finite() {
+        panel_rect.size.y.max(0.0)
+    } else {
+        0.0
+    };
     match edge {
-        SlideEdge::FromTop => Rect::new(
-            panel_rect.origin.x - bleed,
-            panel_rect.origin.y,
-            width + bleed * 2.0,
-            height + bleed,
-        ),
-        SlideEdge::FromBottom => Rect::new(
-            panel_rect.origin.x - bleed,
-            panel_rect.origin.y - bleed,
-            width + bleed * 2.0,
-            height + bleed,
-        ),
+        SlideEdge::FromTop => Rect::new(ox - bleed, oy, width + bleed * 2.0, height + bleed),
+        SlideEdge::FromBottom => {
+            Rect::new(ox - bleed, oy - bleed, width + bleed * 2.0, height + bleed)
+        }
     }
 }
 
@@ -885,5 +895,24 @@ mod tests {
         assert_eq!(sample.offset, Vec2::new(0.0, -12.0));
         assert!(sample.clip_rect.is_some());
         assert_eq!(sample.opacity, 1.0);
+    }
+
+    #[test]
+    fn shadow_safe_clip_rect_sanitizes_non_finite_panel_geometry() {
+        let bad = Rect::new(f32::NAN, f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+        let clip = shadow_safe_clip_rect(bad, SlideEdge::FromTop);
+        assert!(clip.origin.x.is_finite());
+        assert!(clip.origin.y.is_finite());
+        assert!(clip.size.x.is_finite());
+        assert!(clip.size.y.is_finite());
+        assert_eq!(
+            clip,
+            Rect::new(
+                -POPUP_SLIDE_SHADOW_BLEED_DP,
+                0.0,
+                POPUP_SLIDE_SHADOW_BLEED_DP * 2.0,
+                POPUP_SLIDE_SHADOW_BLEED_DP,
+            )
+        );
     }
 }

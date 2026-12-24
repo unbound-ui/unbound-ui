@@ -520,7 +520,7 @@ impl FocusTree {
             },
             None => 0,
         };
-        self.collect_landmarks_recursive(root_idx, &mut out);
+        self.collect_landmarks_recursive(root_idx, 0, &mut out);
         if out.len() > 1 {
             let has_nonzero_order = out.iter().any(|id| {
                 self.scope_map
@@ -618,14 +618,14 @@ impl FocusTree {
     #[must_use]
     pub fn first_focusable_in_scope(&self, scope: ScopeId) -> Option<FocusId> {
         let &scope_idx = self.scope_map.get(&scope)?;
-        self.first_focusable_in_scope_idx(scope_idx, true)
+        self.first_focusable_in_scope_idx(scope_idx, true, 0)
     }
 
     /// 查找作用域内首个可聚焦子节点（不含自身）。
     #[must_use]
     pub(crate) fn first_focusable_child_in_scope(&self, scope: ScopeId) -> Option<FocusId> {
         let &scope_idx = self.scope_map.get(&scope)?;
-        self.first_focusable_in_scope_idx(scope_idx, false)
+        self.first_focusable_in_scope_idx(scope_idx, false, 0)
     }
 
     /// 查找包含 `id` 且距离最近的带 [`RovingPolicy`] 的祖先作用域（不越过 `modal_root`）。
@@ -747,11 +747,20 @@ impl FocusTree {
             escape_scope,
             last_focused_lookup,
             &mut walk,
+            0,
         );
         walk
     }
 
+    /// Maximum recursive traversal depth in [`FocusTree`] to prevent call-stack
+    /// overflow on pathologically deep scope hierarchies.
+    const MAX_TRAVERSAL_DEPTH: usize = 256;
+
     /// 递归遍历作用域并按 `Local` / `Cycle` / `Once` 与局部 `tab_index` 产出 `Tab` 停点。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal traversal helper carries bounded recursion depth"
+    )]
     fn walk_tab_stops<F>(
         &self,
         scope_idx: u32,
@@ -760,9 +769,13 @@ impl FocusTree {
         escape_scope: Option<ScopeId>,
         last_focused_lookup: &F,
         walk: &mut TabStopWalk,
+        depth: usize,
     ) where
         F: Fn(ScopeId) -> Option<FocusId>,
     {
+        if depth >= Self::MAX_TRAVERSAL_DEPTH {
+            return;
+        }
         let Some(entry) = self.scopes.get(scope_idx as usize) else {
             return;
         };
@@ -840,6 +853,7 @@ impl FocusTree {
                         escape_scope,
                         last_focused_lookup,
                         walk,
+                        depth + 1,
                     );
                 }
             }
@@ -865,11 +879,19 @@ impl FocusTree {
                 return Some(remembered);
             }
         }
-        self.first_focusable_in_scope_idx(scope_idx, true)
+        self.first_focusable_in_scope_idx(scope_idx, true, 0)
     }
 
     /// 递归查找作用域内首个可聚焦目标。
-    fn first_focusable_in_scope_idx(&self, scope_idx: u32, allow_self: bool) -> Option<FocusId> {
+    fn first_focusable_in_scope_idx(
+        &self,
+        scope_idx: u32,
+        allow_self: bool,
+        depth: usize,
+    ) -> Option<FocusId> {
+        if depth >= Self::MAX_TRAVERSAL_DEPTH {
+            return None;
+        }
         let entry = self.scopes.get(scope_idx as usize)?;
         if !entry.effective_enabled {
             return None;
@@ -882,7 +904,9 @@ impl FocusTree {
                     }
                 }
                 ChildTarget::Scope(child_scope_idx) => {
-                    if let Some(found) = self.first_focusable_in_scope_idx(child_scope_idx, true) {
+                    if let Some(found) =
+                        self.first_focusable_in_scope_idx(child_scope_idx, true, depth + 1)
+                    {
                         return Some(found);
                     }
                 }
@@ -895,7 +919,15 @@ impl FocusTree {
     }
 
     /// 递归按后序收集有效叶子 Landmark（子地标有效时折叠父地标）。
-    fn collect_landmarks_recursive(&self, scope_idx: u32, out: &mut SmallVec<[ScopeId; 8]>) {
+    fn collect_landmarks_recursive(
+        &self,
+        scope_idx: u32,
+        depth: usize,
+        out: &mut SmallVec<[ScopeId; 8]>,
+    ) {
+        if depth >= Self::MAX_TRAVERSAL_DEPTH {
+            return;
+        }
         let Some(entry) = self.scopes.get(scope_idx as usize) else {
             return;
         };
@@ -907,7 +939,7 @@ impl FocusTree {
         while let Some(link_idx) = link {
             if let Some(child_link) = self.child_links.get(link_idx as usize) {
                 if let ChildTarget::Scope(child_scope_idx) = child_link.target {
-                    self.collect_landmarks_recursive(child_scope_idx, out);
+                    self.collect_landmarks_recursive(child_scope_idx, depth + 1, out);
                 }
                 link = child_link.next;
             } else {
@@ -916,7 +948,9 @@ impl FocusTree {
         }
         if out.len() == start_len
             && entry.config.is_landmark
-            && self.first_focusable_in_scope_idx(scope_idx, true).is_some()
+            && self
+                .first_focusable_in_scope_idx(scope_idx, true, depth)
+                .is_some()
         {
             out.push(entry.config.id);
         }
@@ -1145,5 +1179,23 @@ mod shortcut_context_tests {
         tree_b.push_node(FocusNode::new(FocusId::new(1)).with_shortcut_context("TreeView"));
 
         assert_ne!(tree_a.fingerprint(), tree_b.fingerprint());
+    }
+
+    #[test]
+    fn deeply_nested_scopes_stay_bounded_without_stack_overflow() {
+        let mut tree = FocusTree::new();
+        let depth = FocusTree::MAX_TRAVERSAL_DEPTH + 32;
+        for i in 1..=depth {
+            tree.begin_scope(FocusScope::new(ScopeId::from_raw(i as u64)).with_landmark(true));
+        }
+        tree.push_node(FocusNode::new(FocusId::new(99_999)));
+        for _ in 0..depth {
+            tree.end_scope();
+        }
+        // None of the recursive traversals may overflow the stack.
+        let walk = tree.collect_tab_stops(ScopeId::ROOT, None, None, &|_| None);
+        assert!(walk.stops.is_empty());
+        assert_eq!(tree.first_focusable_in_scope(ScopeId::ROOT), None);
+        assert!(tree.landmarks(None).is_empty());
     }
 }

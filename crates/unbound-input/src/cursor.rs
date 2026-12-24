@@ -192,69 +192,66 @@ pub enum CursorSource {
     Capture = 5,
 }
 
-#[derive(Copy, Clone, Debug)]
-struct Entry {
-    source: CursorSource,
-    kind: CursorKind,
-    seq: u64,
-}
+const CURSOR_SOURCE_COUNT: usize = 6;
 
-/// 单帧内按优先级排序的光标请求集合。
-#[derive(Clone, Debug, Default)]
+/// 单帧内按优先级排序的光标请求集合（固定 6 槽位，零堆分配 O(1) 操作）。
+#[derive(Copy, Clone, Debug, Default)]
 pub struct CursorStack {
-    entries: Vec<Entry>,
-    seq: u64,
+    slots: [Option<CursorKind>; CURSOR_SOURCE_COUNT],
+    count: usize,
 }
 
 impl CursorStack {
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub const fn new() -> Self {
+        Self {
+            slots: [None; CURSOR_SOURCE_COUNT],
+            count: 0,
+        }
     }
 
     /// 开始新一帧：丢弃上一帧的所有请求。
     pub fn clear(&mut self) {
-        self.entries.clear();
+        self.slots = [None; CURSOR_SOURCE_COUNT];
+        self.count = 0;
     }
 
     /// 为 `source` 请求光标，替换其此前的任意请求。
     pub fn push(&mut self, source: CursorSource, kind: CursorKind) {
-        self.seq += 1;
-        if let Some(entry) = self.entries.iter_mut().find(|e| e.source == source) {
-            entry.kind = kind;
-            entry.seq = self.seq;
-            return;
+        let idx = source as usize;
+        if self.slots[idx].replace(kind).is_none() {
+            self.count += 1;
         }
-        self.entries.push(Entry {
-            source,
-            kind,
-            seq: self.seq,
-        });
     }
 
     /// 移除来自 `source` 的光标请求。
     pub fn pop(&mut self, source: CursorSource) {
-        self.entries.retain(|e| e.source != source);
+        let idx = source as usize;
+        if self.slots[idx].take().is_some() {
+            self.count -= 1;
+        }
     }
 
     /// 最高优先级的光标请求，若无请求则返回 [`CursorKind::Default`]。
     #[must_use]
     pub fn resolve(&self) -> CursorKind {
-        self.entries
-            .iter()
-            .max_by_key(|e| (e.source, e.seq))
-            .map_or(CursorKind::Default, |e| e.kind)
+        for slot in self.slots.iter().rev() {
+            if let Some(kind) = *slot {
+                return kind;
+            }
+        }
+        CursorKind::Default
     }
 
     /// 当前正在请求光标的来源数量。
     #[must_use]
-    pub fn len(&self) -> usize {
-        self.entries.len()
+    pub const fn len(&self) -> usize {
+        self.count
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+    pub const fn is_empty(&self) -> bool {
+        self.count == 0
     }
 }
 
@@ -374,5 +371,34 @@ mod tests {
             CursorKind::rotated_handle_spec(Handle::Rotate, f32::NAN),
             (RotatedCursorKind::Rotate, 0.0)
         );
+    }
+
+    #[test]
+    fn cursor_stack_fixed_slots_track_len_replace_pop_and_clear() {
+        let mut stack = CursorStack::new();
+        assert!(stack.is_empty());
+        assert_eq!(stack.len(), 0);
+        assert_eq!(stack.resolve(), CursorKind::Default);
+
+        stack.push(CursorSource::Text, CursorKind::Pointer);
+        stack.push(CursorSource::Text, CursorKind::Text);
+        assert_eq!(stack.len(), 1);
+        assert_eq!(stack.resolve(), CursorKind::Text);
+
+        stack.push(CursorSource::Overlay, CursorKind::Move);
+        assert_eq!(stack.len(), 2);
+        assert_eq!(stack.resolve(), CursorKind::Move);
+
+        // Popping an absent source must not underflow len.
+        stack.pop(CursorSource::Capture);
+        assert_eq!(stack.len(), 2);
+
+        stack.pop(CursorSource::Overlay);
+        assert_eq!(stack.len(), 1);
+        assert_eq!(stack.resolve(), CursorKind::Text);
+
+        stack.clear();
+        assert!(stack.is_empty());
+        assert_eq!(stack.resolve(), CursorKind::Default);
     }
 }

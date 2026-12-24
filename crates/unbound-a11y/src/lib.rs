@@ -596,16 +596,16 @@ impl A11yNode {
         if self.level > 0 {
             node.set_level(self.level as usize);
         }
-        if let Some(numeric_value) = self.numeric_value {
+        if let Some(numeric_value) = self.numeric_value.filter(|v| v.is_finite()) {
             node.set_numeric_value(numeric_value);
         }
-        if let Some(min_numeric_value) = self.min_numeric_value {
+        if let Some(min_numeric_value) = self.min_numeric_value.filter(|v| v.is_finite()) {
             node.set_min_numeric_value(min_numeric_value);
         }
-        if let Some(max_numeric_value) = self.max_numeric_value {
+        if let Some(max_numeric_value) = self.max_numeric_value.filter(|v| v.is_finite()) {
             node.set_max_numeric_value(max_numeric_value);
         }
-        if let Some(numeric_value_step) = self.numeric_value_step {
+        if let Some(numeric_value_step) = self.numeric_value_step.filter(|v| v.is_finite()) {
             node.set_numeric_value_step(numeric_value_step);
         }
         if let Some(text_selection) = self.text_selection {
@@ -631,16 +631,16 @@ impl A11yNode {
             let ids: Vec<NodeId> = self.described_by.iter().map(|id| NodeId(*id)).collect();
             node.set_described_by(ids);
         }
-        if let Some(scroll_x) = self.scroll_x {
+        if let Some(scroll_x) = self.scroll_x.filter(|v| v.is_finite()) {
             node.set_scroll_x(scroll_x);
         }
-        if let Some(scroll_y) = self.scroll_y {
+        if let Some(scroll_y) = self.scroll_y.filter(|v| v.is_finite()) {
             node.set_scroll_y(scroll_y);
         }
-        if let Some(scroll_x_max) = self.scroll_x_max {
+        if let Some(scroll_x_max) = self.scroll_x_max.filter(|v| v.is_finite()) {
             node.set_scroll_x_max(scroll_x_max);
         }
-        if let Some(scroll_y_max) = self.scroll_y_max {
+        if let Some(scroll_y_max) = self.scroll_y_max.filter(|v| v.is_finite()) {
             node.set_scroll_y_max(scroll_y_max);
         }
         if !children.is_empty() {
@@ -651,6 +651,57 @@ impl A11yNode {
             node.add_action(action.to_accesskit());
         }
         node
+    }
+
+    /// Bitwise equality that treats identical NaN bit patterns as equal so
+    /// steady-state `upsert` diffing does not re-dirty nodes every frame.
+    fn eq_bitwise(&self, other: &Self) -> bool {
+        fn opt_f64_eq(a: Option<f64>, b: Option<f64>) -> bool {
+            match (a, b) {
+                (Some(x), Some(y)) => x.to_bits() == y.to_bits(),
+                (None, None) => true,
+                _ => false,
+            }
+        }
+        fn rect_eq(a: Rect, b: Rect) -> bool {
+            a.origin.x.to_bits() == b.origin.x.to_bits()
+                && a.origin.y.to_bits() == b.origin.y.to_bits()
+                && a.size.x.to_bits() == b.size.x.to_bits()
+                && a.size.y.to_bits() == b.size.y.to_bits()
+        }
+
+        self.role == other.role
+            && self.label == other.label
+            && self.description == other.description
+            && self.value == other.value
+            && rect_eq(self.bounds, other.bounds)
+            && self.disabled == other.disabled
+            && self.read_only == other.read_only
+            && self.selected == other.selected
+            && self.toggled == other.toggled
+            && self.live == other.live
+            && self.expanded == other.expanded
+            && self.focusable == other.focusable
+            && self.level == other.level
+            && opt_f64_eq(self.numeric_value, other.numeric_value)
+            && opt_f64_eq(self.min_numeric_value, other.min_numeric_value)
+            && opt_f64_eq(self.max_numeric_value, other.max_numeric_value)
+            && opt_f64_eq(self.numeric_value_step, other.numeric_value_step)
+            && self.placeholder == other.placeholder
+            && self.text_selection == other.text_selection
+            && self.pos_in_set == other.pos_in_set
+            && self.size_of_set == other.size_of_set
+            && self.active_descendant == other.active_descendant
+            && self.modal == other.modal
+            && self.labelled_by == other.labelled_by
+            && self.described_by == other.described_by
+            && opt_f64_eq(self.scroll_x, other.scroll_x)
+            && opt_f64_eq(self.scroll_y, other.scroll_y)
+            && opt_f64_eq(self.scroll_x_max, other.scroll_x_max)
+            && opt_f64_eq(self.scroll_y_max, other.scroll_y_max)
+            && self.actions == other.actions
+            && self.z_index == other.z_index
+            && self.tags == other.tags
     }
 }
 
@@ -1395,7 +1446,7 @@ impl Semantics {
             self.frame_seen.insert(id);
         }
         if let Some(existing) = self.nodes.get_mut(&id) {
-            if *existing != node {
+            if !existing.eq_bitwise(&node) {
                 *existing = node;
                 self.dirty.insert(id);
             }
@@ -1403,12 +1454,10 @@ impl Semantics {
         }
         self.nodes.insert(id, node);
         self.dirty.insert(id);
-        if id != self.root {
-            // 没有父节点的新节点会违反协议；将其挂载到根节点下，以保持树结构合法。
-            let list = self.children.entry(self.root).or_default();
-            if !list.contains(&id) {
-                list.push(id);
-            }
+        if id != self.root && !self.parents.contains_key(&id) {
+            // Attach unparented nodes under root in O(1) without overwriting
+            // an existing parent relationship established via `set_children`.
+            self.children.entry(self.root).or_default().push(id);
             self.parents.insert(id, self.root);
             self.structural.insert(self.root);
         }
@@ -1535,28 +1584,28 @@ impl Semantics {
                 || overflow_ancestors.contains(&candidate)
         };
 
-        let mut accepted: Vec<u64> =
-            Vec::with_capacity(if chain_corrupted { 0 } else { children.len() });
+        if chain_corrupted {
+            // Refuse to mutate when the ancestor chain is already corrupted.
+            return;
+        }
+        let mut accepted: Vec<u64> = Vec::with_capacity(children.len());
         // 小列表直接线性去重零哈希分配，大列表切换 FxHashSet 将 O(n^2) 降为 O(n)。
         let mut accepted_set: Option<FxHashSet<u64>> = None;
-        if !chain_corrupted {
-            if children.len() > 16 {
-                let mut set =
-                    FxHashSet::with_capacity_and_hasher(children.len(), Default::default());
-                for &child in children {
-                    if is_ancestor(child) || !set.insert(child) {
-                        continue;
-                    }
-                    accepted.push(child);
+        if children.len() > 16 {
+            let mut set = FxHashSet::with_capacity_and_hasher(children.len(), Default::default());
+            for &child in children {
+                if is_ancestor(child) || !set.insert(child) {
+                    continue;
                 }
-                accepted_set = Some(set);
-            } else {
-                for &child in children {
-                    if is_ancestor(child) || accepted.contains(&child) {
-                        continue;
-                    }
-                    accepted.push(child);
+                accepted.push(child);
+            }
+            accepted_set = Some(set);
+        } else {
+            for &child in children {
+                if is_ancestor(child) || accepted.contains(&child) {
+                    continue;
                 }
+                accepted.push(child);
             }
         }
 
@@ -1575,7 +1624,7 @@ impl Semantics {
                     Some(set) => set.contains(old),
                     None => accepted.contains(old),
                 };
-                if !kept {
+                if !kept && self.parents.get(old) == Some(&parent) {
                     self.parents.remove(old);
                 }
             }
@@ -1586,8 +1635,14 @@ impl Semantics {
             // 否则 AccessKit 读取方会看到重复的子节点。
             if let Some(old) = self.parents.get(&child).copied() {
                 if old != parent {
-                    if let Some(list) = self.children.get_mut(&old) {
+                    let remove_empty = if let Some(list) = self.children.get_mut(&old) {
                         list.retain(|c| *c != child);
+                        list.is_empty()
+                    } else {
+                        false
+                    };
+                    if remove_empty {
+                        self.children.remove(&old);
                     }
                     self.dirty.insert(old);
                     self.structural.insert(old);
@@ -1775,12 +1830,15 @@ impl Semantics {
         let parent = self.parent_of(id);
         // 叶子节点快速路径：无子节点时直接删除，避免为常见单节点清扫分配 Vec 与 FxHashSet。
         let first_children = self.children.remove(&id);
-        self.nodes.remove(&id);
+        let removed_node = self.nodes.remove(&id).is_some();
+        let removed_parent = self.parents.remove(&id).is_some();
+        if !removed_node && !removed_parent && first_children.is_none() && parent.is_none() {
+            return;
+        }
         self.frame_seen.remove(&id);
         self.dirty.remove(&id);
         self.structural.remove(&id);
         self.removed.insert(id);
-        self.parents.remove(&id);
 
         if let Some(mut stack) = first_children.filter(|children| !children.is_empty()) {
             let mut seen = FxHashSet::with_capacity_and_hasher(stack.len() + 1, Default::default());
@@ -1802,8 +1860,14 @@ impl Semantics {
             }
         }
         if let Some(parent) = parent {
-            if let Some(children) = self.children.get_mut(&parent) {
+            let remove_empty = if let Some(children) = self.children.get_mut(&parent) {
                 children.retain(|child| *child != id);
+                children.is_empty()
+            } else {
+                false
+            };
+            if remove_empty {
+                self.children.remove(&parent);
             }
             self.structural.insert(parent);
         }
@@ -1841,8 +1905,8 @@ impl Semantics {
         let mut seen =
             FxHashSet::with_capacity_and_hasher(direct_children.len() + 1, Default::default());
         let mut stack = Vec::with_capacity(direct_children.len() + 1);
-        stack.push(id);
-        while let Some(current) = stack.pop() {
+        stack.push((id, 0usize));
+        while let Some((current, depth)) = stack.pop() {
             if !self.nodes.contains_key(&current) {
                 continue;
             }
@@ -1851,9 +1915,12 @@ impl Semantics {
                 continue;
             }
             out.push(current);
+            if depth >= MAX_TREE_DEPTH {
+                continue;
+            }
             // 逆序压栈，保证弹出顺序与子节点顺序一致。
             for child in self.children_of(current).iter().rev() {
-                stack.push(*child);
+                stack.push((*child, depth + 1));
             }
         }
         out
@@ -1924,10 +1991,13 @@ impl Semantics {
 
         let mut queue = std::collections::VecDeque::with_capacity(cap.min(256));
         reachable.insert(self.root);
-        queue.push_back(self.root);
+        queue.push_back((self.root, 0usize));
 
-        while let Some(id) = queue.pop_front() {
+        while let Some((id, depth)) = queue.pop_front() {
             order.push(id);
+            if depth >= MAX_TREE_DEPTH {
+                continue;
+            }
             let raw_children = self.children_of(id);
             if raw_children.is_empty() {
                 continue;
@@ -1950,7 +2020,7 @@ impl Semantics {
                 }
                 valid.push(child);
                 parent_in_tree.insert(child, id);
-                queue.push_back(child);
+                queue.push_back((child, depth + 1));
             }
             if !valid.is_empty() {
                 clean_children.insert(id, valid);
@@ -3683,5 +3753,108 @@ mod tests {
                 A11yAction::SetSequentialFocusNavigationStartingPoint,
             ]
         );
+    }
+
+    #[test]
+    fn upsert_nan_node_keeps_steady_state_clean_and_filters_non_finite_accesskit_values() {
+        let mut s = tree();
+        let node = A11yNode::new(Role::Slider, "Volume", rect(f32::NAN, 0.0, 100.0, 20.0))
+            .with_numeric_value(f64::NAN)
+            .with_numeric_range(f64::NEG_INFINITY, f64::INFINITY, Some(f64::NAN))
+            .with_scroll_x(f64::NAN, f64::INFINITY)
+            .with_scroll_y(12.5, f64::NAN);
+        assert!(s.upsert(2, node.clone()));
+        let first_update = s.take_update().expect("initial update");
+        let ak_node = first_update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == NodeId(2))
+            .map(|(_, n)| n)
+            .expect("node 2 exported");
+        assert_eq!(ak_node.numeric_value(), None);
+        assert_eq!(ak_node.min_numeric_value(), None);
+        assert_eq!(ak_node.max_numeric_value(), None);
+        assert_eq!(ak_node.numeric_value_step(), None);
+        assert_eq!(ak_node.scroll_x(), None);
+        assert_eq!(ak_node.scroll_x_max(), None);
+        assert_eq!(ak_node.scroll_y(), Some(12.5));
+        assert_eq!(ak_node.scroll_y_max(), None);
+
+        // Re-upserting the exact same NaN-containing node must not re-dirty it.
+        assert!(!s.upsert(2, node));
+        assert_eq!(s.pending(), 0);
+        assert!(s.take_update().is_none());
+    }
+
+    #[test]
+    fn upsert_preserves_preexisting_parent_and_remove_missing_keeps_fast_path() {
+        let mut s = tree();
+        s.upsert(
+            2,
+            A11yNode::new(
+                Role::GenericContainer,
+                "Container",
+                rect(0.0, 0.0, 100.0, 100.0),
+            ),
+        );
+        s.set_children(2, &[3]);
+        // Upserting child 3 after `set_children(2, &[3])` must keep parent 2.
+        assert!(s.upsert(
+            3,
+            A11yNode::new(Role::Button, "Child", rect(0.0, 0.0, 50.0, 20.0))
+        ));
+        assert_eq!(s.parent_of(3), Some(2));
+        assert!(!s.children_of(1).contains(&3));
+
+        assert!(s.take_update().is_some());
+        // Removing a non-existent node must not dirty `removed` or trigger an update.
+        s.remove(9999);
+        assert!(s.removed.is_empty());
+        assert!(s.take_update().is_none());
+
+        // Removing the sole child prunes the empty children entry.
+        s.remove(3);
+        assert!(!s.children.contains_key(&2));
+    }
+
+    #[test]
+    fn set_children_refuses_corrupted_chain_and_traversal_respects_max_depth() {
+        let mut s = tree();
+        s.upsert(
+            2,
+            A11yNode::new(Role::GenericContainer, "A", rect(0.0, 0.0, 10.0, 10.0)),
+        );
+        s.upsert(
+            3,
+            A11yNode::new(Role::GenericContainer, "B", rect(0.0, 0.0, 10.0, 10.0)),
+        );
+        s.upsert(
+            4,
+            A11yNode::new(Role::Button, "Leaf", rect(0.0, 0.0, 10.0, 10.0)),
+        );
+        s.set_children(2, &[4]);
+        // Corrupt the ancestor chain of node 2 into a cycle.
+        s.parents.insert(2, 3);
+        s.parents.insert(3, 2);
+        // `set_children` must refuse to mutate and keep existing children intact.
+        s.set_children(2, &[3]);
+        assert_eq!(s.children_of(2), &[4]);
+
+        // Verify `descendants` and `collect_reachable_snapshot` bound traversal at MAX_TREE_DEPTH.
+        let mut deep = tree();
+        let chain_len = MAX_TREE_DEPTH + 10;
+        for id in 2..=(chain_len as u64 + 1) {
+            deep.upsert(
+                id,
+                A11yNode::new(Role::GenericContainer, "", rect(0.0, 0.0, 1.0, 1.0)),
+            );
+            deep.parents.insert(id, id - 1);
+            deep.children.insert(id - 1, vec![id]);
+        }
+        deep.children.insert(1, vec![2]);
+        let desc = deep.descendants(1);
+        assert_eq!(desc.len(), MAX_TREE_DEPTH + 1);
+        let snap = deep.collect_reachable_snapshot();
+        assert_eq!(snap.order.len(), MAX_TREE_DEPTH + 1);
     }
 }

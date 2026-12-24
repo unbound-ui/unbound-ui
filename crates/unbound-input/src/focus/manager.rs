@@ -28,6 +28,9 @@ pub fn find_xy_focus_candidate(
     candidates: &[(FocusId, [f32; 4])],
 ) -> Option<FocusId> {
     let [ox, oy, ow, oh] = origin_rect;
+    if !ox.is_finite() || !oy.is_finite() || !ow.is_finite() || !oh.is_finite() {
+        return None;
+    }
     if ow <= 0.0 || oh <= 0.0 {
         return None;
     }
@@ -40,7 +43,14 @@ pub fn find_xy_focus_candidate(
 
     let mut best: Option<((u8, f32, u64), FocusId)> = None;
     for &(cand_id, [cx, cy, cw, ch]) in candidates {
-        if cand_id == origin_id || cw <= 0.0 || ch <= 0.0 {
+        if cand_id == origin_id
+            || !cx.is_finite()
+            || !cy.is_finite()
+            || !cw.is_finite()
+            || !ch.is_finite()
+            || cw <= 0.0
+            || ch <= 0.0
+        {
             continue;
         }
         let c_min_x = cx;
@@ -95,6 +105,9 @@ pub fn find_xy_focus_candidate(
         let tier = u8::from(sec_overlap <= 0.0);
         let score =
             primary_gap + sec_gap * 2.5 + sec_center_dist * 0.25 + primary_center_delta * 0.1;
+        if !score.is_finite() {
+            continue;
+        }
         let rank = (tier, score, cand_id.raw());
         let is_better = match best {
             None => true,
@@ -111,6 +124,9 @@ pub fn find_xy_focus_candidate(
     }
     best.map(|(_, id)| id)
 }
+
+/// Maximum depth for `trap_stack` and `return_focus_stack` to prevent unbounded growth.
+const MAX_FOCUS_STACK_DEPTH: usize = 256;
 
 /// 用于计算陷阱栈指纹的 FNV-1a 偏移基值。
 const TRAP_FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -834,6 +850,8 @@ impl FocusManager {
     pub fn push_trap(&mut self, scope: ScopeId, level: FocusTrapLevel) {
         if let Some(pos) = self.trap_stack.iter().position(|e| e.scope == scope) {
             self.trap_stack.remove(pos);
+        } else if self.trap_stack.len() >= MAX_FOCUS_STACK_DEPTH {
+            self.trap_stack.remove(0);
         }
         self.trap_stack.push(FocusTrapEntry { scope, level });
         self.reconcile_dirty = true;
@@ -920,6 +938,8 @@ impl FocusManager {
             .position(|e| e.overlay_scope == entry.overlay_scope)
         {
             self.return_focus_stack.remove(pos);
+        } else if self.return_focus_stack.len() >= MAX_FOCUS_STACK_DEPTH {
+            self.return_focus_stack.remove(0);
         }
         self.return_focus_stack.push(entry);
     }
@@ -1359,5 +1379,52 @@ impl FocusManager {
             h = h.wrapping_mul(TRAP_FNV_PRIME);
         }
         h
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    #[test]
+    fn xy_focus_ignores_non_finite_origin_and_candidate_rects() {
+        let origin = FocusId::new(1);
+        let bad_cand = FocusId::new(2);
+        let good_cand = FocusId::new(3);
+
+        assert_eq!(
+            find_xy_focus_candidate(
+                origin,
+                [f32::NAN, 0.0, 20.0, 20.0],
+                FocusDirection::Right,
+                &[(good_cand, [40.0, 0.0, 20.0, 20.0])],
+            ),
+            None
+        );
+
+        assert_eq!(
+            find_xy_focus_candidate(
+                origin,
+                [0.0, 0.0, 20.0, 20.0],
+                FocusDirection::Right,
+                &[
+                    (bad_cand, [30.0, 0.0, f32::NAN, 20.0]),
+                    (good_cand, [60.0, 0.0, 20.0, 20.0]),
+                ],
+            ),
+            Some(good_cand)
+        );
+    }
+
+    #[test]
+    fn trap_and_return_focus_stacks_stay_bounded() {
+        let mut mgr = FocusManager::default();
+        for i in 1..=(MAX_FOCUS_STACK_DEPTH as u64 + 16) {
+            let scope = ScopeId::from_raw(i);
+            mgr.push_trap(scope, FocusTrapLevel::Modal);
+            mgr.push_return_focus_for(scope);
+        }
+        assert_eq!(mgr.trap_stack().len(), MAX_FOCUS_STACK_DEPTH);
+        assert_eq!(mgr.return_focus_stack().len(), MAX_FOCUS_STACK_DEPTH);
     }
 }
