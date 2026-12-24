@@ -271,6 +271,7 @@ pub fn build_elements_tree_forest(
     }
 
     let mut forest = DevToolsTreeForest::default();
+    forest.roots.reserve(root_indices.len());
     for &idx in &root_indices {
         let node = &snapshot.nodes[idx];
         let has_children = raw_children.get(&node.key).is_some_and(|c| !c.is_empty());
@@ -278,20 +279,17 @@ pub fn build_elements_tree_forest(
             .roots
             .push(TreeRow::new(node.key, node.depth, has_children));
     }
-    for (parent_key, child_indices) in raw_children {
+    forest.children.reserve(raw_children.len());
+    for (&parent_key, child_indices) in &raw_children {
         let rows = child_indices
-            .into_iter()
-            .map(|c_idx| {
+            .iter()
+            .map(|&c_idx| {
                 let node = &snapshot.nodes[c_idx];
-                let has_children = snapshot.nodes.get(c_idx).is_some_and(|n| {
-                    if let Some(ref set) = allowed {
-                        snapshot.nodes.iter().enumerate().any(|(j, candidate)| {
-                            set.contains(&j) && candidate.parent_key == Some(n.key)
-                        })
-                    } else {
-                        n.has_children
-                    }
-                });
+                let has_children = if allowed.is_some() {
+                    raw_children.get(&node.key).is_some_and(|c| !c.is_empty())
+                } else {
+                    node.has_children
+                };
                 TreeRow::new(node.key, node.depth, has_children)
             })
             .collect();
@@ -313,23 +311,25 @@ pub fn build_frame_events_tree_forest(
         id_to_idx.entry(ev.event_id).or_insert(idx);
     }
 
-    let query = search_query.trim().to_ascii_lowercase();
+    let query = search_query.trim();
+    let mut visited = FxHashSet::default();
     let allowed: Option<FxHashSet<u32>> = if query.is_empty() {
         None
     } else {
         let mut keep = FxHashSet::default();
+        let mut id_buf = [0u8; 10];
         for ev in &capture.events {
-            let name_match = ev.name.to_ascii_lowercase().contains(&query);
-            let id_match = ev.event_id.to_string().contains(&query);
+            let name_match = crate::contains_ascii_ignore_case(&ev.name, query);
+            let id_match =
+                !name_match && crate::format_u32_stack(ev.event_id, &mut id_buf).contains(query);
             if name_match || id_match {
                 keep.insert(ev.event_id);
                 let mut cur = ev.parent_id;
-                let mut visited = FxHashSet::default();
+                visited.clear();
                 while let Some(pid) = cur {
-                    if !visited.insert(pid) {
+                    if !visited.insert(pid) || !keep.insert(pid) {
                         break;
                     }
-                    keep.insert(pid);
                     cur = id_to_idx
                         .get(&pid)
                         .and_then(|&p_idx| capture.events[p_idx].parent_id);
@@ -339,22 +339,48 @@ pub fn build_frame_events_tree_forest(
         Some(keep)
     };
 
-    // 计算无深度截断的真实深度（循环保护防止异常环路）。
-    let compute_depth = |ev_idx: usize| -> u16 {
-        let mut depth = 0u16;
-        let mut cur = capture.events[ev_idx].parent_id;
-        let mut visited = FxHashSet::default();
-        while let Some(pid) = cur {
-            if !visited.insert(pid) {
+    // 预计算无深度截断的真实深度（复用 visited 集合并记忆化，O(N) 且内置环路保护）。
+    let mut depths: Vec<Option<u16>> = vec![None; capture.events.len()];
+    let mut chain: Vec<usize> = Vec::new();
+    for start_idx in 0..capture.events.len() {
+        if depths[start_idx].is_some() {
+            continue;
+        }
+        visited.clear();
+        chain.clear();
+        let mut cur_idx = start_idx;
+        let mut base_depth = 0u16;
+        loop {
+            if let Some(known) = depths[cur_idx] {
+                base_depth = known.saturating_add(1);
                 break;
             }
-            depth = depth.saturating_add(1);
-            cur = id_to_idx
-                .get(&pid)
-                .and_then(|&p_idx| capture.events[p_idx].parent_id);
+            let ev_id = capture.events[cur_idx].event_id;
+            if !visited.insert(ev_id) {
+                break;
+            }
+            chain.push(cur_idx);
+            let Some(pid) = capture.events[cur_idx].parent_id else {
+                break;
+            };
+            if let Some(&p_idx) = id_to_idx.get(&pid) {
+                if !visited.contains(&pid) {
+                    cur_idx = p_idx;
+                } else {
+                    break;
+                }
+            } else {
+                // 父事件不在快照中但仍计入一层缩进，与原逐跳逻辑保持完全一致。
+                base_depth = 1;
+                break;
+            }
         }
-        depth
-    };
+        for (offset, &idx) in chain.iter().rev().enumerate() {
+            let d = base_depth.saturating_add(u16::try_from(offset).unwrap_or(u16::MAX));
+            depths[idx] = Some(d);
+        }
+    }
+    let compute_depth = |ev_idx: usize| -> u16 { depths[ev_idx].unwrap_or(0) };
 
     let mut raw_children: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
     let mut root_indices: Vec<usize> = Vec::new();

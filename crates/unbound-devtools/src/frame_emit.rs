@@ -404,13 +404,30 @@ pub fn resolve_visible_frame_events(
     capture: &RenderFrameCapture,
     state: &DevToolsState,
 ) -> Vec<(usize, u32)> {
-    let query = state.frame.search_query.trim().to_ascii_lowercase();
-    let mut visible = Vec::with_capacity(capture.events.len());
+    let query = state.frame.search_query.trim();
+    let mut id_to_idx: rustc_hash::FxHashMap<u32, usize> =
+        rustc_hash::FxHashMap::with_capacity_and_hasher(capture.events.len(), Default::default());
     for (idx, ev) in capture.events.iter().enumerate() {
+        id_to_idx.entry(ev.event_id).or_insert(idx);
+    }
+
+    let mut visible = Vec::with_capacity(capture.events.len());
+    let mut visited = rustc_hash::FxHashSet::default();
+    let mut id_buf = [0u8; 10];
+    for (idx, ev) in capture.events.iter().enumerate() {
+        if !query.is_empty() {
+            let name_match = crate::contains_ascii_ignore_case(&ev.name, query);
+            let id_match =
+                !name_match && crate::format_u32_stack(ev.event_id, &mut id_buf).contains(query);
+            if !name_match && !id_match {
+                continue;
+            }
+        }
+
         let mut depth = 0u32;
         let mut cur_parent = ev.parent_id;
         let mut hidden_by_ancestor = false;
-        let mut visited = rustc_hash::FxHashSet::default();
+        visited.clear();
         visited.insert(ev.event_id);
         while let Some(pid) = cur_parent {
             if !visited.insert(pid) {
@@ -421,21 +438,12 @@ pub fn resolve_visible_frame_events(
                 hidden_by_ancestor = true;
                 break;
             }
-            cur_parent = capture
-                .events
-                .iter()
-                .find(|p| p.event_id == pid)
-                .and_then(|p| p.parent_id);
+            cur_parent = id_to_idx
+                .get(&pid)
+                .and_then(|&p_idx| capture.events[p_idx].parent_id);
         }
         if hidden_by_ancestor && query.is_empty() {
             continue;
-        }
-        if !query.is_empty() {
-            let name_match = ev.name.to_ascii_lowercase().contains(&query);
-            let id_match = ev.event_id.to_string().contains(&query);
-            if !name_match && !id_match {
-                continue;
-            }
         }
         visible.push((idx, depth));
     }

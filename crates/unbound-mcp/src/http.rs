@@ -21,6 +21,9 @@ use crate::auth::{HttpAuthPolicy, NetworkExposureMode, TokenStore, TransportPeer
 use crate::dispatcher::McpDispatcher;
 use crate::protocol::{JsonRpcError, jsonrpc_err_response};
 
+/// 单次 HTTP 请求体初始预分配上限（64 KiB），防范恶意超大 `Content-Length` 声明在未收到真实数据前触发 OOM。
+const INITIAL_BODY_PREALLOC_CAP: usize = 64 * 1024;
+
 /// 跨设备 HTTP 监听模式下拦截 `render_readback_target` 暴露本机 `png_path` 路径时返回的错误码。
 pub const CROSS_DEVICE_PNG_PATH_FORBIDDEN_CODE: &str = "PNG_PATH_DISABLED_CROSS_DEVICE";
 
@@ -35,28 +38,27 @@ pub fn is_cross_device_blocked_readback(tool_name: &str, arguments: &Value) -> b
     }
     match arguments.get("format").and_then(Value::as_str) {
         None => true,
-        Some(fmt) => matches!(
-            fmt.to_ascii_lowercase().as_str(),
-            "png_path" | "pngpath" | "png-path"
-        ),
+        Some(fmt) => {
+            fmt.eq_ignore_ascii_case("png_path")
+                || fmt.eq_ignore_ascii_case("pngpath")
+                || fmt.eq_ignore_ascii_case("png-path")
+        }
     }
 }
 
-/// 在跨设备 HTTP 模式下对原始 JSON-RPC `tools/call` 请求体实施本机 `png_path` 路径防泄露拦截。
-fn intercept_cross_device_readback(body: &[u8]) -> Option<Value> {
-    let req: Value = serde_json::from_slice(body).ok()?;
+/// 在跨设备 HTTP 模式下对已解析的 JSON-RPC `tools/call` 请求对象实施本机 `png_path` 路径防泄露拦截。
+///
+/// 复用单次 JSON 解析结果并按引用读取 `arguments`，避免跨设备路径重复解析与深拷贝。
+fn intercept_cross_device_readback_value(req: &Value) -> Option<Value> {
     let obj = req.as_object()?;
     if obj.get("method").and_then(Value::as_str) != Some("tools/call") {
         return None;
     }
-    let id = obj.get("id")?.clone();
+    let id = obj.get("id")?;
     let params = obj.get("params")?.as_object()?;
     let name = params.get("name")?.as_str()?;
-    let args = params
-        .get("arguments")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    if !is_cross_device_blocked_readback(name, &args) {
+    let args = params.get("arguments").unwrap_or(&Value::Null);
+    if !is_cross_device_blocked_readback(name, args) {
         return None;
     }
     let err = JsonRpcError::new(
@@ -70,7 +72,7 @@ fn intercept_cross_device_readback(body: &[u8]) -> Option<Value> {
         "tool": name,
         "allowedFormats": ["stats_only", "inline_png"],
     }));
-    Some(jsonrpc_err_response(id, &err))
+    Some(jsonrpc_err_response(id.clone(), &err))
 }
 
 /// 默认最大 HTTP 请求体大小（16 MiB）。
@@ -346,8 +348,12 @@ struct ParsedHttpRequest {
     body: Vec<u8>,
 }
 
-fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> Result<String, String> {
-    let mut buf = Vec::new();
+fn read_bounded_line_into<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> Result<usize, String> {
+    buf.clear();
     loop {
         let available = reader
             .fill_buf()
@@ -357,7 +363,7 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> Result<Str
         }
         if let Some(pos) = available.iter().position(|&b| b == b'\n') {
             let take_len = pos + 1;
-            if buf.len() + take_len > max_bytes {
+            if buf.len().saturating_add(take_len) > max_bytes {
                 return Err("HTTP header line too long".to_owned());
             }
             buf.extend_from_slice(&available[..take_len]);
@@ -365,13 +371,13 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> Result<Str
             break;
         }
         let avail_len = available.len();
-        if buf.len() + avail_len > max_bytes {
+        if buf.len().saturating_add(avail_len) > max_bytes {
             return Err("HTTP header line too long".to_owned());
         }
         buf.extend_from_slice(available);
         reader.consume(avail_len);
     }
-    String::from_utf8(buf).map_err(|_| "invalid UTF-8 in HTTP header".to_owned())
+    Ok(buf.len())
 }
 
 fn read_http_request<R: Read>(
@@ -379,23 +385,33 @@ fn read_http_request<R: Read>(
     max_body_bytes: usize,
 ) -> Result<ParsedHttpRequest, String> {
     let mut reader = BufReader::new(stream);
-    let request_line = read_bounded_line(&mut reader, DEFAULT_MAX_HEADER_BYTES)?;
-    if request_line.is_empty() {
+    let mut line_buf = Vec::with_capacity(256);
+
+    let req_len = read_bounded_line_into(&mut reader, &mut line_buf, DEFAULT_MAX_HEADER_BYTES)?;
+    if req_len == 0 {
         return Err("empty connection".to_owned());
     }
-    let parts: Vec<&str> = request_line.split_whitespace().collect();
-    if parts.len() < 2 {
+    let request_line =
+        std::str::from_utf8(&line_buf).map_err(|_| "invalid UTF-8 in HTTP header".to_owned())?;
+    let mut parts = request_line.split_whitespace();
+    let Some(raw_method) = parts.next() else {
         return Err("malformed HTTP request line".to_owned());
-    }
-    let method = parts[0].to_ascii_uppercase();
-    let target = parts[1].to_owned();
+    };
+    let Some(raw_target) = parts.next() else {
+        return Err("malformed HTTP request line".to_owned());
+    };
+    let method = raw_method.to_ascii_uppercase();
+    let target = raw_target.to_owned();
 
-    let mut headers = HashMap::new();
+    let mut headers: HashMap<String, String> = HashMap::with_capacity(8);
+    let mut parsed_content_length: Option<usize> = None;
     loop {
-        let line = read_bounded_line(&mut reader, DEFAULT_MAX_HEADER_BYTES)?;
-        if line.is_empty() {
+        let n = read_bounded_line_into(&mut reader, &mut line_buf, DEFAULT_MAX_HEADER_BYTES)?;
+        if n == 0 {
             break;
         }
+        let line = std::str::from_utf8(&line_buf)
+            .map_err(|_| "invalid UTF-8 in HTTP header".to_owned())?;
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
             break;
@@ -404,24 +420,41 @@ fn read_http_request<R: Read>(
             return Err("too many HTTP headers".to_owned());
         }
         if let Some((k, v)) = trimmed.split_once(':') {
-            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim();
+            if key == "transfer-encoding" {
+                return Err("Transfer-Encoding is not supported".to_owned());
+            }
+            if key == "content-length" {
+                let len = val
+                    .parse::<usize>()
+                    .map_err(|_| "invalid Content-Length header".to_owned())?;
+                if let Some(prev) = parsed_content_length
+                    && prev != len
+                {
+                    return Err("conflicting duplicate Content-Length headers".to_owned());
+                }
+                parsed_content_length = Some(len);
+            }
+            headers.insert(key, val.to_owned());
         }
     }
 
-    let content_length = match headers.get("content-length") {
-        Some(raw) => raw
-            .parse::<usize>()
-            .map_err(|_| "invalid Content-Length header".to_owned())?,
-        None => 0,
-    };
+    let content_length = parsed_content_length.unwrap_or(0);
     if content_length > max_body_bytes {
         return Err("request body too large".to_owned());
     }
-    let mut body = vec![0u8; content_length];
+
+    let mut body = Vec::with_capacity(content_length.min(INITIAL_BODY_PREALLOC_CAP));
     if content_length > 0 {
         reader
-            .read_exact(&mut body)
+            .by_ref()
+            .take(content_length as u64)
+            .read_to_end(&mut body)
             .map_err(|e| format!("read body failed: {e}"))?;
+        if body.len() != content_length {
+            return Err("unexpected EOF while reading request body".to_owned());
+        }
     }
 
     Ok(ParsedHttpRequest {
@@ -478,17 +511,27 @@ fn handle_http_connection<S: Read + Write>(
             "POST" => {
                 let wants_sse = prefers_sse(req.headers.get("accept").map(String::as_str));
                 let response = if shared.auth_policy.exposure == NetworkExposureMode::CrossDevice {
-                    intercept_cross_device_readback(&req.body)
-                        .or_else(|| shared.dispatcher.handle_bytes(&req.body))
+                    match serde_json::from_slice::<Value>(&req.body) {
+                        Ok(parsed) => intercept_cross_device_readback_value(&parsed)
+                            .or_else(|| shared.dispatcher.handle_value(parsed)),
+                        Err(err) => Some(jsonrpc_err_response(
+                            Value::Null,
+                            &JsonRpcError::parse_error(format!("parse error: {err}")),
+                        )),
+                    }
                 } else {
                     shared.dispatcher.handle_bytes(&req.body)
                 };
                 match response {
                     Some(val) if wants_sse => {
-                        let payload =
-                            serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_owned());
-                        let sse_body = format!("event: message\ndata: {payload}\n\n");
-                        write_sse_response(&mut stream, sse_body.as_bytes());
+                        let mut sse_buf = Vec::with_capacity(128);
+                        sse_buf.extend_from_slice(b"event: message\ndata: ");
+                        if serde_json::to_writer(&mut sse_buf, &val).is_err() {
+                            sse_buf.truncate(b"event: message\ndata: ".len());
+                            sse_buf.extend_from_slice(b"{}");
+                        }
+                        sse_buf.extend_from_slice(b"\n\n");
+                        write_sse_response(&mut stream, &sse_buf);
                     }
                     Some(val) => {
                         write_json_response(&mut stream, 200, "OK", &val);
@@ -507,7 +550,7 @@ fn handle_http_connection<S: Read + Write>(
             }
             "GET" => {
                 let accept = req.headers.get("accept").map(String::as_str).unwrap_or("");
-                if accept.to_ascii_lowercase().contains("text/event-stream") {
+                if contains_ascii_ignore_case(accept, b"text/event-stream") {
                     let sse_body = format!("event: endpoint\ndata: {}\n\n", shared.endpoint_path);
                     write_sse_response(&mut stream, sse_body.as_bytes());
                 } else {
@@ -541,12 +584,23 @@ fn handle_http_connection<S: Read + Write>(
     Ok(())
 }
 
+#[inline]
+fn contains_ascii_ignore_case(haystack: &str, needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
 fn prefers_sse(accept_header: Option<&str>) -> bool {
     let Some(accept) = accept_header else {
         return false;
     };
-    let lower = accept.to_ascii_lowercase();
-    lower.contains("text/event-stream") && !lower.contains("application/json")
+    contains_ascii_ignore_case(accept, b"text/event-stream")
+        && !contains_ascii_ignore_case(accept, b"application/json")
 }
 
 fn write_raw_response<W: Write>(

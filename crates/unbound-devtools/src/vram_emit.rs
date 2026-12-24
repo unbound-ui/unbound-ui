@@ -791,12 +791,13 @@ fn resource_matches_query(
         return true;
     }
     let display = format_vram_resource_display_name(res, strings);
-    let id_str = format!("#{}", res.id);
+    let mut id_buf = [0u8; 21];
+    let id_str = crate::format_hash_u64(res.id, &mut id_buf);
     let fields = [
         SearchField::new(res.debug_label.as_deref().unwrap_or(""), 100),
         SearchField::new(&display, 90),
         SearchField::new(&res.format, 70),
-        SearchField::new(&id_str, 60),
+        SearchField::new(id_str, 60),
     ];
     if matcher.match_fields(&fields, query).is_some() {
         return true;
@@ -823,7 +824,7 @@ fn compare_resources(
         VramSortBy::Name => {
             let na = format_vram_resource_display_name(a, strings);
             let nb = format_vram_resource_display_name(b, strings);
-            na.to_ascii_lowercase().cmp(&nb.to_ascii_lowercase())
+            crate::cmp_ascii_ignore_case(&na, &nb)
         }
         VramSortBy::Format => a.format.cmp(&b.format),
         VramSortBy::Category => a.category.index().cmp(&b.category.index()),
@@ -856,6 +857,28 @@ fn filtered_sorted_resource_indices(
         })
         .map(|(i, _)| i)
         .collect();
+
+    if state.sort_by == VramSortBy::Name {
+        // 按名称排序时仅预格式化一次展示名（O(N) 替代 O(N log N) 次格式化与小写化）。
+        let mut keyed: Vec<(usize, String)> = indices
+            .into_iter()
+            .map(|i| {
+                (
+                    i,
+                    format_vram_resource_display_name(&snapshot.resources[i], strings),
+                )
+            })
+            .collect();
+        keyed.sort_by(|(ia, na), (ib, nb)| {
+            let base = crate::cmp_ascii_ignore_case(na, nb);
+            let ordered = match state.sort_order {
+                VramSortOrder::Asc => base,
+                VramSortOrder::Desc => base.reverse(),
+            };
+            ordered.then_with(|| snapshot.resources[*ia].id.cmp(&snapshot.resources[*ib].id))
+        });
+        return keyed.into_iter().map(|(i, _)| i).collect();
+    }
 
     indices.sort_by(|&ia, &ib| {
         compare_resources(

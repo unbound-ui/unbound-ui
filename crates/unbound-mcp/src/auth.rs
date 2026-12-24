@@ -174,7 +174,7 @@ impl TokenStore {
         Ok(())
     }
 
-    /// 校验 HTTP `Authorization` 请求头（采用常量时间比较）。
+    /// 校验 HTTP `Authorization` 请求头（采用常量时间比较，持读锁零克隆直比）。
     ///
     /// 当 `require_token` 为 `true` 时，即使存储内未配置令牌也会拒绝访问（fail-closed）。
     #[must_use]
@@ -183,8 +183,11 @@ impl TokenStore {
         auth_header: Option<&str>,
         require_token: bool,
     ) -> bool {
-        let expected = self.current_token();
-        let Some(expected_token) = expected.as_deref().filter(|t| !t.is_empty()) else {
+        let guard = self
+            .token
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(expected_token) = guard.as_deref().filter(|t| !t.is_empty()) else {
             return !require_token;
         };
         let Some(auth) = auth_header else {
@@ -375,16 +378,28 @@ impl HttpAuthPolicy {
     }
 }
 
+#[inline]
+fn matches_canonical_u16_port(port_str: &str, expected_port: u16) -> bool {
+    let bytes = port_str.as_bytes();
+    if bytes.is_empty() || (bytes.len() > 1 && bytes[0] == b'0') {
+        return false;
+    }
+    bytes.iter().all(u8::is_ascii_digit) && port_str.parse::<u16>().ok() == Some(expected_port)
+}
+
 /// 严格校验本机回环 TCP `Host` 请求头，防止 DNS Rebinding 攻击。
 #[must_use]
 pub fn is_valid_loopback_host(host_header: Option<&str>, expected_port: u16) -> bool {
     let Some(raw) = host_header.map(str::trim) else {
         return false;
     };
-    let expected_v4 = format!("127.0.0.1:{expected_port}");
-    let expected_lh = format!("localhost:{expected_port}");
-    let expected_v6 = format!("[::1]:{expected_port}");
-    raw == expected_v4 || raw.eq_ignore_ascii_case(&expected_lh) || raw == expected_v6
+    let (host_part, Some(port_part)) = split_host_and_port(raw) else {
+        return false;
+    };
+    if !matches_canonical_u16_port(port_part, expected_port) {
+        return false;
+    }
+    host_part == "127.0.0.1" || host_part.eq_ignore_ascii_case("localhost") || host_part == "[::1]"
 }
 
 /// 校验本地无端口 IPC 请求的 `Host` 请求头（允许 `localhost`、`127.0.0.1`、`unbound-ipc`）。
@@ -423,7 +438,7 @@ pub fn is_host_allowed(
         return false;
     }
     if let Some(port_str) = port_part {
-        if port_str.parse::<u16>().ok() != Some(expected_port) {
+        if !matches_canonical_u16_port(port_str, expected_port) {
             return false;
         }
     } else if expected_port != 80 && expected_port != 443 {
@@ -472,18 +487,17 @@ fn split_host_and_port(raw: &str) -> (&str, Option<&str>) {
 #[must_use]
 pub fn is_loopback_origin(origin: &str) -> bool {
     let trimmed = origin.trim();
-    if trimmed.is_empty() {
+    let bytes = trimmed.as_bytes();
+    const SCHEME: &[u8] = b"http://";
+    if bytes.len() <= SCHEME.len() || !bytes[..SCHEME.len()].eq_ignore_ascii_case(SCHEME) {
         return false;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    let Some(rest) = lower.strip_prefix("http://") else {
-        return false;
-    };
-    let port_part = if let Some(after) = rest.strip_prefix("127.0.0.1") {
+    let rest = &bytes[SCHEME.len()..];
+    let port_part = if let Some(after) = rest.strip_prefix(b"127.0.0.1") {
         after
-    } else if let Some(after) = rest.strip_prefix("localhost") {
-        after
-    } else if let Some(after) = rest.strip_prefix("[::1]") {
+    } else if rest.len() >= 9 && rest[..9].eq_ignore_ascii_case(b"localhost") {
+        &rest[9..]
+    } else if let Some(after) = rest.strip_prefix(b"[::1]") {
         after
     } else {
         return false;
@@ -491,12 +505,15 @@ pub fn is_loopback_origin(origin: &str) -> bool {
     if port_part.is_empty() {
         return true;
     }
-    let Some(port_str) = port_part.strip_prefix(':') else {
+    let Some(port_bytes) = port_part.strip_prefix(b":") else {
         return false;
     };
-    !port_str.is_empty()
-        && port_str.bytes().all(|b| b.is_ascii_digit())
-        && port_str.parse::<u16>().is_ok()
+    !port_bytes.is_empty()
+        && port_bytes.iter().all(u8::is_ascii_digit)
+        && std::str::from_utf8(port_bytes)
+            .ok()
+            .and_then(|s| s.parse::<u16>().ok())
+            .is_some()
 }
 
 /// 校验 HTTP `Origin` 请求头是否命中本机回环或显式白名单。

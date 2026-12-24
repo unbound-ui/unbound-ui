@@ -418,29 +418,30 @@ fn emit_timeline_subview(
 ) -> f32 {
     let stats = &state.perf_stats;
     let perf = snapshot.perf;
-    let avg_work = if stats.avg_frame_ms > 0.0 {
-        stats.avg_frame_ms
+    let safe_fps = crate::sanitize_non_negative_f32(perf.fps);
+    let safe_fps_1_low = crate::sanitize_non_negative_f32(stats.fps_1_percent_low);
+    let safe_p95 = crate::sanitize_non_negative_f32(stats.p95_frame_ms);
+    let safe_avg = crate::sanitize_non_negative_f32(stats.avg_frame_ms);
+    let avg_work = if safe_avg > 0.0 {
+        safe_avg
     } else {
-        perf.frame_ms
+        crate::sanitize_non_negative_f32(perf.frame_ms)
     };
     let gpu_text = stats.gpu_timing.map_or_else(
         || strings.perf_na.to_owned(),
-        |g| format!("{:.2} ms", g.total_ms),
+        |g| format!("{:.2} ms", crate::sanitize_non_negative_f32(g.total_ms)),
     );
     let kpis = [
-        (strings.perf_fps, format!("{:.1}", perf.fps)),
+        (strings.perf_fps, format!("{safe_fps:.1}")),
         (
             strings.perf_fps_1_low,
-            if stats.fps_1_percent_low > 0.0 {
-                format!("{:.1}", stats.fps_1_percent_low)
+            if safe_fps_1_low > 0.0 {
+                format!("{safe_fps_1_low:.1}")
             } else {
                 "-".to_owned()
             },
         ),
-        (
-            strings.perf_p95_work,
-            format!("{:.2} ms", stats.p95_frame_ms),
-        ),
+        (strings.perf_p95_work, format!("{safe_p95:.2} ms")),
         (strings.perf_avg_work, format!("{avg_work:.2} ms")),
         (strings.perf_gpu_total, gpu_text),
     ];
@@ -604,21 +605,31 @@ fn emit_timeline_charts_and_stages(
         let plot_w = (plot_rect.size.x - 8.0).max(0.0);
         let plot_h = (plot_rect.size.y - 8.0).max(0.0);
         if plot_w > 4.0 && plot_h > 4.0 {
-            let max_scale = (budget_ms * 2.0).max(stats.max_frame_ms * 1.15).max(16.7);
-            let samples: Vec<f32> = if stats.frame_time_history_ms.is_empty() {
-                if snapshot.perf.frame_ms > 0.0 {
-                    vec![snapshot.perf.frame_ms]
+            let safe_max_frame = crate::sanitize_non_negative_f32(stats.max_frame_ms);
+            let max_scale = (budget_ms * 2.0).max(safe_max_frame * 1.15).max(16.7);
+            let fallback_ms = crate::sanitize_non_negative_f32(snapshot.perf.frame_ms);
+            let fallback_slice: &[f32] =
+                if stats.frame_time_history_ms.is_empty() && fallback_ms > 0.0 {
+                    std::slice::from_ref(&fallback_ms)
                 } else {
-                    Vec::new()
-                }
+                    &[]
+                };
+            let sample_len = if stats.frame_time_history_ms.is_empty() {
+                fallback_slice.len()
             } else {
-                stats.frame_time_history_ms.iter().copied().collect()
+                stats.frame_time_history_ms.len()
             };
-            let cap = DEVTOOLS_PERF_HISTORY_CAPACITY.max(samples.len()).max(1);
+            let cap = DEVTOOLS_PERF_HISTORY_CAPACITY.max(sample_len).max(1);
             let slot_w = plot_w / (cap as f32);
             let bar_w = (slot_w * 0.78).max(1.0);
-            let start_slot = cap.saturating_sub(samples.len());
-            for (idx, &ms) in samples.iter().enumerate() {
+            let start_slot = cap.saturating_sub(sample_len);
+            let sample_iter = stats
+                .frame_time_history_ms
+                .iter()
+                .copied()
+                .chain(fallback_slice.iter().copied());
+            for (idx, raw_ms) in sample_iter.enumerate() {
+                let ms = crate::sanitize_non_negative_f32(raw_ms);
                 let ratio = (ms / max_scale).clamp(0.0, 1.0);
                 let bh = (plot_h * ratio).max(1.5);
                 let bx = plot_x + ((start_slot + idx) as f32) * slot_w;
@@ -665,13 +676,13 @@ fn emit_timeline_charts_and_stages(
     y += chart_card_h + CARD_GAP;
 
     // CPU 5 阶段堆叠分解条卡片。
-    let cpu = stats.cpu_timing;
+    let cpu = crate::sanitize_cpu_timing(stats.cpu_timing);
     let cpu_stages = [
-        ("Tick", cpu.tick_ms.max(0.0), CPU_STAGE_COLORS[0]),
-        ("View", cpu.view_ms.max(0.0), CPU_STAGE_COLORS[1]),
-        ("Layout", cpu.layout_ms.max(0.0), CPU_STAGE_COLORS[2]),
-        ("Upload", cpu.upload_ms.max(0.0), CPU_STAGE_COLORS[3]),
-        ("Render", cpu.render_ms.max(0.0), CPU_STAGE_COLORS[4]),
+        ("Tick", cpu.tick_ms, CPU_STAGE_COLORS[0]),
+        ("View", cpu.view_ms, CPU_STAGE_COLORS[1]),
+        ("Layout", cpu.layout_ms, CPU_STAGE_COLORS[2]),
+        ("Upload", cpu.upload_ms, CPU_STAGE_COLORS[3]),
+        ("Render", cpu.render_ms, CPU_STAGE_COLORS[4]),
     ];
     y = emit_stage_breakdown_card(
         viewport,
@@ -689,13 +700,13 @@ fn emit_timeline_charts_and_stages(
     y += CARD_GAP;
 
     // GPU 5 阶段堆叠分解条卡片。
-    if let Some(gpu) = stats.gpu_timing {
+    if let Some(gpu) = stats.gpu_timing.map(crate::sanitize_gpu_timing) {
         let gpu_stages = [
-            ("Scatter", gpu.scatter_ms.max(0.0), GPU_STAGE_COLORS[0]),
-            ("Cull", gpu.cull_ms.max(0.0), GPU_STAGE_COLORS[1]),
-            ("Sort", gpu.sort_ms.max(0.0), GPU_STAGE_COLORS[2]),
-            ("Indirect", gpu.indirect_ms.max(0.0), GPU_STAGE_COLORS[3]),
-            ("Graphics", gpu.graphics_ms.max(0.0), GPU_STAGE_COLORS[4]),
+            ("Scatter", gpu.scatter_ms, GPU_STAGE_COLORS[0]),
+            ("Cull", gpu.cull_ms, GPU_STAGE_COLORS[1]),
+            ("Sort", gpu.sort_ms, GPU_STAGE_COLORS[2]),
+            ("Indirect", gpu.indirect_ms, GPU_STAGE_COLORS[3]),
+            ("Graphics", gpu.graphics_ms, GPU_STAGE_COLORS[4]),
         ];
         emit_stage_breakdown_card(
             viewport,
@@ -878,11 +889,15 @@ fn emit_last_recording_card(
     let rows: Vec<(&str, String)> = if let Some(rec) = snapshot.last_recording.as_ref() {
         let gpu_avg = rec
             .avg_gpu_ms
+            .filter(|v| v.is_finite() && *v >= 0.0)
             .map_or_else(|| strings.perf_na.to_owned(), |v| format!("{v:.2} ms"));
         vec![
             (
                 strings.perf_rec_duration,
-                format!("{:.0} ms", rec.duration_ms),
+                format!(
+                    "{:.0} ms",
+                    crate::sanitize_non_negative_f64(rec.duration_ms)
+                ),
             ),
             (
                 strings.perf_rec_frames,
@@ -905,13 +920,19 @@ fn emit_last_recording_card(
             ),
             (
                 strings.perf_rec_fps_1_low,
-                format!("{:.1} / {:.1}", rec.avg_fps, rec.fps_1_percent_low),
+                format!(
+                    "{:.1} / {:.1}",
+                    crate::sanitize_non_negative_f32(rec.avg_fps),
+                    crate::sanitize_non_negative_f32(rec.fps_1_percent_low),
+                ),
             ),
             (
                 strings.perf_rec_avg_p95_max,
                 format!(
                     "{:.2} / {:.2} / {:.2} ms",
-                    rec.avg_work_ms, rec.p95_work_ms, rec.max_work_ms
+                    crate::sanitize_non_negative_f32(rec.avg_work_ms),
+                    crate::sanitize_non_negative_f32(rec.p95_work_ms),
+                    crate::sanitize_non_negative_f32(rec.max_work_ms),
                 ),
             ),
             (strings.perf_rec_avg_gpu, gpu_avg),
