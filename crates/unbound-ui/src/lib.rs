@@ -180,8 +180,8 @@ pub mod prelude {
 #[cfg(test)]
 mod facade_contract_tests {
     use crate::{
-        abi, app, asset, desktop, gpu, icons, input, math, platform, prelude, theme, widgets,
-        workspace,
+        abi, app, asset, crash, desktop, gpu, icons, input, math, platform, prelude, theme,
+        widgets, workspace,
     };
 
     #[test]
