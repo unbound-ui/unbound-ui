@@ -279,8 +279,10 @@ pub use ui_atlas::{
 pub use ui_shader::{
     CustomUiShaderHook, CustomUiShaderPass, CustomUiShaderPipeline,
     MAX_UI_SHADER_PUSH_CONSTANT_BYTES, MAX_UI_SHADER_UNIFORM_BYTES, RegisteredUiShader,
-    SPIRV_MAGIC, SPIRV_MIN_HEADER_BYTES, UiShaderBlendMode, UiShaderDesc, UiShaderError,
-    UiShaderId, UiShaderParamBlock, UiShaderRegistry, UiShaderSpirv, validate_spirv_bytes,
+    SPIRV_MAGIC, SPIRV_MIN_HEADER_BYTES, UI_SHADER_BINDLESS_SET_INDEX, UI_SHADER_UBO_SET_INDEX,
+    UiShaderBlendMode, UiShaderDesc, UiShaderDescriptorPlan, UiShaderError, UiShaderId,
+    UiShaderParamBlock, UiShaderRegistry, UiShaderSpirv, align_ubo_slot_stride,
+    validate_spirv_bytes,
 };
 pub use video::{
     DEFAULT_HDR_PEAK_NITS, SDR_REFERENCE_WHITE_NITS, StagingRingScheduler, VideoAsyncStagingRing,
