@@ -562,6 +562,8 @@ pub const SETTINGS_SELECT_SLIDESHOW_INTERVAL_KEY: u64 =
 pub const SETTINGS_SELECT_UI_SCALE_KEY: u64 = BuiltinSelect::UiScale.action_key();
 /// 界面字体族下拉选择框确定性键。
 pub const SETTINGS_SELECT_UI_FONT_KEY: u64 = BuiltinSelect::UiFont.action_key();
+/// 东亚/中文字体族下拉选择框确定性键（动态长度下拉，选项来自本机已安装系统字体）。
+pub const SETTINGS_SELECT_CJK_FONT_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 56 << 16);
 /// 等宽字体族下拉选择框确定性键。
 pub const SETTINGS_SELECT_MONO_FONT_KEY: u64 = BuiltinSelect::MonoFont.action_key();
 /// 文字缩放下拉选择框确定性键。
@@ -1241,6 +1243,8 @@ pub const SETTINGS_MCP_ALLOWED_HOSTS_INPUT_KEY: u64 = encode_action_key(KIND_INP
 pub const SETTINGS_MCP_ALLOWED_ORIGINS_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 36);
 /// 快捷键 JSON 导入文本输入框确定性节点键（G1 BG-02）。
 pub const SETTINGS_SHORTCUTS_IMPORT_JSON_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 37);
+/// 字体与排版模块系统字体搜索过滤框确定性节点键。
+pub const SETTINGS_FONT_SEARCH_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 38);
 
 /// 未知字段告警弹窗「取消 / 仅本次关闭（不写入永久抑制）」按钮键（G2 BG-04）。
 pub const SETTINGS_UNKNOWN_FIELDS_DISMISS_KEY: u64 = encode_action_key(KIND_MODAL_ACTION, 29);

@@ -119,6 +119,273 @@ struct HookState {
     hooks_dispatched: bool,
 }
 
+/// 系统已安装字体族摘要信息（用于字体选择器展示、双语搜索过滤与能力判定）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SystemFontFamily {
+    /// 规范英文/主家族名（作为配置持久化键，跨系统语言稳定）。
+    pub family: String,
+    /// 面向当前界面语言的展示名（优先匹配本地化名，缺省等于 `family`）。
+    pub display_name: String,
+    /// 该字体族全部去重别名（含英文名与各语种本地化名，供搜索匹配器检索）。
+    pub aliases: Vec<String>,
+    /// 是否为等宽字体族。
+    pub monospaced: bool,
+    /// 是否具备东亚（CJK）字形支持能力。
+    pub supports_cjk: bool,
+    /// 该字体族已安装的字重列表（去重升序，例如 `[290, 400, 700]`）。
+    pub weights: Vec<u16>,
+}
+
+/// 判断单个字体面是否属于被系统字体选择器排除的符号/图标/表情字体或竖排字体。
+pub(crate) fn is_excluded_ui_font_family(family: &str) -> bool {
+    let trimmed = family.trim();
+    if trimmed.is_empty() || trimmed.starts_with('@') {
+        return true;
+    }
+    const EXCLUDED_EXACT: &[&str] = &[
+        "Segoe Fluent Icons",
+        "Segoe MDL2 Assets",
+        "HoloLens MDL2 Assets",
+        "Segoe UI Symbol",
+        "Segoe UI Emoji",
+        "Noto Color Emoji",
+        "Apple Color Emoji",
+        "Symbol",
+        "Webdings",
+        "Wingdings",
+        "Wingdings 2",
+        "Wingdings 3",
+        "Marlett",
+        "Bookshelf Symbol 7",
+        "MS Reference Specialty",
+        "MT Extra",
+    ];
+    EXCLUDED_EXACT
+        .iter()
+        .any(|excluded| trimmed.eq_ignore_ascii_case(excluded))
+}
+
+/// 判断字体面是否具备东亚（CJK）字形支持能力（优先依据 `fontdb` 多语种族名标签，辅以常见 CJK 字体族特征）。
+pub(crate) fn face_supports_cjk(face: &fontdb::FaceInfo) -> bool {
+    for (name, lang) in &face.families {
+        if matches!(
+            *lang,
+            fontdb::Language::Chinese_PeoplesRepublicOfChina
+                | fontdb::Language::Chinese_Taiwan
+                | fontdb::Language::Chinese_HongKongSAR
+                | fontdb::Language::Chinese_Singapore
+                | fontdb::Language::Chinese_MacaoSAR
+                | fontdb::Language::Japanese_Japan
+                | fontdb::Language::Korean_Korea
+        ) {
+            return true;
+        }
+        if family_name_hints_cjk(name) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 通过常见东亚字体族关键词识别仅含英文族名记录的 CJK 字体（例如 `Noto Sans CJK SC`、`Sarasa Gothic`）。
+pub(crate) fn family_name_hints_cjk(family: &str) -> bool {
+    let lower = family.to_ascii_lowercase();
+    const CJK_KEYWORDS: &[&str] = &[
+        "cjk",
+        "yahei",
+        "jhenghei",
+        "simsun",
+        "nsimsun",
+        "simhei",
+        "kaiti",
+        "fangsong",
+        "dengxian",
+        "yu gothic",
+        "yu mincho",
+        "meiryo",
+        "ms gothic",
+        "ms pgothic",
+        "ms mincho",
+        "ms pmincho",
+        "malgun",
+        "pingfang",
+        "hiragino",
+        "wenquanyi",
+        "wenkai",
+        "sarasa",
+        "source han",
+        "noto sans sc",
+        "noto sans tc",
+        "noto sans jp",
+        "noto sans kr",
+        "noto serif sc",
+        "noto serif tc",
+        "noto serif jp",
+        "noto serif kr",
+        "harmonyos sans sc",
+        "harmonyos sans tc",
+        "misans",
+        "alibaba puhuiti",
+        "lxgw",
+        "mingliu",
+        "pmingliu",
+        "dfkai",
+        "batang",
+        "gulim",
+        "dotum",
+        "gungsuh",
+        "biz ud",
+        "stsong",
+        "stkaiti",
+        "stheiti",
+        "stfangsong",
+    ];
+    CJK_KEYWORDS.iter().any(|kw| lower.contains(kw))
+}
+
+/// 从 `fontdb::FaceInfo` 的多语种名称列表中提取规范英文主家族名。
+fn canonical_family_name(face: &fontdb::FaceInfo) -> Option<&str> {
+    face.families
+        .iter()
+        .find(|(_, lang)| *lang == fontdb::Language::English_UnitedStates)
+        .or_else(|| {
+            face.families
+                .iter()
+                .find(|(name, _)| name.is_ascii() && !name.trim().is_empty())
+        })
+        .or_else(|| face.families.first())
+        .map(|(name, _)| name.as_str())
+}
+
+/// 根据目标界面语言标签为字体面挑选本地化展示名。
+fn localized_family_name<'a>(face: &'a fontdb::FaceInfo, locale: &str) -> Option<&'a str> {
+    let tag = locale.trim().to_ascii_lowercase();
+    let preferred_langs: &[fontdb::Language] = if tag.starts_with("zh") {
+        if tag.contains("tw") || tag.contains("hk") || tag.contains("mo") || tag.contains("hant") {
+            &[
+                fontdb::Language::Chinese_Taiwan,
+                fontdb::Language::Chinese_HongKongSAR,
+                fontdb::Language::Chinese_MacaoSAR,
+                fontdb::Language::Chinese_PeoplesRepublicOfChina,
+            ]
+        } else {
+            &[
+                fontdb::Language::Chinese_PeoplesRepublicOfChina,
+                fontdb::Language::Chinese_Singapore,
+                fontdb::Language::Chinese_Taiwan,
+                fontdb::Language::Chinese_HongKongSAR,
+            ]
+        }
+    } else if tag.starts_with("ja") {
+        &[fontdb::Language::Japanese_Japan]
+    } else if tag.starts_with("ko") {
+        &[fontdb::Language::Korean_Korea]
+    } else {
+        &[fontdb::Language::English_UnitedStates]
+    };
+
+    for target_lang in preferred_langs {
+        if let Some((name, _)) = face
+            .families
+            .iter()
+            .find(|(name, lang)| lang == target_lang && !name.trim().is_empty())
+        {
+            return Some(name.as_str());
+        }
+    }
+    None
+}
+
+/// 从给定 `fontdb::Database` 枚举并聚合系统可用 UI 字体族列表。
+///
+/// 自动按规范家族名去重、排除 `@` 竖排字体及纯符号/表情字体、汇总字重/等宽/CJK 能力，
+/// 并按展示名升序稳定排序。
+#[must_use]
+pub fn enumerate_font_families(db: &fontdb::Database, locale: &str) -> Vec<SystemFontFamily> {
+    use rustc_hash::FxHashMap;
+
+    struct Acc {
+        family: String,
+        display_name: Option<String>,
+        aliases: Vec<String>,
+        monospaced: bool,
+        supports_cjk: bool,
+        weights: Vec<u16>,
+    }
+
+    let mut by_key: FxHashMap<String, Acc> = FxHashMap::default();
+    for face in db.faces() {
+        let Some(canonical) = canonical_family_name(face) else {
+            continue;
+        };
+        if is_excluded_ui_font_family(canonical) {
+            continue;
+        }
+        let key = canonical.to_ascii_lowercase();
+        let entry = by_key.entry(key).or_insert_with(|| Acc {
+            family: canonical.to_owned(),
+            display_name: None,
+            aliases: Vec::new(),
+            monospaced: false,
+            supports_cjk: false,
+            weights: Vec::new(),
+        });
+        if entry.display_name.is_none() {
+            if let Some(local) = localized_family_name(face, locale) {
+                if !is_excluded_ui_font_family(local) {
+                    entry.display_name = Some(local.to_owned());
+                }
+            }
+        }
+        for (alias, _) in &face.families {
+            if is_excluded_ui_font_family(alias) {
+                continue;
+            }
+            if !entry
+                .aliases
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(alias))
+            {
+                entry.aliases.push(alias.clone());
+            }
+        }
+        if face.monospaced {
+            entry.monospaced = true;
+        }
+        if face_supports_cjk(face) {
+            entry.supports_cjk = true;
+        }
+        let w = face.weight.0;
+        if !entry.weights.contains(&w) {
+            entry.weights.push(w);
+        }
+    }
+
+    let mut result: Vec<SystemFontFamily> = by_key
+        .into_values()
+        .map(|mut acc| {
+            acc.weights.sort_unstable();
+            let display_name = acc.display_name.unwrap_or_else(|| acc.family.clone());
+            SystemFontFamily {
+                family: acc.family,
+                display_name,
+                aliases: acc.aliases,
+                monospaced: acc.monospaced,
+                supports_cjk: acc.supports_cjk,
+                weights: acc.weights,
+            }
+        })
+        .collect();
+
+    result.sort_by(|a, b| {
+        a.display_name
+            .to_ascii_lowercase()
+            .cmp(&b.display_name.to_ascii_lowercase())
+            .then_with(|| a.family.cmp(&b.family))
+    });
+    result
+}
+
 /// 进程级共享字体库。
 ///
 /// 内部以极短读锁向各 `TextEngine` 分发 `fontdb::Database` 克隆，并在后台全量扫描
@@ -299,6 +566,13 @@ impl SharedFontDb {
         )
     }
 
+    /// 从当前共享字体快照枚举已安装的系统字体族列表（不阻塞后台扫描）。
+    #[must_use]
+    pub fn list_system_font_families(&self, locale: &str) -> Vec<SystemFontFamily> {
+        let guard = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
+        enumerate_font_families(&guard.db, locale)
+    }
+
     /// 触发后台低优先级线程异步补全全量系统字体。
     ///
     /// 幂等：同一实例仅会启动一次后台扫描线程。首次成功触发返回 `true`，
@@ -455,6 +729,12 @@ pub fn on_full_fonts_ready(hook: impl FnOnce() + Send + 'static) {
     SharedFontDb::global().on_full_fonts_ready(hook);
 }
 
+/// 返回进程级全局共享字体库中当前可用的系统字体族列表（按 `locale` 本地化展示名）。
+#[must_use]
+pub fn global_system_font_families(locale: &str) -> Vec<SystemFontFamily> {
+    SharedFontDb::global().list_system_font_families(locale)
+}
+
 /// 返回进程级全局共享字体库的统计指标（若尚未初始化则返回 `None`，绝不触发加载）。
 #[must_use]
 pub fn shared_font_stats() -> Option<SharedFontStats> {
@@ -586,8 +866,10 @@ fn load_core_ui_fonts() -> (fontdb::Database, Vec<PathBuf>) {
             }
         }
 
-        // 2. 核心 CJK 简体中文 UI 字体（Microsoft YaHei UI / Microsoft YaHei）。
-        let _ = try_load_first_existing(
+        // 2. 核心 CJK 简体中文 UI 字体（Microsoft YaHei UI / Microsoft YaHei）：
+        //    必须同步载齐常规体（400）、粗体（700）与细体（290），否则 SemiBold/Bold 标题在冷启阶段
+        //    会缺粗体面而退化或触发跨字体回退，造成同一词内粗细分裂或楷体混排。
+        let cjk_primary = try_load_first_existing(
             &mut db,
             &[
                 fonts_dir.join("msyh.ttc"),
@@ -596,6 +878,18 @@ fn load_core_ui_fonts() -> (fontdb::Database, Vec<PathBuf>) {
             ],
             &mut loaded_paths,
         );
+        if cjk_primary
+            .as_deref()
+            .and_then(|p| p.file_name())
+            .is_some_and(|n| n.eq_ignore_ascii_case("msyh.ttc"))
+        {
+            for companion in ["msyhbd.ttc", "msyhl.ttc"] {
+                let path = fonts_dir.join(companion);
+                if path.is_file() && db.load_font_file(&path).is_ok() {
+                    loaded_paths.push(path);
+                }
+            }
+        }
 
         // 3. 系统符号图标字体（Win11 Segoe Fluent Icons，Win10 回退 Segoe MDL2 Assets）。
         let _ = try_load_first_existing(
@@ -641,8 +935,8 @@ fn load_core_ui_fonts() -> (fontdb::Database, Vec<PathBuf>) {
             &mut loaded_paths,
         );
 
-        // 2. 核心 CJK 字体（Noto CJK / WenQuanYi / WSL2 宿主机微软雅黑兜底）。
-        let _ = try_load_first_existing(
+        // 2. 核心 CJK 字体（Noto CJK / WenQuanYi / WSL2 宿主机微软雅黑兜底），同步补齐粗体面。
+        let linux_cjk_primary = try_load_first_existing(
             &mut db,
             &[
                 PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
@@ -655,6 +949,27 @@ fn load_core_ui_fonts() -> (fontdb::Database, Vec<PathBuf>) {
             ],
             &mut loaded_paths,
         );
+        if let Some(primary_path) = linux_cjk_primary.as_deref() {
+            if let (Some(parent), Some(file_name)) = (
+                primary_path.parent(),
+                primary_path.file_name().and_then(|n| n.to_str()),
+            ) {
+                let companions: &[&str] =
+                    if file_name.eq_ignore_ascii_case("NotoSansCJK-Regular.ttc") {
+                        &["NotoSansCJK-Bold.ttc"]
+                    } else if file_name.eq_ignore_ascii_case("msyh.ttc") {
+                        &["msyhbd.ttc", "msyhl.ttc"]
+                    } else {
+                        &[]
+                    };
+                for companion in companions {
+                    let path = parent.join(companion);
+                    if path.is_file() && db.load_font_file(&path).is_ok() {
+                        loaded_paths.push(path);
+                    }
+                }
+            }
+        }
 
         // 3. 核心等宽字体（Noto Sans Mono / DejaVu Sans Mono / Liberation Mono）。
         let _ = try_load_first_existing(
@@ -1089,5 +1404,42 @@ mod tests {
             "already-loaded core font paths must be deduplicated out"
         );
         assert!(pending_binaries.is_empty());
+    }
+
+    #[test]
+    fn excluded_ui_font_filter_and_cjk_hint_behave_as_expected() {
+        assert!(is_excluded_ui_font_family("@SimSun"));
+        assert!(is_excluded_ui_font_family("Segoe Fluent Icons"));
+        assert!(is_excluded_ui_font_family("Segoe MDL2 Assets"));
+        assert!(is_excluded_ui_font_family("Wingdings 2"));
+        assert!(is_excluded_ui_font_family("Segoe UI Emoji"));
+        assert!(!is_excluded_ui_font_family("Microsoft YaHei UI"));
+        assert!(!is_excluded_ui_font_family("Cascadia Mono"));
+
+        assert!(family_name_hints_cjk("Microsoft YaHei UI"));
+        assert!(family_name_hints_cjk("Noto Sans CJK SC"));
+        assert!(family_name_hints_cjk("PingFang SC"));
+        assert!(!family_name_hints_cjk("Segoe UI Variable"));
+        assert!(!family_name_hints_cjk("JetBrains Mono"));
+    }
+
+    #[test]
+    fn enumerate_font_families_deduplicates_and_localizes() {
+        let (db, _) = load_core_ui_fonts();
+        let zh_list = enumerate_font_families(&db, "zh-CN");
+        let en_list = enumerate_font_families(&db, "en-US");
+        assert!(!zh_list.is_empty());
+        assert_eq!(zh_list.len(), en_list.len());
+        let mut seen = FxHashSet::default();
+        for item in &zh_list {
+            assert!(!is_excluded_ui_font_family(&item.family));
+            assert!(
+                seen.insert(item.family.to_ascii_lowercase()),
+                "duplicate family enumerated: {}",
+                item.family
+            );
+            assert!(!item.display_name.is_empty());
+            assert!(!item.weights.is_empty());
+        }
     }
 }

@@ -762,6 +762,8 @@ pub struct SettingsViewState {
     pub storage_custom_root_input: String,
     /// 快捷键页内搜索输入框缓冲文本。
     pub shortcuts_search_input: String,
+    /// 显示与排版模块的系统字体搜索过滤输入框缓冲文本。
+    pub font_search_input: String,
     /// MCP 监听地址输入框缓冲文本。
     pub mcp_bind_host_input: String,
     /// MCP 监听端口输入框缓冲文本。
@@ -906,6 +908,7 @@ impl Default for SettingsViewState {
             storage_cache_dir_input: String::new(),
             storage_custom_root_input: String::new(),
             shortcuts_search_input: String::new(),
+            font_search_input: String::new(),
             mcp_bind_host_input: String::new(),
             mcp_port_input: String::new(),
             mcp_allowed_hosts_input: String::new(),
@@ -3019,6 +3022,7 @@ pub fn apply_settings_to_context(
     let _ = ctx.set_ui_scale(store_clamped_ui_scale(store));
     let font = store_font_settings(store);
     ctx.set_ui_font_family(font.ui_font_family.clone());
+    ctx.set_cjk_font_family(font.cjk_font_family.clone());
     ctx.set_mono_font_family(font.mono_font_family.clone());
     let _ = ctx.set_font_scale(font.clamped_scale());
     ctx.set_frame_pacing_config(store_frame_pacing_config(store));

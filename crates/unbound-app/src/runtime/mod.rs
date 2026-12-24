@@ -2455,8 +2455,8 @@ pub struct AppRuntime<A: Application> {
     pub(crate) app_exit_invoked: bool,
     /// 上一帧生效的总缩放比（`os_scale * ui_scale`），用于检测 `reduce` 内缩放变更并同帧重排。
     pub(crate) last_effective_scale: f32,
-    /// 已同步到文本引擎的东亚字体族（用于检测界面语言切换）。
-    pub(crate) applied_cjk_family: Option<&'static str>,
+    /// 已同步到文本引擎的东亚字体族（涵盖用户显式覆写与界面语言默认项）。
+    pub(crate) applied_cjk_family: Option<String>,
     /// 已同步到文本引擎的全局界面字体族覆盖。
     pub(crate) applied_ui_font_family: Option<String>,
     /// 已同步到文本引擎的全局等宽字体族覆盖。
@@ -7725,13 +7725,15 @@ impl<A: Application> AppRuntime<A> {
                 self.bump_global_drag_generation();
             }
         }
-        // 界面语言切换会改变东亚字体族（简中 / 繁中 / 日文 / 韩文的汉字字形不同）。
-        // 这里在视图构建前同步给文本引擎，并强制整帧重排——否则旧字形会留在缓存里。
-        if self.ctx.cjk_family != self.applied_cjk_family {
-            self.applied_cjk_family = self.ctx.cjk_family;
-            self.text_engine.set_cjk_family(self.applied_cjk_family);
-            self.force_rebuild = true;
-            self.dirty |= DirtyFlags::ALL;
+        // 界面语言切换或用户自定义 CJK 字体变更会改变东亚字体族。
+        // 这里在视图构建前同步给文本引擎，并清空字形图集与整帧重排——否则旧字形会留在缓存里。
+        let mut fonts_changed = false;
+        let effective_cjk = self.ctx.effective_cjk_family().map(str::to_owned);
+        if effective_cjk != self.applied_cjk_family {
+            self.applied_cjk_family = effective_cjk;
+            self.text_engine
+                .set_cjk_family(self.applied_cjk_family.as_deref());
+            fonts_changed = true;
         }
         // 全局界面字体族或等宽字体族变更时同步写入 fontdb 默认族并清空塑形缓存。
         if self.ctx.ui_font_family != self.applied_ui_font_family
@@ -7744,6 +7746,10 @@ impl<A: Application> AppRuntime<A> {
                 self.applied_ui_font_family.as_deref(),
                 self.applied_mono_font_family.as_deref(),
             );
+            fonts_changed = true;
+        }
+        if fonts_changed {
+            self.glyph_cache.clear();
             self.force_rebuild = true;
             self.dirty |= DirtyFlags::ALL;
         }

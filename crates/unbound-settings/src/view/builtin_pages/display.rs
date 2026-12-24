@@ -10,9 +10,15 @@ use unbound_platform::{
     resolve_display_refresh_hz,
 };
 use unbound_settings_core::SettingsStore;
-use unbound_text::TextStyle;
+use unbound_text::search::SearchMatcher;
+use unbound_text::{
+    FontLoadState, SharedFontDb, SystemFontFamily, TextStyle, global_system_font_families,
+};
 use unbound_theme::{FontSettings, typography};
-use unbound_widgets::{AlertDesc, SelectDesc, Severity, SwitchDesc, TooltipDesc};
+use unbound_widgets::{
+    AlertDesc, ButtonDesc, ButtonSize, ButtonVariant, SelectDesc, Severity, SwitchDesc,
+    TextInputDesc, TooltipDesc,
+};
 
 use crate::event::{SettingsEvent, SettingsViewState};
 use crate::i18n::SettingsStrings;
@@ -22,6 +28,133 @@ use crate::state::{store_clamped_ui_scale, store_font_settings, store_frame_paci
 use super::super::keys::*;
 use super::super::overlays::DisabledAwareWidget;
 use super::super::{SettingsExtensionSlot, SettingsRenderHooks, SettingsViewConfig};
+
+/// 字体槽位分类，用于对系统字体列表做针对性排序（CJK 优先 / 等宽优先 / 通用界面字体）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum FontSlotMode {
+    Ui,
+    Cjk,
+    Mono,
+}
+
+/// 将单个系统字体条目格式化为下拉项显示文案（若本地化名称与英文规范名不同则附带括号方便检索对照）。
+fn format_system_font_label(entry: &SystemFontFamily) -> String {
+    if entry.display_name.eq_ignore_ascii_case(&entry.family) {
+        entry.display_name.clone()
+    } else {
+        format!("{} ({})", entry.display_name, entry.family)
+    }
+}
+
+/// 判断字体条目是否匹配用户输入的搜索词（同时支持子串、别名与中文全拼/双拼模糊匹配）。
+fn system_font_matches_query(
+    entry: &SystemFontFamily,
+    query: &str,
+    matcher: &SearchMatcher,
+) -> bool {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if matcher.match_text(&entry.display_name, trimmed).is_some()
+        || matcher.match_text(&entry.family, trimmed).is_some()
+    {
+        return true;
+    }
+    entry
+        .aliases
+        .iter()
+        .any(|alias| matcher.match_text(alias, trimmed).is_some())
+}
+
+/// 构造单个字体槽位的动态下拉选项列表、对应持久化族名与当前选中索引。
+///
+/// 约定：
+/// - 第 0 项恒为「跟随系统默认」（`None`）；
+/// - CJK 槽位将具备东亚字形覆盖的字体置顶，等宽槽位将等宽字体置顶；
+/// - 若已保存的字体被当前搜索词过滤，仍保留在第 1 项确保受控下拉回显不断裂；
+/// - 若已保存的字体未在本机安装，在第 1 项以「未安装（已自动回退）」提示展示，绝不静默擦除配置。
+fn build_font_slot_options(
+    catalog: &[SystemFontFamily],
+    current: Option<&str>,
+    query: &str,
+    mode: FontSlotMode,
+    system_default: &str,
+    not_installed_hint: &str,
+) -> (Vec<String>, Vec<Option<String>>, usize) {
+    let matcher = SearchMatcher::new();
+    let mut primary: Vec<&SystemFontFamily> = Vec::new();
+    let mut secondary: Vec<&SystemFontFamily> = Vec::new();
+    for entry in catalog {
+        if !system_font_matches_query(entry, query, &matcher) {
+            continue;
+        }
+        let is_priority = match mode {
+            FontSlotMode::Ui => true,
+            FontSlotMode::Cjk => entry.supports_cjk,
+            FontSlotMode::Mono => entry.monospaced,
+        };
+        if is_priority {
+            primary.push(entry);
+        } else {
+            secondary.push(entry);
+        }
+    }
+
+    let mut labels: Vec<String> = Vec::with_capacity(primary.len() + secondary.len() + 2);
+    let mut values: Vec<Option<String>> = Vec::with_capacity(primary.len() + secondary.len() + 2);
+    labels.push(system_default.to_owned());
+    values.push(None);
+
+    let mut selected_idx = 0usize;
+    let current_trimmed = current.map(str::trim).filter(|s| !s.is_empty());
+
+    // 若当前已选字体未命中过滤或未在本机安装，提前钉选在第 1 项以维持受控选中态。
+    if let Some(cur) = current_trimmed {
+        let in_filtered = primary
+            .iter()
+            .chain(secondary.iter())
+            .any(|e| e.family.eq_ignore_ascii_case(cur));
+        if !in_filtered {
+            if let Some(installed) = catalog.iter().find(|e| e.family.eq_ignore_ascii_case(cur)) {
+                labels.push(format_system_font_label(installed));
+                values.push(Some(installed.family.clone()));
+            } else {
+                labels.push(format!("{cur} — {not_installed_hint}"));
+                values.push(Some(cur.to_owned()));
+            }
+            selected_idx = 1;
+        }
+    }
+
+    for entry in primary.into_iter().chain(secondary) {
+        let idx = labels.len();
+        if current_trimmed.is_some_and(|cur| entry.family.eq_ignore_ascii_case(cur)) {
+            selected_idx = idx;
+        }
+        labels.push(format_system_font_label(entry));
+        values.push(Some(entry.family.clone()));
+    }
+
+    (labels, values, selected_idx)
+}
+
+/// 生成字体行副标题（优先显示本地化名称；未安装时附带回退提示）。
+fn format_font_slot_subtitle(
+    catalog: &[SystemFontFamily],
+    current: Option<&str>,
+    system_default: &str,
+    not_installed_hint: &str,
+) -> String {
+    let Some(cur) = current.map(str::trim).filter(|s| !s.is_empty()) else {
+        return system_default.to_owned();
+    };
+    if let Some(entry) = catalog.iter().find(|e| e.family.eq_ignore_ascii_case(cur)) {
+        entry.display_name.clone()
+    } else {
+        format!("{cur} · {not_installed_hint}")
+    }
+}
 
 /// 将显示器刷新率格式化为简洁读数（整数刷新率省略小数位，小数保留两位，如 `144 Hz`、`59.94 Hz`）。
 fn format_hz_readout(hz: f32) -> String {
@@ -156,20 +289,43 @@ pub(super) fn render_display_module(
 
     // 字体与排版折叠卡：默认收起，搜索命中任一字体子项时自动展开。
     let font_settings = store_font_settings(store);
-    let ui_font_name = font_settings
-        .ui_font_family
-        .as_deref()
-        .unwrap_or(strings.system_default);
+    let locale_tag = store.builtin().language.locale.as_str();
     let font_scale = font_settings.clamped_scale();
-    let typography_subtitle = format!("{ui_font_name} · {font_scale:.2}x");
     let typography_expanded = view_state
         .is_section_expanded(BuiltinExpander::Typography.section_id())
         || view_state.highlighted_item_id.as_deref().is_some_and(|id| {
             matches!(
                 id,
-                "display.ui_font" | "display.mono_font" | "display.font_scale"
+                "display.ui_font" | "display.cjk_font" | "display.mono_font" | "display.font_scale"
             )
         });
+    // 展开字体与排版面板时异步触发本机完整系统字体扫描（幂等且不阻塞 UI 线程）。
+    if typography_expanded {
+        let _ = SharedFontDb::global().trigger_background_full_load();
+    }
+    let font_load_state = SharedFontDb::global().load_state();
+    let system_fonts = if typography_expanded {
+        global_system_font_families(locale_tag)
+    } else {
+        Vec::new()
+    };
+    let ui_font_name = format_font_slot_subtitle(
+        &system_fonts,
+        font_settings.ui_font_family.as_deref(),
+        strings.system_default,
+        strings.font_not_installed_hint,
+    );
+    let typography_subtitle = if let Some(cjk) = font_settings.cjk_font_family.as_deref() {
+        let cjk_name = format_font_slot_subtitle(
+            &system_fonts,
+            Some(cjk),
+            strings.system_default,
+            strings.font_not_installed_hint,
+        );
+        format!("{ui_font_name} / {cjk_name} · {font_scale:.2}x")
+    } else {
+        format!("{ui_font_name} · {font_scale:.2}x")
+    };
 
     page.custom_block(mix_key(mod_key, 0x18), |col| {
         col.unscoped(|ui| {
@@ -180,76 +336,176 @@ pub(super) fn render_display_module(
                 typography_subtitle,
                 typography_expanded,
                 |card| {
+                    let font_query = view_state.font_search_input.as_str();
+                    // 1. 实时字体排版预览卡（直观呈现标题 SemiBold、中英文混排正文与等宽代码样本）。
+                    card.custom_row(mix_key(mod_key, 0x100), |row| {
+                        row.col_stretch(mix_key(mod_key, 0x101), 6.0, |preview| {
+                            preview.text_muted_wrap(
+                                mix_key(mod_key, 0x1011),
+                                strings.font_preview_label,
+                                TextStyle {
+                                    font_size: typography::font_size::CAPTION,
+                                    weight: typography::weight::SEMIBOLD,
+                                    ..TextStyle::default()
+                                },
+                            );
+                            preview.text_primary(
+                                mix_key(mod_key, 0x1012),
+                                strings.font_preview_heading,
+                                typography::font_size::SUBTITLE,
+                                typography::weight::SEMIBOLD,
+                            );
+                            preview.text_primary(
+                                mix_key(mod_key, 0x1013),
+                                strings.font_preview_body,
+                                typography::font_size::BODY,
+                                typography::weight::REGULAR,
+                            );
+                            preview.text_muted_wrap(
+                                mix_key(mod_key, 0x1014),
+                                strings.font_preview_mono,
+                                TextStyle {
+                                    font_size: typography::font_size::CAPTION,
+                                    weight: typography::weight::REGULAR,
+                                    family: Some("monospace".into()),
+                                    ..TextStyle::default()
+                                },
+                            );
+                            if font_load_state == FontLoadState::BackgroundLoading {
+                                preview.text_muted_wrap(
+                                    mix_key(mod_key, 0x1015),
+                                    strings.font_scanning_status,
+                                    TextStyle::sized(typography::font_size::CAPTION),
+                                );
+                            }
+                        });
+                    });
+
+                    // 2. 系统字体搜索筛选栏（实时过滤下方三槽系统字体列表，支持中英文及拼音）。
+                    let (ui_options, ui_values, ui_selected) = build_font_slot_options(
+                        &system_fonts,
+                        font_settings.ui_font_family.as_deref(),
+                        font_query,
+                        FontSlotMode::Ui,
+                        strings.system_default,
+                        strings.font_not_installed_hint,
+                    );
+                    let matched_count = ui_values.len().saturating_sub(1);
+                    let search_subtitle = if font_load_state == FontLoadState::BackgroundLoading {
+                        strings.font_scanning_status.to_owned()
+                    } else {
+                        format!("{matched_count} / {}", system_fonts.len())
+                    };
+                    card.row(
+                        mix_key(mod_key, 0x1020),
+                        strings.font_search_label,
+                        search_subtitle,
+                        |right, _| {
+                            right.unscoped(|u| {
+                                u.text_input(
+                                    SETTINGS_FONT_SEARCH_INPUT_KEY,
+                                    TextInputDesc::new(Rect::ZERO)
+                                        .with_placeholder(strings.font_search_placeholder),
+                                );
+                            });
+                        },
+                    );
+
+                    // 3. 界面主字体（全量系统字体）。
                     card.row_highlighted(
                         mix_key(mod_key, 0x102),
                         strings.ui_font_label,
-                        store_font_settings(store)
-                            .ui_font_family
-                            .as_deref()
-                            .unwrap_or(strings.system_default),
+                        format_font_slot_subtitle(
+                            &system_fonts,
+                            font_settings.ui_font_family.as_deref(),
+                            strings.system_default,
+                            strings.font_not_installed_hint,
+                        ),
                         hl("display.ui_font"),
                         |right, _| {
-                            let options: Vec<String> = UI_FONT_PRESETS
-                                .iter()
-                                .map(|&p| p.unwrap_or(strings.system_default).to_owned())
-                                .collect();
-                            let selected = UI_FONT_PRESETS
-                                .iter()
-                                .position(|&p| {
-                                    p == store_font_settings(store).ui_font_family.as_deref()
-                                })
-                                .unwrap_or(0);
-                            let mut desc = SelectDesc::new(Rect::ZERO, options);
-                            desc.initial_selection = Some(selected);
+                            let mut desc = SelectDesc::new(Rect::ZERO, ui_options);
+                            desc.initial_selection = Some(ui_selected);
                             let base_font = store_font_settings(store);
                             right.unscoped(|u| {
                                 u.select_action(SETTINGS_SELECT_UI_FONT_KEY, desc, move |idx| {
                                     let mut next_font = base_font.clone();
-                                    next_font.ui_font_family = UI_FONT_PRESETS
-                                        .get(idx)
-                                        .copied()
-                                        .flatten()
-                                        .map(str::to_owned);
+                                    next_font.ui_font_family =
+                                        ui_values.get(idx).cloned().flatten();
                                     SettingsEvent::FontChanged(next_font)
                                 });
                             });
                         },
+                    );
+
+                    // 4. 中文与东亚字体（优先置顶 CJK 字体，用于统一所有东亚混排字形与字重）。
+                    let (cjk_options, cjk_values, cjk_selected) = build_font_slot_options(
+                        &system_fonts,
+                        font_settings.cjk_font_family.as_deref(),
+                        font_query,
+                        FontSlotMode::Cjk,
+                        strings.system_default,
+                        strings.font_not_installed_hint,
+                    );
+                    card.row_highlighted(
+                        mix_key(mod_key, 0x1025),
+                        strings.cjk_font_label,
+                        format_font_slot_subtitle(
+                            &system_fonts,
+                            font_settings.cjk_font_family.as_deref(),
+                            strings.system_default,
+                            strings.font_not_installed_hint,
+                        ),
+                        hl("display.cjk_font"),
+                        |right, _| {
+                            let mut desc = SelectDesc::new(Rect::ZERO, cjk_options);
+                            desc.initial_selection = Some(cjk_selected);
+                            let base_font = store_font_settings(store);
+                            right.unscoped(|u| {
+                                u.select_action(SETTINGS_SELECT_CJK_FONT_KEY, desc, move |idx| {
+                                    let mut next_font = base_font.clone();
+                                    next_font.cjk_font_family =
+                                        cjk_values.get(idx).cloned().flatten();
+                                    SettingsEvent::FontChanged(next_font)
+                                });
+                            });
+                        },
+                    );
+
+                    // 5. 等宽代码字体（优先置顶等宽字体）。
+                    let (mono_options, mono_values, mono_selected) = build_font_slot_options(
+                        &system_fonts,
+                        font_settings.mono_font_family.as_deref(),
+                        font_query,
+                        FontSlotMode::Mono,
+                        strings.system_default,
+                        strings.font_not_installed_hint,
                     );
                     card.row_highlighted(
                         mix_key(mod_key, 0x103),
                         strings.mono_font_label,
-                        store_font_settings(store)
-                            .mono_font_family
-                            .as_deref()
-                            .unwrap_or(strings.system_default),
+                        format_font_slot_subtitle(
+                            &system_fonts,
+                            font_settings.mono_font_family.as_deref(),
+                            strings.system_default,
+                            strings.font_not_installed_hint,
+                        ),
                         hl("display.mono_font"),
                         |right, _| {
-                            let options: Vec<String> = MONO_FONT_PRESETS
-                                .iter()
-                                .map(|&p| p.unwrap_or(strings.system_default).to_owned())
-                                .collect();
-                            let selected = MONO_FONT_PRESETS
-                                .iter()
-                                .position(|&p| {
-                                    p == store_font_settings(store).mono_font_family.as_deref()
-                                })
-                                .unwrap_or(0);
-                            let mut desc = SelectDesc::new(Rect::ZERO, options);
-                            desc.initial_selection = Some(selected);
+                            let mut desc = SelectDesc::new(Rect::ZERO, mono_options);
+                            desc.initial_selection = Some(mono_selected);
                             let base_font = store_font_settings(store);
                             right.unscoped(|u| {
                                 u.select_action(SETTINGS_SELECT_MONO_FONT_KEY, desc, move |idx| {
                                     let mut next_font = base_font.clone();
-                                    next_font.mono_font_family = MONO_FONT_PRESETS
-                                        .get(idx)
-                                        .copied()
-                                        .flatten()
-                                        .map(str::to_owned);
+                                    next_font.mono_font_family =
+                                        mono_values.get(idx).cloned().flatten();
                                     SettingsEvent::FontChanged(next_font)
                                 });
                             });
                         },
                     );
+
+                    // 6. 全局文字缩放倍率。
                     card.row_highlighted(
                         mix_key(mod_key, 0x104),
                         strings.font_scale_label,
@@ -283,6 +539,37 @@ pub(super) fn render_display_module(
                                         ..base_font.clone()
                                     })
                                 });
+                            });
+                        },
+                    );
+
+                    // 7. 一键恢复默认字体与缩放。
+                    let is_default_fonts = font_settings == FontSettings::default();
+                    card.row(
+                        mix_key(mod_key, 0x105),
+                        strings.font_reset_label,
+                        strings.font_reset_description,
+                        |right, _| {
+                            let btn = ButtonDesc::label(strings.font_reset_label)
+                                .with_variant(ButtonVariant::Secondary)
+                                .size(ButtonSize::Sm);
+                            let btn_key = mix_key(mod_key, 0x106);
+                            right.unscoped(|u| {
+                                if is_default_fonts {
+                                    u.add(
+                                        btn_key,
+                                        DisabledAwareWidget {
+                                            inner: btn,
+                                            disabled: true,
+                                        },
+                                    );
+                                } else {
+                                    u.button_action(
+                                        btn_key,
+                                        btn,
+                                        SettingsEvent::FontChanged(FontSettings::default()),
+                                    );
+                                }
                             });
                         },
                     );
@@ -681,5 +968,85 @@ mod tests {
             exact_f32_preset_index(&UI_SCALE_DROPDOWN_PRESETS, 1.33),
             None
         );
+    }
+
+    #[test]
+    fn build_font_slot_options_prioritizes_cjk_mono_filters_and_preserves_missing() {
+        let catalog = vec![
+            SystemFontFamily {
+                family: "Cascadia Mono".into(),
+                display_name: "Cascadia Mono".into(),
+                aliases: vec![],
+                monospaced: true,
+                supports_cjk: false,
+                weights: vec![400, 700],
+            },
+            SystemFontFamily {
+                family: "Microsoft YaHei UI".into(),
+                display_name: "\u{5FAE}\u{8F6F}\u{96C5}\u{9ED1} UI".into(), // lang-ok
+                aliases: vec!["Microsoft YaHei UI".into()],
+                monospaced: false,
+                supports_cjk: true,
+                weights: vec![290, 400, 700],
+            },
+            SystemFontFamily {
+                family: "Segoe UI Variable".into(),
+                display_name: "Segoe UI Variable".into(),
+                aliases: vec![],
+                monospaced: false,
+                supports_cjk: false,
+                weights: vec![400, 600, 700],
+            },
+        ];
+
+        // CJK 槽位应将支持东亚字形的字体置顶在索引 1（索引 0 为系统默认）。
+        let (cjk_labels, cjk_values, cjk_sel) = build_font_slot_options(
+            &catalog,
+            Some("Microsoft YaHei UI"),
+            "",
+            FontSlotMode::Cjk,
+            "System default",
+            "Not installed",
+        );
+        assert_eq!(cjk_values[0], None);
+        assert_eq!(cjk_values[1].as_deref(), Some("Microsoft YaHei UI"));
+        assert_eq!(cjk_sel, 1);
+        assert!(cjk_labels[1].contains("Microsoft YaHei UI"));
+
+        // Mono 槽位应将等宽字体置顶在索引 1。
+        let (_mono_labels, mono_values, _mono_sel) = build_font_slot_options(
+            &catalog,
+            None,
+            "",
+            FontSlotMode::Mono,
+            "System default",
+            "Not installed",
+        );
+        assert_eq!(mono_values[1].as_deref(), Some("Cascadia Mono"));
+
+        // 搜索过滤支持英文规范名与中文/拼音。
+        let (_filtered_labels, filtered_values, _) = build_font_slot_options(
+            &catalog,
+            None,
+            "yahei",
+            FontSlotMode::Ui,
+            "System default",
+            "Not installed",
+        );
+        assert_eq!(filtered_values.len(), 2);
+        assert_eq!(filtered_values[1].as_deref(), Some("Microsoft YaHei UI"));
+
+        // 未安装的已保存字体应保留在第 1 项并附带回退提示，绝不擦除配置。
+        let (missing_labels, missing_values, missing_sel) = build_font_slot_options(
+            &catalog,
+            Some("CustomMissingFont"),
+            "",
+            FontSlotMode::Ui,
+            "System default",
+            "Not installed",
+        );
+        assert_eq!(missing_sel, 1);
+        assert_eq!(missing_values[1].as_deref(), Some("CustomMissingFont"));
+        assert!(missing_labels[1].contains("Not installed"));
     }
 }

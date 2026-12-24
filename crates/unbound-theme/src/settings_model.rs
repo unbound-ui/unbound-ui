@@ -907,6 +907,8 @@ pub const fn resolve_page_transparent_background(
 pub struct FontSettings {
     /// 界面主字体族名（`None` 表示跟随系统默认字体）。
     pub ui_font_family: Option<String>,
+    /// 东亚/中文字体族名（`None` 表示跟随界面语言自动选定系统 CJK 字体）。
+    pub cjk_font_family: Option<String>,
     /// 等宽代码字体族名（`None` 表示跟随系统默认等宽字体）。
     pub mono_font_family: Option<String>,
     /// 全局文字缩放倍率（有效范围 `0.75..=2.0`，默认 `1.0`）。
@@ -917,6 +919,7 @@ impl Default for FontSettings {
     fn default() -> Self {
         Self {
             ui_font_family: None,
+            cjk_font_family: None,
             mono_font_family: None,
             font_scale: 1.0,
         }
@@ -1662,6 +1665,7 @@ mod tests {
 
         let font = FontSettings {
             ui_font_family: Some("Segoe UI Variable".to_string()),
+            cjk_font_family: Some("Microsoft YaHei UI".to_string()),
             mono_font_family: Some("Cascadia Code".to_string()),
             font_scale: 1.25,
         };
@@ -1674,6 +1678,17 @@ mod tests {
             Err(err) => panic!("failed to deserialize FontSettings: {err}"),
         };
         assert_eq!(font_back, font);
+
+        // 旧版配置缺失 cjk_font_family 字段时必须平滑回退为 None。
+        let legacy_json =
+            r#"{"ui_font_family":"Inter","mono_font_family":"Consolas","font_scale":1.1}"#;
+        let legacy_back: FontSettings = match serde_json::from_str(legacy_json) {
+            Ok(v) => v,
+            Err(err) => panic!("failed to deserialize legacy FontSettings: {err}"),
+        };
+        assert_eq!(legacy_back.ui_font_family.as_deref(), Some("Inter"));
+        assert_eq!(legacy_back.cjk_font_family, None);
+        assert_eq!(legacy_back.mono_font_family.as_deref(), Some("Consolas"));
 
         let mut motion = MotionSettings {
             enabled: true,
