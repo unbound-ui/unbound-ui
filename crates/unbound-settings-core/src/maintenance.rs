@@ -470,19 +470,21 @@ impl ResetTargetRegistry {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let mut seen = BTreeSet::new();
+        let mut seen_known: BTreeSet<&str> = BTreeSet::new();
+        let mut seen_unknown: BTreeSet<String> = BTreeSet::new();
         let mut targets = Vec::new();
         let mut unknown_ids = Vec::new();
 
         for raw_id in selected_ids {
             let id = raw_id.as_ref();
-            if !seen.insert(id.to_owned()) {
-                continue;
-            }
             if let Some(target) = self.get(id) {
-                targets.push(target.clone());
-            } else {
-                unknown_ids.push(id.to_owned());
+                if seen_known.insert(target.id.as_str()) {
+                    targets.push(target.clone());
+                }
+            } else if !seen_unknown.contains(id) {
+                let owned = id.to_owned();
+                seen_unknown.insert(owned.clone());
+                unknown_ids.push(owned);
             }
         }
 

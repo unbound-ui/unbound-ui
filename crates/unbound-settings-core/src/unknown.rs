@@ -128,40 +128,55 @@ pub fn scan_unknown_fields(
 ) -> UnknownFieldsReport {
     let mut report = UnknownFieldsReport::new();
     if let (Some(in_obj), Some(ref_obj)) = (input.as_object(), reference.as_object()) {
-        scan_object_recursive("", in_obj, ref_obj, opaque_map_prefixes, &mut report);
+        // 复用单一路径缓冲区，仅在实际命中未知字段时才分配路径字符串。
+        let mut path_buf = String::with_capacity(64);
+        scan_object_recursive(
+            &mut path_buf,
+            in_obj,
+            ref_obj,
+            opaque_map_prefixes,
+            &mut report,
+        );
     }
     report
 }
 
 fn scan_object_recursive(
-    prefix: &str,
+    path_buf: &mut String,
     input: &Map<String, Value>,
     reference: &Map<String, Value>,
     opaque_map_prefixes: &BTreeSet<&str>,
     report: &mut UnknownFieldsReport,
 ) {
+    let prev_len = path_buf.len();
     for (key, in_val) in input {
-        let path = if prefix.is_empty() {
-            key.clone()
-        } else {
-            format!("{prefix}.{key}")
-        };
-
-        if opaque_map_prefixes.contains(path.as_str()) {
-            continue;
+        if prev_len > 0 {
+            path_buf.push('.');
         }
+        path_buf.push_str(key);
 
-        match reference.get(key) {
-            None => {
-                report.record(path, in_val.clone());
-            }
-            Some(ref_val) => {
-                if let (Some(in_child), Some(ref_child)) = (in_val.as_object(), ref_val.as_object())
-                {
-                    scan_object_recursive(&path, in_child, ref_child, opaque_map_prefixes, report);
+        if !opaque_map_prefixes.contains(path_buf.as_str()) {
+            match reference.get(key) {
+                None => {
+                    report.record(path_buf.clone(), in_val.clone());
+                }
+                Some(ref_val) => {
+                    if let (Some(in_child), Some(ref_child)) =
+                        (in_val.as_object(), ref_val.as_object())
+                    {
+                        scan_object_recursive(
+                            path_buf,
+                            in_child,
+                            ref_child,
+                            opaque_map_prefixes,
+                            report,
+                        );
+                    }
                 }
             }
         }
+
+        path_buf.truncate(prev_len);
     }
 }
 
@@ -170,6 +185,9 @@ fn insert_dotted_path_if_absent(root: &mut Map<String, Value>, dotted_path: &str
     let mut current = root;
 
     while let Some(segment) = segments.next() {
+        if segment.is_empty() {
+            return;
+        }
         if segments.peek().is_none() {
             current.entry(segment.to_owned()).or_insert(value);
             return;

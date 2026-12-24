@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::ShuangpinScheme;
 
+/// 单次拼音/双拼回溯匹配步数上限，防止极端多音字长串触发指数级回溯。
+const MAX_MATCH_STEPS: usize = 4096;
+
 /// 拼音检索配置开关。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -63,6 +66,36 @@ pub struct MatchResult {
     pub score: u32,
 }
 
+/// 候选文本单字符读音（零 per-char 堆分配）。
+#[derive(Copy, Clone)]
+enum CharReading {
+    Hanzi(&'static [&'static str]),
+    Ascii(u8),
+}
+
+/// 栈上最多容纳 2 组双拼两键码（例如微软/搜狗 `ing` 同时兼容 `;` 与 `y`），零堆分配。
+#[derive(Copy, Clone, Default)]
+struct SmallShuangpinCodes {
+    items: [[u8; 2]; 2],
+    len: usize,
+}
+
+impl SmallShuangpinCodes {
+    #[inline]
+    fn push(&mut self, a: u8, b: u8) {
+        let pair = [a, b];
+        if self.len < 2 && !self.items[..self.len].contains(&pair) {
+            self.items[self.len] = pair;
+            self.len += 1;
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[[u8; 2]] {
+        &self.items[..self.len]
+    }
+}
+
 /// 纯内存中文拼音/双拼/首字母匹配器。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct PinyinMatcher {
@@ -87,27 +120,21 @@ impl PinyinMatcher {
     /// 返回所有合法的双拼编码变体（例如微软/搜狗方案中 `ing` 同时兼容 `;` 与 `y`）。
     #[must_use]
     pub fn encode_shuangpin_syllable(syllable: &str, scheme: ShuangpinScheme) -> Vec<String> {
-        let lower = syllable.trim().to_ascii_lowercase();
-        if lower.is_empty() {
+        let trimmed = syllable.trim();
+        if trimmed.is_empty() {
             return Vec::new();
         }
-        let (initial, final_part) = split_pinyin_syllable(&lower);
-
-        if initial.is_empty() {
-            // 零声母音节处理。
-            return encode_zero_initial(&lower, scheme);
-        }
-
-        let Some(init_key) = map_initial(initial, scheme) else {
-            return Vec::new();
+        let codes = if trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+            let lower = trimmed.to_ascii_lowercase();
+            encode_shuangpin_lower(&lower, scheme)
+        } else {
+            encode_shuangpin_lower(trimmed, scheme)
         };
-        let final_keys = map_final(final_part, scheme);
-        let mut results = Vec::with_capacity(final_keys.len());
-        for fk in final_keys {
-            let mut code = String::with_capacity(2);
-            code.push(init_key);
-            code.push(fk);
-            results.push(code);
+        let mut results = Vec::with_capacity(codes.len);
+        for pair in codes.as_slice() {
+            if let Ok(s) = std::str::from_utf8(pair) {
+                results.push(s.to_owned());
+            }
         }
         results
     }
@@ -119,23 +146,21 @@ impl PinyinMatcher {
         if q_trim.is_empty() {
             return None;
         }
-        let c_lower = candidate.to_ascii_lowercase();
-        let q_lower = q_trim.to_ascii_lowercase();
 
-        // 1. 原文精确 / 前缀 / 子串匹配（兼容英文与中文原文）。
-        if c_lower == q_lower {
+        // 1. 原文精确 / 前缀 / 子串匹配（零堆分配快速路径）。
+        if candidate.eq_ignore_ascii_case(q_trim) {
             return Some(MatchResult {
                 kind: MatchKind::Exact,
                 score: 1000,
             });
         }
-        if c_lower.starts_with(&q_lower) {
+        if starts_with_ignore_ascii_case(candidate, q_trim) {
             return Some(MatchResult {
                 kind: MatchKind::DirectPrefix,
                 score: 900,
             });
         }
-        if c_lower.contains(&q_lower) {
+        if contains_ignore_ascii_case(candidate, q_trim) {
             return Some(MatchResult {
                 kind: MatchKind::DirectSubstring,
                 score: 800,
@@ -143,28 +168,46 @@ impl PinyinMatcher {
         }
 
         // 仅当查询由 ASCII 字母/分号/空格组成时才进入拼音/双拼/首字母匹配。
-        let q_compact: String = q_lower
-            .chars()
-            .filter(|ch| !ch.is_ascii_whitespace())
-            .collect();
-        if q_compact.is_empty()
-            || !q_compact
-                .chars()
-                .all(|ch| ch.is_ascii_alphabetic() || ch == ';')
-        {
+        let mut q_compact_buf = [0u8; 64];
+        let mut q_compact_heap = Vec::new();
+        let q_compact: &[u8] = if q_trim.len() <= q_compact_buf.len() {
+            let mut len = 0usize;
+            for &b in q_trim.as_bytes() {
+                if b.is_ascii_whitespace() {
+                    continue;
+                }
+                if !b.is_ascii_alphabetic() && b != b';' {
+                    return None;
+                }
+                q_compact_buf[len] = b.to_ascii_lowercase();
+                len += 1;
+            }
+            &q_compact_buf[..len]
+        } else {
+            q_compact_heap.reserve(q_trim.len());
+            for &b in q_trim.as_bytes() {
+                if b.is_ascii_whitespace() {
+                    continue;
+                }
+                if !b.is_ascii_alphabetic() && b != b';' {
+                    return None;
+                }
+                q_compact_heap.push(b.to_ascii_lowercase());
+            }
+            q_compact_heap.as_slice()
+        };
+        if q_compact.is_empty() {
             return None;
         }
 
-        // 为候选文本的每个字符提取拼音变体序列。
+        // 为候选文本的每个有效字符提取轻量读音引用（单一扁平 Vec，零 per-char 堆分配）。
         let char_readings = extract_candidate_readings(candidate);
         if char_readings.is_empty() {
             return None;
         }
 
         // 2. 全拼匹配（按字符边界前缀或连续子串匹配）。
-        if self.config.enable_quanpin
-            && matches_syllable_stream(&char_readings, &q_compact, |s| vec![s.to_owned()])
-        {
+        if self.config.enable_quanpin && matches_quanpin(&char_readings, q_compact) {
             return Some(MatchResult {
                 kind: MatchKind::Quanpin,
                 score: 700,
@@ -172,27 +215,17 @@ impl PinyinMatcher {
         }
 
         // 3. 双拼匹配（6 套主流方案）。
-        if self.config.enable_shuangpin {
-            let scheme = self.config.shuangpin_scheme;
-            if matches_syllable_stream(&char_readings, &q_compact, |s| {
-                Self::encode_shuangpin_syllable(s, scheme)
-            }) {
-                return Some(MatchResult {
-                    kind: MatchKind::Shuangpin,
-                    score: 650,
-                });
-            }
+        if self.config.enable_shuangpin
+            && matches_shuangpin(&char_readings, q_compact, self.config.shuangpin_scheme)
+        {
+            return Some(MatchResult {
+                kind: MatchKind::Shuangpin,
+                score: 650,
+            });
         }
 
         // 4. 拼音首字母匹配。
-        if self.config.enable_initials
-            && matches_syllable_stream(&char_readings, &q_compact, |s| {
-                s.chars()
-                    .next()
-                    .map(|c| vec![c.to_string()])
-                    .unwrap_or_default()
-            })
-        {
+        if self.config.enable_initials && matches_initials(&char_readings, q_compact) {
             return Some(MatchResult {
                 kind: MatchKind::Initials,
                 score: 600,
@@ -203,69 +236,196 @@ impl PinyinMatcher {
     }
 }
 
-/// 将候选文本拆分为每个有效字符的候选读音切片（汉字返回多音字列表，ASCII 字母返回单字符）。
-fn extract_candidate_readings(candidate: &str) -> Vec<Vec<String>> {
-    let mut out = Vec::new();
+#[inline]
+fn starts_with_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    let hb = haystack.as_bytes();
+    let nb = needle.as_bytes();
+    hb.len() >= nb.len() && hb[..nb.len()].eq_ignore_ascii_case(nb)
+}
+
+#[inline]
+fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    let hb = haystack.as_bytes();
+    let nb = needle.as_bytes();
+    if nb.is_empty() {
+        return true;
+    }
+    if nb.len() > hb.len() {
+        return false;
+    }
+    // 仅在 UTF-8 字符边界起始位置做字节窗口比对，零分配且严格 UTF-8 安全。
+    let max_start = hb.len() - nb.len();
+    for (byte_idx, _) in haystack.char_indices() {
+        if byte_idx > max_start {
+            break;
+        }
+        if hb[byte_idx..byte_idx + nb.len()].eq_ignore_ascii_case(nb) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 将候选文本拆分为每个有效字符的轻量读音（零 per-char 堆分配）。
+fn extract_candidate_readings(candidate: &str) -> Vec<CharReading> {
+    let mut out = Vec::with_capacity(candidate.chars().count().min(64));
     for ch in candidate.chars() {
         if let Some(readings) = lookup_hanzi_pinyin(ch) {
-            out.push(readings.iter().map(|s| (*s).to_owned()).collect());
+            out.push(CharReading::Hanzi(readings));
         } else if ch.is_ascii_alphanumeric() {
-            out.push(vec![ch.to_ascii_lowercase().to_string()]);
+            out.push(CharReading::Ascii(ch.to_ascii_lowercase() as u8));
         }
     }
     out
 }
 
-/// 在多音字读音流中尝试从任意起始字符位置连续匹配查询字符串 `query`。
-///
-/// 支持最后一个音节的前缀匹配（例如 `"waigu"` 匹配 `"waiguan"`）。
-fn matches_syllable_stream<F>(readings: &[Vec<String>], query: &str, encode: F) -> bool
-where
-    F: Fn(&str) -> Vec<String>,
-{
-    let encoded_per_char: Vec<Vec<String>> = readings
-        .iter()
-        .map(|variants| {
-            let mut codes = Vec::new();
-            for v in variants {
-                for code in encode(v) {
-                    if !code.is_empty() && !codes.contains(&code) {
-                        codes.push(code);
-                    }
-                }
-            }
-            codes
-        })
-        .collect();
-
-    for start in 0..encoded_per_char.len() {
-        if match_from_index(&encoded_per_char, start, query) {
+fn matches_quanpin(readings: &[CharReading], query: &[u8]) -> bool {
+    for start in 0..readings.len() {
+        let mut budget = MAX_MATCH_STEPS;
+        if match_quanpin_from(readings, start, query, &mut budget) {
             return true;
         }
     }
     false
 }
 
-fn match_from_index(encoded: &[Vec<String>], idx: usize, remaining: &str) -> bool {
+fn match_quanpin_from(
+    readings: &[CharReading],
+    idx: usize,
+    remaining: &[u8],
+    budget: &mut usize,
+) -> bool {
     if remaining.is_empty() {
         return true;
     }
-    if idx >= encoded.len() {
+    if idx >= readings.len() || *budget == 0 {
         return false;
     }
-    for code in &encoded[idx] {
-        // 完整消费当前音节并继续向后匹配。
-        if let Some(rest) = remaining.strip_prefix(code.as_str())
-            && match_from_index(encoded, idx + 1, rest)
-        {
-            return true;
+    *budget -= 1;
+    match readings[idx] {
+        CharReading::Hanzi(variants) => {
+            for &syllable in variants {
+                let sb = syllable.as_bytes();
+                if let Some(rest) = remaining.strip_prefix(sb)
+                    && match_quanpin_from(readings, idx + 1, rest, budget)
+                {
+                    return true;
+                }
+                if sb.starts_with(remaining) {
+                    return true;
+                }
+            }
+            false
         }
-        // 查询剩余部分是当前音节的前缀（输入进行中）。
-        if code.starts_with(remaining) {
+        CharReading::Ascii(b) => {
+            if let Some(rest) = remaining.strip_prefix(&[b]) {
+                match_quanpin_from(readings, idx + 1, rest, budget)
+            } else {
+                false
+            }
+        }
+    }
+}
+
+fn matches_shuangpin(readings: &[CharReading], query: &[u8], scheme: ShuangpinScheme) -> bool {
+    for start in 0..readings.len() {
+        let mut budget = MAX_MATCH_STEPS;
+        if match_shuangpin_from(readings, start, query, scheme, &mut budget) {
             return true;
         }
     }
     false
+}
+
+fn match_shuangpin_from(
+    readings: &[CharReading],
+    idx: usize,
+    remaining: &[u8],
+    scheme: ShuangpinScheme,
+    budget: &mut usize,
+) -> bool {
+    if remaining.is_empty() {
+        return true;
+    }
+    if idx >= readings.len() || *budget == 0 {
+        return false;
+    }
+    *budget -= 1;
+    match readings[idx] {
+        CharReading::Hanzi(variants) => {
+            for &syllable in variants {
+                let codes = encode_shuangpin_lower(syllable, scheme);
+                for pair in codes.as_slice() {
+                    if let Some(rest) = remaining.strip_prefix(pair.as_slice())
+                        && match_shuangpin_from(readings, idx + 1, rest, scheme, budget)
+                    {
+                        return true;
+                    }
+                    if pair.starts_with(remaining) {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        CharReading::Ascii(b) => {
+            let single = [b];
+            if let Ok(s) = std::str::from_utf8(&single) {
+                let codes = encode_shuangpin_lower(s, scheme);
+                for pair in codes.as_slice() {
+                    if let Some(rest) = remaining.strip_prefix(pair.as_slice())
+                        && match_shuangpin_from(readings, idx + 1, rest, scheme, budget)
+                    {
+                        return true;
+                    }
+                    if pair.starts_with(remaining) {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+    }
+}
+
+fn matches_initials(readings: &[CharReading], query: &[u8]) -> bool {
+    for start in 0..readings.len() {
+        let mut budget = MAX_MATCH_STEPS;
+        if match_initials_from(readings, start, query, &mut budget) {
+            return true;
+        }
+    }
+    false
+}
+
+fn match_initials_from(
+    readings: &[CharReading],
+    idx: usize,
+    remaining: &[u8],
+    budget: &mut usize,
+) -> bool {
+    if remaining.is_empty() {
+        return true;
+    }
+    if idx >= readings.len() || *budget == 0 {
+        return false;
+    }
+    *budget -= 1;
+    let first = remaining[0];
+    let rest = &remaining[1..];
+    match readings[idx] {
+        CharReading::Hanzi(variants) => {
+            for &syllable in variants {
+                if syllable.as_bytes().first() == Some(&first)
+                    && match_initials_from(readings, idx + 1, rest, budget)
+                {
+                    return true;
+                }
+            }
+            false
+        }
+        CharReading::Ascii(b) => b == first && match_initials_from(readings, idx + 1, rest, budget),
+    }
 }
 
 /// 拆分全拼音节为 `(声母, 韵母)`（纯 UTF-8 安全，零字节索引切片）。
@@ -284,6 +444,30 @@ fn split_pinyin_syllable(syllable: &str) -> (&str, &str) {
         }
     }
     ("", syllable)
+}
+
+fn encode_shuangpin_lower(lower: &str, scheme: ShuangpinScheme) -> SmallShuangpinCodes {
+    let mut out = SmallShuangpinCodes::default();
+    if lower.is_empty() {
+        return out;
+    }
+    let (initial, final_part) = split_pinyin_syllable(lower);
+    if initial.is_empty() {
+        return encode_zero_initial(lower, scheme);
+    }
+    let Some(init_key) = map_initial(initial, scheme) else {
+        return out;
+    };
+    if !init_key.is_ascii() {
+        return out;
+    }
+    let init_byte = init_key as u8;
+    for &fk in map_final(final_part, scheme) {
+        if fk.is_ascii() {
+            out.push(init_byte, fk as u8);
+        }
+    }
+    out
 }
 
 fn map_initial(initial: &str, scheme: ShuangpinScheme) -> Option<char> {
@@ -316,205 +500,227 @@ fn map_initial(initial: &str, scheme: ShuangpinScheme) -> Option<char> {
     }
 }
 
-fn map_final(final_part: &str, scheme: ShuangpinScheme) -> Vec<char> {
+fn map_final(final_part: &str, scheme: ShuangpinScheme) -> &'static [char] {
     match final_part {
-        "a" => vec!['a'],
-        "o" | "uo" => vec!['o'],
-        "e" => vec!['e'],
-        "i" => vec!['i'],
-        "u" => vec!['u'],
-        "v" | "ü" => vec!['v'],
-        "ai" => vec![match scheme {
-            ShuangpinScheme::Xiaohe => 'd',
-            ShuangpinScheme::Ziguang => 'p',
+        "a" => &['a'],
+        "o" | "uo" => &['o'],
+        "e" => &['e'],
+        "i" => &['i'],
+        "u" => &['u'],
+        "v" | "ü" => &['v'],
+        "ai" => match scheme {
+            ShuangpinScheme::Xiaohe => &['d'],
+            ShuangpinScheme::Ziguang => &['p'],
             ShuangpinScheme::Microsoft
             | ShuangpinScheme::Ziranma
             | ShuangpinScheme::Sogou
-            | ShuangpinScheme::SmartAbc => 'l',
-        }],
-        "ei" => vec![match scheme {
-            ShuangpinScheme::Xiaohe => 'w',
-            ShuangpinScheme::SmartAbc => 'q',
-            ShuangpinScheme::Ziguang => 'k',
-            ShuangpinScheme::Microsoft | ShuangpinScheme::Ziranma | ShuangpinScheme::Sogou => 'z',
-        }],
-        "ui" => vec![match scheme {
-            ShuangpinScheme::SmartAbc => 'm',
-            ShuangpinScheme::Ziguang => 'n',
-            ShuangpinScheme::Microsoft
-            | ShuangpinScheme::Xiaohe
-            | ShuangpinScheme::Ziranma
-            | ShuangpinScheme::Sogou => 'v',
-        }],
-        "ao" => vec![match scheme {
-            ShuangpinScheme::Xiaohe => 'c',
-            ShuangpinScheme::Ziguang => 'q',
-            ShuangpinScheme::Microsoft
-            | ShuangpinScheme::Ziranma
-            | ShuangpinScheme::Sogou
-            | ShuangpinScheme::SmartAbc => 'k',
-        }],
-        "ou" => vec![match scheme {
-            ShuangpinScheme::Xiaohe | ShuangpinScheme::Ziguang => 'z',
-            ShuangpinScheme::Microsoft
-            | ShuangpinScheme::Ziranma
-            | ShuangpinScheme::Sogou
-            | ShuangpinScheme::SmartAbc => 'b',
-        }],
-        "iu" => vec![match scheme {
-            ShuangpinScheme::SmartAbc => 'r',
-            ShuangpinScheme::Ziguang => 'j',
-            ShuangpinScheme::Microsoft
-            | ShuangpinScheme::Xiaohe
-            | ShuangpinScheme::Ziranma
-            | ShuangpinScheme::Sogou => 'q',
-        }],
-        "ie" => vec![match scheme {
-            ShuangpinScheme::Xiaohe => 'p',
-            ShuangpinScheme::Ziguang => 'd',
-            ShuangpinScheme::Microsoft
-            | ShuangpinScheme::Ziranma
-            | ShuangpinScheme::Sogou
-            | ShuangpinScheme::SmartAbc => 'x',
-        }],
-        "ve" | "ue" => vec![match scheme {
-            ShuangpinScheme::SmartAbc => 'm',
-            ShuangpinScheme::Ziguang => 'n',
-            ShuangpinScheme::Microsoft
-            | ShuangpinScheme::Xiaohe
-            | ShuangpinScheme::Ziranma
-            | ShuangpinScheme::Sogou => 't',
-        }],
-        "er" => vec![match scheme {
-            ShuangpinScheme::Ziguang => 'j',
-            ShuangpinScheme::Microsoft
-            | ShuangpinScheme::Xiaohe
-            | ShuangpinScheme::Ziranma
-            | ShuangpinScheme::Sogou
-            | ShuangpinScheme::SmartAbc => 'r',
-        }],
-        "an" => vec![match scheme {
-            ShuangpinScheme::Ziguang => 'r',
-            ShuangpinScheme::Microsoft
-            | ShuangpinScheme::Xiaohe
-            | ShuangpinScheme::Ziranma
-            | ShuangpinScheme::Sogou
-            | ShuangpinScheme::SmartAbc => 'j',
-        }],
-        "en" => vec![match scheme {
-            ShuangpinScheme::Ziguang => 'w',
-            ShuangpinScheme::Microsoft
-            | ShuangpinScheme::Xiaohe
-            | ShuangpinScheme::Ziranma
-            | ShuangpinScheme::Sogou
-            | ShuangpinScheme::SmartAbc => 'f',
-        }],
-        "in" => vec![match scheme {
-            ShuangpinScheme::Xiaohe => 'b',
-            ShuangpinScheme::SmartAbc => 'c',
-            ShuangpinScheme::Ziguang => 'y',
-            ShuangpinScheme::Microsoft | ShuangpinScheme::Ziranma | ShuangpinScheme::Sogou => 'n',
-        }],
-        "un" => vec![match scheme {
-            ShuangpinScheme::Xiaohe => 'y',
-            ShuangpinScheme::SmartAbc => 'n',
-            ShuangpinScheme::Ziguang => 'm',
-            ShuangpinScheme::Microsoft | ShuangpinScheme::Ziranma | ShuangpinScheme::Sogou => 'p',
-        }],
-        "ang" => vec![match scheme {
-            ShuangpinScheme::Ziguang => 's',
-            ShuangpinScheme::Microsoft
-            | ShuangpinScheme::Xiaohe
-            | ShuangpinScheme::Ziranma
-            | ShuangpinScheme::Sogou
-            | ShuangpinScheme::SmartAbc => 'h',
-        }],
-        "eng" => vec![match scheme {
-            ShuangpinScheme::Ziguang => 't',
-            ShuangpinScheme::Microsoft
-            | ShuangpinScheme::Xiaohe
-            | ShuangpinScheme::Ziranma
-            | ShuangpinScheme::Sogou
-            | ShuangpinScheme::SmartAbc => 'g',
-        }],
-        "ing" => match scheme {
-            ShuangpinScheme::Microsoft | ShuangpinScheme::Sogou => vec![';', 'y'],
-            ShuangpinScheme::Xiaohe => vec!['k'],
-            ShuangpinScheme::Ziranma | ShuangpinScheme::SmartAbc => vec!['y'],
-            ShuangpinScheme::Ziguang => vec![';'],
+            | ShuangpinScheme::SmartAbc => &['l'],
         },
-        "ong" | "iong" => vec![match scheme {
-            ShuangpinScheme::Ziguang => 'h',
+        "ei" => match scheme {
+            ShuangpinScheme::Xiaohe => &['w'],
+            ShuangpinScheme::SmartAbc => &['q'],
+            ShuangpinScheme::Ziguang => &['k'],
+            ShuangpinScheme::Microsoft | ShuangpinScheme::Ziranma | ShuangpinScheme::Sogou => {
+                &['z']
+            }
+        },
+        "ui" => match scheme {
+            ShuangpinScheme::SmartAbc => &['m'],
+            ShuangpinScheme::Ziguang => &['n'],
+            ShuangpinScheme::Microsoft
+            | ShuangpinScheme::Xiaohe
+            | ShuangpinScheme::Ziranma
+            | ShuangpinScheme::Sogou => &['v'],
+        },
+        "ao" => match scheme {
+            ShuangpinScheme::Xiaohe => &['c'],
+            ShuangpinScheme::Ziguang => &['q'],
+            ShuangpinScheme::Microsoft
+            | ShuangpinScheme::Ziranma
+            | ShuangpinScheme::Sogou
+            | ShuangpinScheme::SmartAbc => &['k'],
+        },
+        "ou" => match scheme {
+            ShuangpinScheme::Xiaohe | ShuangpinScheme::Ziguang => &['z'],
+            ShuangpinScheme::Microsoft
+            | ShuangpinScheme::Ziranma
+            | ShuangpinScheme::Sogou
+            | ShuangpinScheme::SmartAbc => &['b'],
+        },
+        "iu" => match scheme {
+            ShuangpinScheme::SmartAbc => &['r'],
+            ShuangpinScheme::Ziguang => &['j'],
+            ShuangpinScheme::Microsoft
+            | ShuangpinScheme::Xiaohe
+            | ShuangpinScheme::Ziranma
+            | ShuangpinScheme::Sogou => &['q'],
+        },
+        "ie" => match scheme {
+            ShuangpinScheme::Xiaohe => &['p'],
+            ShuangpinScheme::Ziguang => &['d'],
+            ShuangpinScheme::Microsoft
+            | ShuangpinScheme::Ziranma
+            | ShuangpinScheme::Sogou
+            | ShuangpinScheme::SmartAbc => &['x'],
+        },
+        "ve" | "ue" => match scheme {
+            ShuangpinScheme::SmartAbc => &['m'],
+            ShuangpinScheme::Ziguang => &['n'],
+            ShuangpinScheme::Microsoft
+            | ShuangpinScheme::Xiaohe
+            | ShuangpinScheme::Ziranma
+            | ShuangpinScheme::Sogou => &['t'],
+        },
+        "er" => match scheme {
+            ShuangpinScheme::Ziguang => &['j'],
             ShuangpinScheme::Microsoft
             | ShuangpinScheme::Xiaohe
             | ShuangpinScheme::Ziranma
             | ShuangpinScheme::Sogou
-            | ShuangpinScheme::SmartAbc => 's',
-        }],
-        "ia" | "ua" => vec![match scheme {
-            ShuangpinScheme::Xiaohe | ShuangpinScheme::Ziguang => 'x',
-            ShuangpinScheme::SmartAbc => 'd',
-            ShuangpinScheme::Microsoft | ShuangpinScheme::Ziranma | ShuangpinScheme::Sogou => 'w',
-        }],
-        "ian" => vec![match scheme {
-            ShuangpinScheme::SmartAbc => 'w',
-            ShuangpinScheme::Ziguang => 'f',
+            | ShuangpinScheme::SmartAbc => &['r'],
+        },
+        "an" => match scheme {
+            ShuangpinScheme::Ziguang => &['r'],
             ShuangpinScheme::Microsoft
             | ShuangpinScheme::Xiaohe
             | ShuangpinScheme::Ziranma
-            | ShuangpinScheme::Sogou => 'm',
-        }],
-        "iang" | "uang" => vec![match scheme {
-            ShuangpinScheme::Xiaohe => 'l',
-            ShuangpinScheme::SmartAbc => 't',
-            ShuangpinScheme::Ziguang => 'g',
-            ShuangpinScheme::Microsoft | ShuangpinScheme::Ziranma | ShuangpinScheme::Sogou => 'd',
-        }],
-        "iao" => vec![match scheme {
-            ShuangpinScheme::Xiaohe => 'n',
-            ShuangpinScheme::SmartAbc => 'z',
-            ShuangpinScheme::Ziguang => 'b',
-            ShuangpinScheme::Microsoft | ShuangpinScheme::Ziranma | ShuangpinScheme::Sogou => 'c',
-        }],
-        "uai" => vec![match scheme {
-            ShuangpinScheme::Xiaohe => 'k',
-            ShuangpinScheme::SmartAbc => 'c',
+            | ShuangpinScheme::Sogou
+            | ShuangpinScheme::SmartAbc => &['j'],
+        },
+        "en" => match scheme {
+            ShuangpinScheme::Ziguang => &['w'],
+            ShuangpinScheme::Microsoft
+            | ShuangpinScheme::Xiaohe
+            | ShuangpinScheme::Ziranma
+            | ShuangpinScheme::Sogou
+            | ShuangpinScheme::SmartAbc => &['f'],
+        },
+        "in" => match scheme {
+            ShuangpinScheme::Xiaohe => &['b'],
+            ShuangpinScheme::SmartAbc => &['c'],
+            ShuangpinScheme::Ziguang => &['y'],
+            ShuangpinScheme::Microsoft | ShuangpinScheme::Ziranma | ShuangpinScheme::Sogou => {
+                &['n']
+            }
+        },
+        "un" => match scheme {
+            ShuangpinScheme::Xiaohe => &['y'],
+            ShuangpinScheme::SmartAbc => &['n'],
+            ShuangpinScheme::Ziguang => &['m'],
+            ShuangpinScheme::Microsoft | ShuangpinScheme::Ziranma | ShuangpinScheme::Sogou => {
+                &['p']
+            }
+        },
+        "ang" => match scheme {
+            ShuangpinScheme::Ziguang => &['s'],
+            ShuangpinScheme::Microsoft
+            | ShuangpinScheme::Xiaohe
+            | ShuangpinScheme::Ziranma
+            | ShuangpinScheme::Sogou
+            | ShuangpinScheme::SmartAbc => &['h'],
+        },
+        "eng" => match scheme {
+            ShuangpinScheme::Ziguang => &['t'],
+            ShuangpinScheme::Microsoft
+            | ShuangpinScheme::Xiaohe
+            | ShuangpinScheme::Ziranma
+            | ShuangpinScheme::Sogou
+            | ShuangpinScheme::SmartAbc => &['g'],
+        },
+        "ing" => match scheme {
+            ShuangpinScheme::Microsoft | ShuangpinScheme::Sogou => &[';', 'y'],
+            ShuangpinScheme::Xiaohe => &['k'],
+            ShuangpinScheme::Ziranma | ShuangpinScheme::SmartAbc => &['y'],
+            ShuangpinScheme::Ziguang => &[';'],
+        },
+        "ong" | "iong" => match scheme {
+            ShuangpinScheme::Ziguang => &['h'],
+            ShuangpinScheme::Microsoft
+            | ShuangpinScheme::Xiaohe
+            | ShuangpinScheme::Ziranma
+            | ShuangpinScheme::Sogou
+            | ShuangpinScheme::SmartAbc => &['s'],
+        },
+        "ia" | "ua" => match scheme {
+            ShuangpinScheme::Xiaohe | ShuangpinScheme::Ziguang => &['x'],
+            ShuangpinScheme::SmartAbc => &['d'],
+            ShuangpinScheme::Microsoft | ShuangpinScheme::Ziranma | ShuangpinScheme::Sogou => {
+                &['w']
+            }
+        },
+        "ian" => match scheme {
+            ShuangpinScheme::SmartAbc => &['w'],
+            ShuangpinScheme::Ziguang => &['f'],
+            ShuangpinScheme::Microsoft
+            | ShuangpinScheme::Xiaohe
+            | ShuangpinScheme::Ziranma
+            | ShuangpinScheme::Sogou => &['m'],
+        },
+        "iang" | "uang" => match scheme {
+            ShuangpinScheme::Xiaohe => &['l'],
+            ShuangpinScheme::SmartAbc => &['t'],
+            ShuangpinScheme::Ziguang => &['g'],
+            ShuangpinScheme::Microsoft | ShuangpinScheme::Ziranma | ShuangpinScheme::Sogou => {
+                &['d']
+            }
+        },
+        "iao" => match scheme {
+            ShuangpinScheme::Xiaohe => &['n'],
+            ShuangpinScheme::SmartAbc => &['z'],
+            ShuangpinScheme::Ziguang => &['b'],
+            ShuangpinScheme::Microsoft | ShuangpinScheme::Ziranma | ShuangpinScheme::Sogou => {
+                &['c']
+            }
+        },
+        "uai" => match scheme {
+            ShuangpinScheme::Xiaohe => &['k'],
+            ShuangpinScheme::SmartAbc => &['c'],
             ShuangpinScheme::Microsoft
             | ShuangpinScheme::Ziranma
             | ShuangpinScheme::Sogou
-            | ShuangpinScheme::Ziguang => 'y',
-        }],
-        "uan" => vec![match scheme {
-            ShuangpinScheme::SmartAbc => 'p',
-            ShuangpinScheme::Ziguang => 'l',
+            | ShuangpinScheme::Ziguang => &['y'],
+        },
+        "uan" => match scheme {
+            ShuangpinScheme::SmartAbc => &['p'],
+            ShuangpinScheme::Ziguang => &['l'],
             ShuangpinScheme::Microsoft
             | ShuangpinScheme::Xiaohe
             | ShuangpinScheme::Ziranma
-            | ShuangpinScheme::Sogou => 'r',
-        }],
-        _ => Vec::new(),
+            | ShuangpinScheme::Sogou => &['r'],
+        },
+        _ => &[],
     }
 }
 
-fn encode_zero_initial(syllable: &str, scheme: ShuangpinScheme) -> Vec<String> {
+fn encode_zero_initial(syllable: &str, scheme: ShuangpinScheme) -> SmallShuangpinCodes {
+    let mut out = SmallShuangpinCodes::default();
     match scheme {
         ShuangpinScheme::Xiaohe | ShuangpinScheme::Ziranma => match syllable {
-            "a" => vec!["aa".to_owned()],
-            "e" => vec!["ee".to_owned()],
-            "o" => vec!["oo".to_owned()],
-            "ai" | "an" | "ao" | "ei" | "en" | "er" | "ou" => vec![syllable.to_owned()],
-            "ang" => vec!["ah".to_owned()],
-            "eng" => vec!["eg".to_owned()],
-            _ => Vec::new(),
+            "a" => out.push(b'a', b'a'),
+            "e" => out.push(b'e', b'e'),
+            "o" => out.push(b'o', b'o'),
+            "ai" | "an" | "ao" | "ei" | "en" | "er" | "ou" => {
+                let bytes = syllable.as_bytes();
+                if bytes.len() == 2 {
+                    out.push(bytes[0], bytes[1]);
+                }
+            }
+            "ang" => out.push(b'a', b'h'),
+            "eng" => out.push(b'e', b'g'),
+            _ => {}
         },
         ShuangpinScheme::Microsoft
         | ShuangpinScheme::Sogou
         | ShuangpinScheme::SmartAbc
         | ShuangpinScheme::Ziguang => {
-            let finals = map_final(syllable, scheme);
-            finals.into_iter().map(|fk| format!("o{fk}")).collect()
+            for &fk in map_final(syllable, scheme) {
+                if fk.is_ascii() {
+                    out.push(b'o', fk as u8);
+                }
+            }
         }
     }
+    out
 }
 
 /// 常用设置与桌面界面汉字拼音映射表（纯内存零 I/O，支持常见多音字）。

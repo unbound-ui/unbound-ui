@@ -1675,3 +1675,180 @@ fn page_background_mode_store_schema_and_serde_roundtrip() {
         PageBackgroundMode::FollowWindow
     );
 }
+
+#[test]
+fn validation_rejects_inverted_and_non_finite_constraint_bounds_without_panicking() {
+    let inverted_int = SettingDefinition::new(
+        "test.inverted_int",
+        "test",
+        SettingValueType::Int,
+        json!(10),
+        LocalizedText::new("Inverted Int"),
+        ControlSpec::NumberInput {
+            min: 20.0,
+            max: 10.0,
+            step: 1.0,
+            unit: None,
+        },
+    )
+    .with_constraint(ValueConstraint::IntRange {
+        min: 20,
+        max: 10,
+        clamp: true,
+    });
+    assert!(matches!(
+        inverted_int.validate(&json!(15)),
+        Err(ValidationError::OutOfRange { .. })
+    ));
+
+    let nan_float = SettingDefinition::new(
+        "test.nan_float",
+        "test",
+        SettingValueType::Float,
+        json!(1.0),
+        LocalizedText::new("NaN Float"),
+        ControlSpec::Slider {
+            min: 0.0,
+            max: 1.0,
+            step: 0.1,
+            unit: None,
+        },
+    )
+    .with_constraint(ValueConstraint::FloatRange {
+        min: f64::NAN,
+        max: 1.0,
+        clamp: true,
+    });
+    assert!(matches!(
+        nan_float.validate(&json!(0.5)),
+        Err(ValidationError::OutOfRange { .. })
+    ));
+
+    let inf_float = SettingDefinition::new(
+        "test.inf_float",
+        "test",
+        SettingValueType::Float,
+        json!(1.0),
+        LocalizedText::new("Inf Float"),
+        ControlSpec::Slider {
+            min: 0.0,
+            max: 1.0,
+            step: 0.1,
+            unit: None,
+        },
+    )
+    .with_constraint(ValueConstraint::FloatRange {
+        min: 0.0,
+        max: f64::INFINITY,
+        clamp: true,
+    });
+    assert!(matches!(
+        inf_float.validate(&json!(0.5)),
+        Err(ValidationError::OutOfRange { .. })
+    ));
+
+    let inverted_float = SettingDefinition::new(
+        "test.inverted_float",
+        "test",
+        SettingValueType::Float,
+        json!(1.0),
+        LocalizedText::new("Inverted Float"),
+        ControlSpec::Slider {
+            min: 2.0,
+            max: 1.0,
+            step: 0.1,
+            unit: None,
+        },
+    )
+    .with_constraint(ValueConstraint::FloatRange {
+        min: 2.0,
+        max: 1.0,
+        clamp: true,
+    });
+    assert!(matches!(
+        inverted_float.validate(&json!(1.5)),
+        Err(ValidationError::OutOfRange { .. })
+    ));
+}
+
+#[test]
+fn json_values_equivalent_preserves_64bit_integer_precision_and_float_tolerance() {
+    let a = json!(9_007_199_254_740_992_i64);
+    let b = json!(9_007_199_254_740_993_i64);
+    assert!(!crate::json_values_equivalent(&a, &b));
+    assert!(crate::json_values_equivalent(
+        &a,
+        &json!(9_007_199_254_740_992_i64)
+    ));
+    assert!(!crate::json_values_equivalent(
+        &json!(-1_i64),
+        &json!(u64::MAX)
+    ));
+    assert!(crate::json_values_equivalent(&json!(1), &json!(1.0)));
+    assert!(crate::json_values_equivalent(
+        &json!(1.000_000_1),
+        &json!(1.0)
+    ));
+    assert!(!crate::json_values_equivalent(&json!(1.01), &json!(1.0)));
+}
+
+#[test]
+fn malformed_dotted_paths_and_schema_domain_reindexing_are_safe() {
+    let mut store = SettingsStore::new();
+    for bad_key in [
+        "",
+        ".",
+        "display.",
+        ".ui_scale",
+        "display..ui_scale",
+        "plugin..flag",
+    ] {
+        assert_eq!(store.get_value(bad_key), None);
+        assert!(matches!(
+            store.set_value(bad_key, json!(1)),
+            Err(StoreError::UnknownKey(_))
+        ));
+    }
+
+    // 验证同键改域重注册时二级域索引同步更新，不残留旧域条目。
+    let mut reg = crate::SettingSchemaRegistry::new();
+    reg.register(SettingDefinition::new(
+        "custom.flag",
+        "domain_a",
+        SettingValueType::Bool,
+        json!(false),
+        LocalizedText::new("Flag"),
+        ControlSpec::Toggle,
+    ));
+    assert_eq!(reg.by_domain("domain_a").count(), 1);
+    assert_eq!(reg.by_domain("domain_b").count(), 0);
+
+    reg.register(SettingDefinition::new(
+        "custom.flag",
+        "domain_b",
+        SettingValueType::Bool,
+        json!(true),
+        LocalizedText::new("Flag"),
+        ControlSpec::Toggle,
+    ));
+    assert_eq!(reg.by_domain("domain_a").count(), 0);
+    assert_eq!(reg.by_domain("domain_b").count(), 1);
+}
+
+#[test]
+fn pinyin_matcher_handles_polyphone_stress_and_utf8_case_insensitive_queries() {
+    let matcher = PinyinMatcher::new(PinyinSearchConfig {
+        enable_quanpin: true,
+        enable_shuangpin: true,
+        shuangpin_scheme: ShuangpinScheme::Microsoft,
+        enable_initials: true,
+    });
+    // 连续多音字高压输入应受回溯步数上限保护，快速返回而不卡顿。
+    let poly_stress = "调行重".repeat(25);
+    assert!(matcher.match_text(&poly_stress, "zzzzzzzzzz").is_none());
+    // 含多字节中文与 ASCII 混合的大小写不敏感子串命中。
+    let res = matcher
+        .match_text("外观主题 FluentUI 设置", "fluentui")
+        .expect("mixed utf8 substring match");
+    assert_eq!(res.kind, MatchKind::DirectSubstring);
+}

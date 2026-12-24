@@ -238,14 +238,22 @@ impl BackdropPreference {
     /// 解析原始字符串（忽略大小写与首尾空白），未知或空值统一回退至权威默认值 [`Self::default`]（[`Self::Mica`]）。
     #[must_use]
     pub fn parse_or_default(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "none" => Self::None,
-            "mica" => Self::Mica,
-            "tabbed" | "mica_alt" => Self::Tabbed,
-            "acrylic" => Self::Acrylic,
-            "system" => Self::System,
-            "transparent" => Self::Transparent,
-            _ => Self::default(),
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("none") {
+            Self::None
+        } else if trimmed.eq_ignore_ascii_case("mica") {
+            Self::Mica
+        } else if trimmed.eq_ignore_ascii_case("tabbed") || trimmed.eq_ignore_ascii_case("mica_alt")
+        {
+            Self::Tabbed
+        } else if trimmed.eq_ignore_ascii_case("acrylic") {
+            Self::Acrylic
+        } else if trimmed.eq_ignore_ascii_case("system") {
+            Self::System
+        } else if trimmed.eq_ignore_ascii_case("transparent") {
+            Self::Transparent
+        } else {
+            Self::default()
         }
     }
 }
@@ -456,12 +464,19 @@ where
     match Option::<DensityCompat>::deserialize(deserializer)? {
         Some(DensityCompat::Float(v)) => Ok(clamp_live_motion_density(v)),
         Some(DensityCompat::Legacy(s)) => {
-            let v = match s.trim().to_ascii_lowercase().as_str() {
-                "simple" => 0.55,
-                "medium" => 0.78,
-                "dense" => 1.0,
-                "ultra_dense" => 1.38,
-                other => other.parse::<f32>().unwrap_or(DEFAULT_LIVE_MOTION_DENSITY),
+            let trimmed = s.trim();
+            let v = if trimmed.eq_ignore_ascii_case("simple") {
+                0.55
+            } else if trimmed.eq_ignore_ascii_case("medium") {
+                0.78
+            } else if trimmed.eq_ignore_ascii_case("dense") {
+                1.0
+            } else if trimmed.eq_ignore_ascii_case("ultra_dense") {
+                1.38
+            } else {
+                trimmed
+                    .parse::<f32>()
+                    .unwrap_or(DEFAULT_LIVE_MOTION_DENSITY)
             };
             Ok(clamp_live_motion_density(v))
         }

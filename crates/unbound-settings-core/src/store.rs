@@ -237,6 +237,15 @@ impl Default for StoreEnvelope {
     }
 }
 
+/// 借用视图快照封装，避免序列化/导出时对 `BuiltinSettingsData` 与 `extensions` 执行深克隆。
+#[derive(Serialize)]
+struct StoreEnvelopeRef<'a> {
+    schema_version: u32,
+    #[serde(flatten)]
+    builtin: &'a BuiltinSettingsData,
+    extensions: &'a BTreeMap<String, Value>,
+}
+
 type SubscriberCallback = Box<dyn Fn(&SettingsPatch) + Send + Sync>;
 
 struct SubscriberEntry {
@@ -362,19 +371,16 @@ impl SettingsStore {
     where
         F: FnOnce(&mut BuiltinSettingsData),
     {
-        let before = serde_json::to_value(&self.builtin).unwrap_or(Value::Null);
+        let before = builtin_section_to_value(&self.builtin, module).unwrap_or(Value::Null);
         mutate(&mut self.builtin);
-        let after = serde_json::to_value(&self.builtin).unwrap_or(Value::Null);
+        let after = builtin_section_to_value(&self.builtin, module).unwrap_or(Value::Null);
 
-        let domain = module.id().to_owned();
+        let domain = module.id();
         let mut changes = Vec::new();
-        if let (Some(b_mod), Some(a_mod)) = (
-            before.get(&domain).and_then(Value::as_object),
-            after.get(&domain).and_then(Value::as_object),
-        ) {
+        if let (Some(b_mod), Some(a_mod)) = (before.as_object(), after.as_object()) {
             for (field, new_val) in a_mod {
-                let old_val = b_mod.get(field).cloned().unwrap_or(Value::Null);
-                if !json_values_equivalent(&old_val, new_val) {
+                let old_ref = b_mod.get(field).unwrap_or(&Value::Null);
+                if !json_values_equivalent(old_ref, new_val) {
                     let key = format!("{domain}.{field}");
                     let effect_level = self
                         .schema
@@ -382,8 +388,8 @@ impl SettingsStore {
                         .map_or(SettingEffectLevel::HotApply, |d| d.effect_level);
                     changes.push(SettingChange {
                         key,
-                        domain: domain.clone(),
-                        previous: old_val,
+                        domain: domain.to_owned(),
+                        previous: old_ref.clone(),
                         current: new_val.clone(),
                         clamped: false,
                         effect_level,
@@ -459,15 +465,31 @@ impl SettingsStore {
     /// 绝不重置启动基线。
     pub fn capture_soft_restart_baseline(&mut self) {
         self.soft_restart_baselines.clear();
-        let keys_and_defaults: Vec<(String, Value)> = self
+        let mut builtin_snapshot: Option<Value> = None;
+        for def in self
             .schema
             .iter()
             .filter(|def| def.effect_level == SettingEffectLevel::SoftRestart)
-            .map(|def| (def.id.clone(), def.default_value.clone()))
-            .collect();
-        for (key, default_val) in keys_and_defaults {
-            let current = self.get_value(&key).unwrap_or(default_val);
-            self.soft_restart_baselines.insert(key, current);
+        {
+            let current = if let Some((domain, rest)) = def.id.split_once('.') {
+                if BuiltinModuleId::from_id(domain).is_some() {
+                    let root = builtin_snapshot.get_or_insert_with(|| {
+                        serde_json::to_value(&self.builtin).unwrap_or(Value::Null)
+                    });
+                    lookup_dotted_path(root, &def.id)
+                        .cloned()
+                        .unwrap_or_else(|| def.default_value.clone())
+                } else {
+                    self.extensions
+                        .get(domain)
+                        .and_then(|ns_val| lookup_dotted_path(ns_val, rest))
+                        .cloned()
+                        .unwrap_or_else(|| def.default_value.clone())
+                }
+            } else {
+                def.default_value.clone()
+            };
+            self.soft_restart_baselines.insert(def.id.clone(), current);
         }
         self.pending_soft_restart.clear();
         self.pending_soft_restart_changes.clear();
@@ -519,24 +541,40 @@ impl SettingsStore {
         }
 
         let mut all_changes = Vec::new();
+        let mut builtin_root: Option<Value> = None;
+        let mut builtin_mutated = false;
+
         for entry in pending {
             let Some((domain, rest)) = entry.key.split_once('.') else {
                 continue;
             };
             let domain_owned = domain.to_owned();
-            let current = self.get_value(&entry.key).unwrap_or(Value::Null);
+            let is_builtin = BuiltinModuleId::from_id(domain).is_some();
+            let current = if is_builtin {
+                let root = builtin_root.get_or_insert_with(|| {
+                    serde_json::to_value(&self.builtin).unwrap_or(Value::Null)
+                });
+                lookup_dotted_path(root, &entry.key)
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            } else {
+                self.extensions
+                    .get(domain)
+                    .and_then(|ns_val| lookup_dotted_path(ns_val, rest))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            };
             if json_values_equivalent(&current, &entry.baseline_value) {
                 continue;
             }
-            if BuiltinModuleId::from_id(&domain_owned).is_some() {
-                if let Ok(mut root) = serde_json::to_value(&self.builtin)
-                    && set_dotted_path(&mut root, &entry.key, entry.baseline_value.clone(), false)
-                    && let Ok(parsed) = serde_json::from_value(root)
-                {
-                    self.builtin = parsed;
-                } else {
+            if is_builtin {
+                let Some(root) = builtin_root.as_mut() else {
+                    continue;
+                };
+                if !set_dotted_path(root, &entry.key, entry.baseline_value.clone(), false) {
                     continue;
                 }
+                builtin_mutated = true;
             } else {
                 let ns_entry = self
                     .extensions
@@ -558,6 +596,13 @@ impl SettingsStore {
                 clamped: false,
                 effect_level,
             });
+        }
+
+        if builtin_mutated
+            && let Some(root) = builtin_root
+            && let Ok(parsed) = serde_json::from_value(root)
+        {
+            self.builtin = parsed;
         }
 
         let patch = self.commit_changes(all_changes);
@@ -601,8 +646,9 @@ impl SettingsStore {
     ) -> Result<T, StoreError> {
         match self.extensions.get(namespace) {
             None => Ok(T::default()),
-            Some(val) => serde_json::from_value(val.clone())
-                .map_err(|err| StoreError::Serialization(err.to_string())),
+            Some(val) => {
+                T::deserialize(val).map_err(|err| StoreError::Serialization(err.to_string()))
+            }
         }
     }
 
@@ -614,13 +660,9 @@ impl SettingsStore {
     ) -> Result<SettingsPatch, StoreError> {
         let new_val = serde_json::to_value(value)
             .map_err(|err| StoreError::Serialization(err.to_string()))?;
-        let old_val = self
-            .extensions
-            .get(namespace)
-            .cloned()
-            .unwrap_or(Value::Null);
+        let existing_ref = self.extensions.get(namespace).unwrap_or(&Value::Null);
 
-        if json_values_equivalent(&old_val, &new_val) {
+        if json_values_equivalent(existing_ref, &new_val) {
             return Ok(SettingsPatch {
                 revision: self.revision,
                 domains: BTreeSet::new(),
@@ -629,8 +671,10 @@ impl SettingsStore {
             });
         }
 
-        self.extensions
-            .insert(namespace.to_owned(), new_val.clone());
+        let old_val = self
+            .extensions
+            .insert(namespace.to_owned(), new_val.clone())
+            .unwrap_or(Value::Null);
 
         // 若命名空间值是 JSON 对象，展开字段级变更以便细粒度订阅；否则以命名空间本身为键。
         let mut changes = Vec::new();
@@ -676,9 +720,12 @@ impl SettingsStore {
     #[must_use]
     pub fn get_value(&self, key: &str) -> Option<Value> {
         let (domain, rest) = key.split_once('.')?;
-        if BuiltinModuleId::from_id(domain).is_some() {
-            let root = serde_json::to_value(&self.builtin).ok()?;
-            return lookup_dotted_path(&root, key).cloned();
+        if domain.is_empty() || rest.is_empty() {
+            return None;
+        }
+        if let Some(module) = BuiltinModuleId::from_id(domain) {
+            let section = builtin_section_to_value(&self.builtin, module).ok()?;
+            return lookup_dotted_path(&section, rest).cloned();
         }
         let ns_val = self.extensions.get(domain)?;
         lookup_dotted_path(ns_val, rest).cloned()
@@ -688,6 +735,7 @@ impl SettingsStore {
     pub fn set_value(&mut self, key: &str, raw_value: Value) -> Result<SettingsPatch, StoreError> {
         let (domain, rest) = key
             .split_once('.')
+            .filter(|(d, r)| !d.is_empty() && !r.is_empty())
             .ok_or_else(|| StoreError::UnknownKey(key.to_owned()))?;
 
         // 1. 若 Schema 已注册该键，先校验并在允许时钳制。
@@ -699,26 +747,40 @@ impl SettingsStore {
             (raw_value, false, SettingEffectLevel::HotApply)
         };
 
-        let previous = self.get_value(key).unwrap_or(Value::Null);
-        if json_values_equivalent(&previous, &validated) {
-            return Ok(SettingsPatch {
-                revision: self.revision,
-                domains: BTreeSet::new(),
-                changes: Vec::new(),
-                requires_soft_restart: false,
-            });
-        }
-
-        // 2. 写回强类型内置段或扩展命名空间。
-        if BuiltinModuleId::from_id(domain).is_some() {
-            let mut root = serde_json::to_value(&self.builtin)
-                .map_err(|e| StoreError::Serialization(e.to_string()))?;
-            if !set_dotted_path(&mut root, key, validated.clone(), false) {
+        // 2. 写回强类型内置段（仅序列化/反序列化目标单模块）或扩展命名空间。
+        let previous = if let Some(module) = BuiltinModuleId::from_id(domain) {
+            let mut section = builtin_section_to_value(&self.builtin, module)?;
+            let prev = lookup_dotted_path(&section, rest)
+                .cloned()
+                .unwrap_or(Value::Null);
+            if json_values_equivalent(&prev, &validated) {
+                return Ok(SettingsPatch {
+                    revision: self.revision,
+                    domains: BTreeSet::new(),
+                    changes: Vec::new(),
+                    requires_soft_restart: false,
+                });
+            }
+            if !set_dotted_path(&mut section, rest, validated.clone(), false) {
                 return Err(StoreError::UnknownKey(key.to_owned()));
             }
-            self.builtin = serde_json::from_value(root)
-                .map_err(|e| StoreError::Serialization(e.to_string()))?;
+            builtin_section_from_value(&mut self.builtin, module, section)?;
+            prev
         } else {
+            let prev = self
+                .extensions
+                .get(domain)
+                .and_then(|ns_val| lookup_dotted_path(ns_val, rest))
+                .cloned()
+                .unwrap_or(Value::Null);
+            if json_values_equivalent(&prev, &validated) {
+                return Ok(SettingsPatch {
+                    revision: self.revision,
+                    domains: BTreeSet::new(),
+                    changes: Vec::new(),
+                    requires_soft_restart: false,
+                });
+            }
             let ns_entry = self
                 .extensions
                 .entry(domain.to_owned())
@@ -726,7 +788,8 @@ impl SettingsStore {
             if !set_dotted_path(ns_entry, rest, validated.clone(), true) {
                 return Err(StoreError::UnknownKey(key.to_owned()));
             }
-        }
+            prev
+        };
 
         let change = SettingChange {
             key: key.to_owned(),
@@ -749,11 +812,28 @@ impl SettingsStore {
     /// 返回全部偏离出厂默认值的已注册键名列表。
     #[must_use]
     pub fn modified_keys(&self) -> Vec<String> {
-        self.schema
-            .all_keys()
-            .filter(|k| self.is_modified_from_default(k))
-            .map(str::to_owned)
-            .collect()
+        let builtin_root = serde_json::to_value(&self.builtin).ok();
+        let mut modified = Vec::new();
+        for def in self.schema.iter() {
+            let Some((domain, rest)) = def.id.split_once('.') else {
+                continue;
+            };
+            let current = if BuiltinModuleId::from_id(domain).is_some() {
+                builtin_root
+                    .as_ref()
+                    .and_then(|root| lookup_dotted_path(root, &def.id))
+            } else {
+                self.extensions
+                    .get(domain)
+                    .and_then(|ns_val| lookup_dotted_path(ns_val, rest))
+            };
+            if let Some(val) = current
+                && !json_values_equivalent(&def.default_value, val)
+            {
+                modified.push(def.id.clone());
+            }
+        }
+        modified
     }
 
     /// 执行三档重置（单项 / 按域 / 全量）。
@@ -764,25 +844,49 @@ impl SettingsStore {
         let (planned, skipped) = self.reset_registry.plan_reset(&self.schema, level);
         let mut all_changes = Vec::new();
         let mut reset_keys = Vec::new();
+        let mut builtin_root: Option<Value> = None;
+        let mut builtin_mutated = false;
 
         for key in planned {
-            let Some(default_val) = self.schema.get(&key).map(|d| d.default_value.clone()) else {
+            let Some((default_val, effect_level)) = self
+                .schema
+                .get(&key)
+                .map(|d| (d.default_value.clone(), d.effect_level))
+            else {
                 continue;
             };
             let Some((domain, rest)) = key.split_once('.') else {
                 continue;
             };
             let domain_owned = domain.to_owned();
-            let current = self.get_value(&key).unwrap_or(Value::Null);
+            let is_builtin = BuiltinModuleId::from_id(domain).is_some();
+            let current = if is_builtin {
+                let root = match builtin_root.as_ref() {
+                    Some(r) => r,
+                    None => {
+                        let serialized = serde_json::to_value(&self.builtin)
+                            .map_err(|e| StoreError::Serialization(e.to_string()))?;
+                        builtin_root.insert(serialized)
+                    }
+                };
+                lookup_dotted_path(root, &key)
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            } else {
+                self.extensions
+                    .get(domain)
+                    .and_then(|ns_val| lookup_dotted_path(ns_val, rest))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            };
             if json_values_equivalent(&current, &default_val) {
                 continue;
             }
-            if BuiltinModuleId::from_id(&domain_owned).is_some() {
-                let mut root = serde_json::to_value(&self.builtin)
-                    .map_err(|e| StoreError::Serialization(e.to_string()))?;
-                if set_dotted_path(&mut root, &key, default_val.clone(), false) {
-                    self.builtin = serde_json::from_value(root)
-                        .map_err(|e| StoreError::Serialization(e.to_string()))?;
+            if is_builtin {
+                if let Some(root) = builtin_root.as_mut()
+                    && set_dotted_path(root, &key, default_val.clone(), false)
+                {
+                    builtin_mutated = true;
                 }
             } else {
                 let ns_entry = self
@@ -791,10 +895,6 @@ impl SettingsStore {
                     .or_insert_with(|| Value::Object(Map::new()));
                 set_dotted_path(ns_entry, rest, default_val.clone(), true);
             }
-            let effect_level = self
-                .schema
-                .get(&key)
-                .map_or(SettingEffectLevel::HotApply, |d| d.effect_level);
             reset_keys.push(key.clone());
             all_changes.push(SettingChange {
                 key,
@@ -804,6 +904,11 @@ impl SettingsStore {
                 clamped: false,
                 effect_level,
             });
+        }
+
+        if builtin_mutated && let Some(root) = builtin_root {
+            self.builtin = serde_json::from_value(root)
+                .map_err(|e| StoreError::Serialization(e.to_string()))?;
         }
 
         let patch = self.commit_changes(all_changes);
@@ -818,10 +923,10 @@ impl SettingsStore {
 
     /// 序列化为完整 JSON 文档（包含 `schema_version` 与无损保留的未知字段）。
     pub fn to_json_value(&self) -> Result<Value, StoreError> {
-        let envelope = StoreEnvelope {
+        let envelope = StoreEnvelopeRef {
             schema_version: self.schema_version,
-            builtin: self.builtin.clone(),
-            extensions: self.extensions.clone(),
+            builtin: &self.builtin,
+            extensions: &self.extensions,
         };
         let mut val = serde_json::to_value(&envelope)
             .map_err(|e| StoreError::Serialization(e.to_string()))?;
@@ -876,10 +981,10 @@ impl SettingsStore {
         let mut doc = if options.include_unknown_fields {
             self.to_json_value()?
         } else {
-            let envelope = StoreEnvelope {
+            let envelope = StoreEnvelopeRef {
                 schema_version: self.schema_version,
-                builtin: self.builtin.clone(),
-                extensions: self.extensions.clone(),
+                builtin: &self.builtin,
+                extensions: &self.extensions,
             };
             serde_json::to_value(&envelope).map_err(|e| StoreError::Serialization(e.to_string()))?
         };
@@ -988,27 +1093,34 @@ impl SettingsStore {
                 (incoming, false, SettingEffectLevel::HotApply)
             };
 
-            let previous = self.get_value(&key).unwrap_or(Value::Null);
-            if BuiltinModuleId::from_id(&domain_owned).is_some() {
-                let mut builtin_val = serde_json::to_value(&self.builtin)
-                    .map_err(|e| StoreError::Serialization(e.to_string()))?;
-                if !set_dotted_path(&mut builtin_val, &key, validated.clone(), false) {
+            let previous = if let Some(module) = BuiltinModuleId::from_id(&domain_owned) {
+                let mut section_val = builtin_section_to_value(&self.builtin, module)?;
+                let prev = lookup_dotted_path(&section_val, &rest_owned)
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                if !set_dotted_path(&mut section_val, &rest_owned, validated.clone(), false) {
                     continue;
                 }
-                match serde_json::from_value(builtin_val) {
-                    Ok(parsed) => self.builtin = parsed,
-                    Err(err) => {
-                        report.rejected_keys.push((key, err.to_string()));
-                        continue;
-                    }
+                if let Err(err) = builtin_section_from_value(&mut self.builtin, module, section_val)
+                {
+                    report.rejected_keys.push((key, err.to_string()));
+                    continue;
                 }
+                prev
             } else {
+                let prev = self
+                    .extensions
+                    .get(&domain_owned)
+                    .and_then(|ns_val| lookup_dotted_path(ns_val, &rest_owned))
+                    .cloned()
+                    .unwrap_or(Value::Null);
                 let ns_entry = self
                     .extensions
                     .entry(domain_owned.clone())
                     .or_insert_with(|| Value::Object(Map::new()));
                 set_dotted_path(ns_entry, &rest_owned, validated.clone(), true);
-            }
+                prev
+            };
 
             if clamped {
                 report.clamped_keys.push(key.clone());
@@ -1102,9 +1214,92 @@ fn default_opaque_map_prefixes() -> BTreeSet<&'static str> {
     ])
 }
 
+fn builtin_section_to_value(
+    builtin: &BuiltinSettingsData,
+    module: BuiltinModuleId,
+) -> Result<Value, StoreError> {
+    let res = match module {
+        BuiltinModuleId::Appearance => serde_json::to_value(&builtin.appearance),
+        BuiltinModuleId::Background => serde_json::to_value(&builtin.background),
+        BuiltinModuleId::Display => serde_json::to_value(&builtin.display),
+        BuiltinModuleId::Language => serde_json::to_value(&builtin.language),
+        BuiltinModuleId::Workspace => serde_json::to_value(&builtin.workspace),
+        BuiltinModuleId::InputAndSearch => serde_json::to_value(&builtin.input_and_search),
+        BuiltinModuleId::Shortcuts => serde_json::to_value(&builtin.shortcuts),
+        BuiltinModuleId::Network => serde_json::to_value(&builtin.network),
+        BuiltinModuleId::PromptsAndBehavior => serde_json::to_value(&builtin.prompts_and_behavior),
+        BuiltinModuleId::Storage => serde_json::to_value(&builtin.storage),
+        BuiltinModuleId::Diagnostics => serde_json::to_value(&builtin.diagnostics),
+        BuiltinModuleId::Mcp => serde_json::to_value(&builtin.mcp),
+        BuiltinModuleId::SystemAndPermissions => {
+            serde_json::to_value(&builtin.system_and_permissions)
+        }
+        BuiltinModuleId::Installation => serde_json::to_value(&builtin.installation),
+        BuiltinModuleId::Updates => serde_json::to_value(&builtin.updates),
+    };
+    res.map_err(|e| StoreError::Serialization(e.to_string()))
+}
+
+fn builtin_section_from_value(
+    builtin: &mut BuiltinSettingsData,
+    module: BuiltinModuleId,
+    value: Value,
+) -> Result<(), StoreError> {
+    let map_err = |e: serde_json::Error| StoreError::Serialization(e.to_string());
+    match module {
+        BuiltinModuleId::Appearance => {
+            builtin.appearance = serde_json::from_value(value).map_err(map_err)?
+        }
+        BuiltinModuleId::Background => {
+            builtin.background = serde_json::from_value(value).map_err(map_err)?
+        }
+        BuiltinModuleId::Display => {
+            builtin.display = serde_json::from_value(value).map_err(map_err)?
+        }
+        BuiltinModuleId::Language => {
+            builtin.language = serde_json::from_value(value).map_err(map_err)?
+        }
+        BuiltinModuleId::Workspace => {
+            builtin.workspace = serde_json::from_value(value).map_err(map_err)?
+        }
+        BuiltinModuleId::InputAndSearch => {
+            builtin.input_and_search = serde_json::from_value(value).map_err(map_err)?
+        }
+        BuiltinModuleId::Shortcuts => {
+            builtin.shortcuts = serde_json::from_value(value).map_err(map_err)?
+        }
+        BuiltinModuleId::Network => {
+            builtin.network = serde_json::from_value(value).map_err(map_err)?
+        }
+        BuiltinModuleId::PromptsAndBehavior => {
+            builtin.prompts_and_behavior = serde_json::from_value(value).map_err(map_err)?
+        }
+        BuiltinModuleId::Storage => {
+            builtin.storage = serde_json::from_value(value).map_err(map_err)?
+        }
+        BuiltinModuleId::Diagnostics => {
+            builtin.diagnostics = serde_json::from_value(value).map_err(map_err)?
+        }
+        BuiltinModuleId::Mcp => builtin.mcp = serde_json::from_value(value).map_err(map_err)?,
+        BuiltinModuleId::SystemAndPermissions => {
+            builtin.system_and_permissions = serde_json::from_value(value).map_err(map_err)?
+        }
+        BuiltinModuleId::Installation => {
+            builtin.installation = serde_json::from_value(value).map_err(map_err)?
+        }
+        BuiltinModuleId::Updates => {
+            builtin.updates = serde_json::from_value(value).map_err(map_err)?
+        }
+    }
+    Ok(())
+}
+
 fn lookup_dotted_path<'a>(root: &'a Value, dotted: &str) -> Option<&'a Value> {
     let mut current = root;
     for seg in dotted.split('.') {
+        if seg.is_empty() {
+            return None;
+        }
         current = current.as_object()?.get(seg)?;
     }
     Some(current)
@@ -1114,6 +1309,9 @@ fn set_dotted_path(root: &mut Value, dotted: &str, value: Value, create_missing:
     let mut segments = dotted.split('.').peekable();
     let mut current = root;
     while let Some(seg) = segments.next() {
+        if seg.is_empty() {
+            return false;
+        }
         let Some(obj) = current.as_object_mut() else {
             return false;
         };
