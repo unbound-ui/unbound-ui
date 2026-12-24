@@ -349,16 +349,19 @@ pub use control_plane_types::{
     CommandRisk, ControlCommandSpec, ControlPlanePolicy, ControlPlaneTransport, CustomControlInfo,
 };
 pub use crash::{
-    CrashBreadcrumb, CrashBreadcrumbRing, CrashReportCallback, CrashReportConfig,
-    DEFAULT_GPU_RECOVERY_MAX_FAILURES, DEFAULT_GPU_RECOVERY_WINDOW_SECS, FLIGHT_FFI_CALLBACK_CAP,
-    FLIGHT_GPU_ADAPTER_CAP, FLIGHT_GPU_BACKEND_CAP, FLIGHT_RECORDER_MAGIC, FLIGHT_RECORDER_VERSION,
-    FRAME_FLIGHT_SNAPSHOT_BYTES, FlightFramePhase, FrameFlightRecorder, FrameFlightSnapshot,
-    GLOBAL_FLIGHT_RECORDER, GpuRecoveryBreaker, HostBreadcrumbExport, MAX_CRASH_BREADCRUMBS,
-    PanicReport, RuntimeFaultCallback, RuntimeFaultConfig, RuntimeFaultKind, RuntimeFaultReport,
-    RuntimeMetadata, build_gpu_runtime_metadata, capture_flight_snapshot, clear_breadcrumbs,
-    export_breadcrumbs_for_host, flight_recorder, install_ffi_panic_flight_observer,
-    install_panic_hook, install_runtime_fault_handler, is_headless_or_ci_env, recent_breadcrumbs,
-    record_breadcrumb, report_runtime_fault, runtime_metadata, set_runtime_metadata,
+    CrashBreadcrumb, CrashBreadcrumbRing, CrashRecord, CrashRecordStore, CrashReportCallback,
+    CrashReportConfig, CrashSource, DEFAULT_GPU_RECOVERY_MAX_FAILURES,
+    DEFAULT_GPU_RECOVERY_WINDOW_SECS, ExitClassification, ExternalCrashProvider,
+    FLIGHT_FFI_CALLBACK_CAP, FLIGHT_GPU_ADAPTER_CAP, FLIGHT_GPU_BACKEND_CAP, FLIGHT_RECORDER_MAGIC,
+    FLIGHT_RECORDER_VERSION, FRAME_FLIGHT_SNAPSHOT_BYTES, FlightFramePhase, FrameFlightRecorder,
+    FrameFlightSnapshot, GLOBAL_FLIGHT_RECORDER, GpuRecoveryBreaker, HostBreadcrumbExport,
+    MAX_CRASH_BREADCRUMBS, MainThreadWatchdog, PanicReport, RuntimeFaultCallback,
+    RuntimeFaultConfig, RuntimeFaultKind, RuntimeFaultReport, RuntimeMetadata,
+    STATUS_CONTROL_C_EXIT, build_gpu_runtime_metadata, capture_flight_snapshot, classify_exit,
+    clear_breadcrumbs, export_breadcrumbs_for_host, flight_recorder,
+    install_ffi_panic_flight_observer, install_panic_hook, install_runtime_fault_handler,
+    is_headless_or_ci_env, recent_breadcrumbs, record_breadcrumb, report_runtime_fault,
+    runtime_metadata, set_runtime_metadata,
 };
 pub use floating_host::{
     DEFAULT_DRAG_PROXY_CURSOR_OFFSET, DragProxyGhostState, FloatingHost, FloatingHostState,
@@ -524,6 +527,7 @@ pub use tray::{
     TrayMenuPresentationPolicy, TrayMenuRenderFrame, TrayMenuRequestId, build_tray_menu_tree,
     compute_tray_menu_popup_rect,
 };
+pub use tray_menu_host::{TrayRescueAction, build_standard_rescue_tray_menu};
 pub use ui_state_scope::{PanelStackStore, PopupSizeStore, ReorderLayoutStore, UiStateScope};
 pub use unbound_abi::{Edges, FillColor, NodeCursorIcon};
 pub use unbound_anim::{

@@ -625,12 +625,18 @@ impl TabsDesc {
         (rect.size.x > 0.0 && rect.size.y > 0.0).then_some(rect)
     }
 
-    /// 壳层融合态首标签左侧留白；标准态恒为 0。
+    /// 壳层融合态首标签左侧留白；存在最左侧下拉入口时收紧至 `2px` 避免左侧留白过大，标准态恒为 0。
     #[must_use]
     pub(crate) fn shell_left_inset(&self) -> f32 {
         match self.style {
             TabViewStyle::Standard => 0.0,
-            TabViewStyle::ShellChrome => TAB_SHELL_LEFT_INSET,
+            TabViewStyle::ShellChrome => {
+                if self.show_tab_list_button {
+                    2.0
+                } else {
+                    TAB_SHELL_LEFT_INSET
+                }
+            }
         }
     }
 

@@ -1360,6 +1360,8 @@ pub struct StandardModal {
     pub actions: Vec<ModalAction>,
     /// 卡片表面语义角色（普通模态框默认 [`SurfaceRole::Dialog`] 0 模糊实底；左右抽屉为 [`SurfaceRole::Panel`] 亚克力透底）。
     pub surface_role: SurfaceRole,
+    /// 顶部安全让出偏移（逻辑像素，默认 `0.0`；右侧/左侧抽屉可设为 `TITLE_BAR_HEIGHT` 以避开窗口标题栏与最小化/最大化/关闭按钮）。
+    pub top_inset: f32,
 }
 
 /// 本帧在 [`ViewBuilder::modal`] 中声明、待 `layout_pending` 同帧内容适应测量与局部重排的可缩放标准模态框记录。
@@ -1434,6 +1436,7 @@ impl StandardModal {
             is_dragging_or_resizing: false,
             actions: Vec::new(),
             surface_role: SurfaceRole::Dialog,
+            top_inset: 0.0,
         }
     }
 
@@ -1554,6 +1557,17 @@ impl StandardModal {
     #[must_use]
     pub fn scrim_dismissible(mut self, enabled: bool) -> Self {
         self.scrim_dismissible = enabled;
+        self
+    }
+
+    /// 设置顶部安全让出偏移（逻辑像素，用于抽屉类弹窗避开窗口级标题栏与系统三键）。
+    #[must_use]
+    pub fn top_inset(mut self, inset: f32) -> Self {
+        self.top_inset = if inset.is_finite() {
+            inset.max(0.0)
+        } else {
+            0.0
+        };
         self
     }
 
@@ -1893,9 +1907,16 @@ impl StandardModal {
                 } else {
                     0.0
                 };
+                let safe_top = if self.top_inset.is_finite() {
+                    self.top_inset.max(0.0)
+                } else {
+                    0.0
+                };
                 let x = (vp_w - w - safe_margin).max(0.0);
-                let y = ((vp_h - h) * 0.5).max(0.0);
-                Rect::new(x, y, w, h)
+                let avail_h = (vp_h - safe_top).max(120.0);
+                let eff_h = h.min(avail_h);
+                let y = safe_top + ((avail_h - eff_h) * 0.5).max(0.0);
+                Rect::new(x, y, w, eff_h)
             }
             ModalPlacement::DockedLeft { margin } => {
                 let safe_margin = if margin.is_finite() {
@@ -1903,10 +1924,17 @@ impl StandardModal {
                 } else {
                     0.0
                 };
+                let safe_top = if self.top_inset.is_finite() {
+                    self.top_inset.max(0.0)
+                } else {
+                    0.0
+                };
                 let max_x = (vp_w - w).max(0.0);
                 let x = safe_margin.min(max_x);
-                let y = ((vp_h - h) * 0.5).max(0.0);
-                Rect::new(x, y, w, h)
+                let avail_h = (vp_h - safe_top).max(120.0);
+                let eff_h = h.min(avail_h);
+                let y = safe_top + ((avail_h - eff_h) * 0.5).max(0.0);
+                Rect::new(x, y, w, eff_h)
             }
             ModalPlacement::DockedBottom { margin } => {
                 let safe_margin = if margin.is_finite() {

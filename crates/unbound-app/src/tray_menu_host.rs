@@ -1128,6 +1128,88 @@ impl TrayCustomMenuHost {
     }
 }
 
+/// 兜底系统托盘的标准脱困与诊断动作（替代侵入式原生卡死弹窗，由独立零锁托盘线程随时响应）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TrayRescueAction {
+    /// 正常重启应用。
+    RestartNormal,
+    /// 隔离当前异常页面后重启。
+    RestartIsolateActivePage,
+    /// 以安全模式重启（跳过非必要插件/恢复页）。
+    RestartSafeMode,
+    /// 打开崩溃与诊断日志目录。
+    OpenCrashDirectory,
+    /// 一键导出完整诊断包。
+    ExportDiagnosticBundle,
+    /// 退出应用。
+    Quit,
+}
+
+impl TrayRescueAction {
+    /// 返回稳定的托盘菜单项 ID 字符串。
+    #[must_use]
+    pub const fn menu_id(self) -> &'static str {
+        match self {
+            Self::RestartNormal => "rescue.restart_normal",
+            Self::RestartIsolateActivePage => "rescue.restart_isolate_page",
+            Self::RestartSafeMode => "rescue.restart_safe_mode",
+            Self::OpenCrashDirectory => "rescue.open_crash_dir",
+            Self::ExportDiagnosticBundle => "rescue.export_diagnostic_bundle",
+            Self::Quit => "rescue.quit",
+        }
+    }
+
+    /// 从托盘菜单项 ID 反向解析脱困动作。
+    #[must_use]
+    pub fn from_menu_id(id: &str) -> Option<Self> {
+        match id {
+            "rescue.restart_normal" => Some(Self::RestartNormal),
+            "rescue.restart_isolate_page" => Some(Self::RestartIsolateActivePage),
+            "rescue.restart_safe_mode" => Some(Self::RestartSafeMode),
+            "rescue.open_crash_dir" => Some(Self::OpenCrashDirectory),
+            "rescue.export_diagnostic_bundle" => Some(Self::ExportDiagnosticBundle),
+            "rescue.quit" => Some(Self::Quit),
+            _ => None,
+        }
+    }
+}
+
+/// 构造兜底系统托盘的标准脱困与诊断菜单项列表（中/英双语）。
+#[must_use]
+pub fn build_standard_rescue_tray_menu(is_zh: bool) -> Vec<(TrayRescueAction, &'static str)> {
+    if is_zh {
+        vec![
+            (TrayRescueAction::RestartNormal, "重启应用"),
+            (
+                TrayRescueAction::RestartIsolateActivePage,
+                "隔离当前页面并重启",
+            ),
+            (TrayRescueAction::RestartSafeMode, "安全模式重启"),
+            (TrayRescueAction::OpenCrashDirectory, "打开崩溃日志目录"),
+            (TrayRescueAction::ExportDiagnosticBundle, "导出诊断包"),
+            (TrayRescueAction::Quit, "退出"),
+        ]
+    } else {
+        vec![
+            (TrayRescueAction::RestartNormal, "Restart app"),
+            (
+                TrayRescueAction::RestartIsolateActivePage,
+                "Restart & isolate active page",
+            ),
+            (TrayRescueAction::RestartSafeMode, "Restart in safe mode"),
+            (
+                TrayRescueAction::OpenCrashDirectory,
+                "Open crash logs folder",
+            ),
+            (
+                TrayRescueAction::ExportDiagnosticBundle,
+                "Export diagnostic bundle",
+            ),
+            (TrayRescueAction::Quit, "Quit"),
+        ]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

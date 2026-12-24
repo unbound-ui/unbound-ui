@@ -2973,6 +2973,14 @@ impl<A: Application> AppRuntime<A> {
                 delta: _,
                 target,
             } => {
+                // 悬停移动时若鼠标左键并未按下，强制清理残留的缩放拖拽态，避免悬停底边导致浮层自动变短。
+                if self.router.pointer().pressed().is_none()
+                    && (self.active_flyout_resize_drag.is_some() || self.active_modal_resize_drag)
+                {
+                    self.active_flyout_resize_drag = None;
+                    self.active_modal_resize_drag = false;
+                    self.popup_resize_session.cancel_drag();
+                }
                 if let Some(dirty) = self.try_drag_active_flyout_resize(position) {
                     return dirty;
                 }

@@ -5701,7 +5701,9 @@ impl<A: Application> WindowedRunner<A> {
                         &cfg,
                         self.splash_is_showing(),
                     );
-                    (regions.max_btn.size.x > 0.0).then_some(regions.max_btn)
+                    (regions.max_btn.size.x > 0.0)
+                        .then_some(regions.max_btn)
+                        .filter(|rect| !overlay_occludes_caption_rect(&self.runtime, *rect))
                 } else {
                     None
                 };
@@ -5937,6 +5939,23 @@ fn run_windowed_headless<A: Application + 'static>(
     }
 }
 
+/// 判断当前顶层阻断型浮层是否遮挡了窗口标题栏系统按钮矩形（防止穿透触发 Win11 Snap Layout）。
+fn overlay_occludes_caption_rect<A: crate::Application>(
+    runtime: &crate::AppRuntime<A>,
+    caption_rect: unbound_math::Rect,
+) -> bool {
+    runtime.overlays().stack().entries().iter().any(|entry| {
+        !entry.anchor_clipped
+            && !matches!(entry.kind, unbound_widgets::OverlayKind::Tooltip)
+            && entry.bounds.size.x > 0.0
+            && entry.bounds.size.y > 0.0
+            && entry.bounds.origin.x < caption_rect.max().x
+            && entry.bounds.max().x > caption_rect.origin.x
+            && entry.bounds.origin.y < caption_rect.max().y
+            && entry.bounds.max().y > caption_rect.origin.y
+    })
+}
+
 /// 将当前主标题栏最大化按钮矩形同步至平台热区契约（Win11 Snap Layout `HTMAXBUTTON`）。
 ///
 /// 统一遵循 ADR-0029 热区契约：仅提交最大化按钮矩形，最小化与关闭清零留给框架 UI 事件层分发。
@@ -5951,7 +5970,10 @@ pub(crate) fn sync_caption_hit_contract<A: crate::Application>(
         unbound_widgets::TITLE_BAR_MAXIMIZE_ID,
         unbound_widgets::TITLE_BAR_CLOSE_ID,
     ));
-    metrics.apply_caption_hit_contract(runtime.widget_rect(max_id), effective_scale, os_scale);
+    let max_rect = runtime
+        .widget_rect(max_id)
+        .filter(|rect| !overlay_occludes_caption_rect(runtime, *rect));
+    metrics.apply_caption_hit_contract(max_rect, effective_scale, os_scale);
 }
 
 /// 根据当前窗口背景设置、主题强调色、可见性与动效策略，计算本帧 Vulkan

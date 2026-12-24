@@ -57,6 +57,7 @@ fn main() {
         "path_picker",
         "primitive",
         "procedural_grid",
+        "progress_telemetry",
         "recent_asset_card",
         "reorder",
         "scene_collector",

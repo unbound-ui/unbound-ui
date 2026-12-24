@@ -3330,7 +3330,7 @@ impl<'a> ViewBuilder<'a> {
     /// 声明式后台任务进度悬浮浮卡（挂载至 `LayerTier::GlobalIsland` 右下角独立定位，不占用流式布局）。
     #[track_caller]
     pub fn task_hud(&mut self, key: u64, mut desc: unbound_widgets::TaskHudDesc) -> NodeId {
-        if desc.tasks.is_empty() && desc.total_task_count == 0 {
+        if desc.hidden || (desc.tasks.is_empty() && desc.total_task_count == 0) {
             return self.world.root();
         }
         let viewport = self.viewport_rect();

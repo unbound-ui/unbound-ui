@@ -2514,6 +2514,21 @@ impl WorkspaceWindowShell {
                     if *node
                         == tab_actions_flyout_action_node(
                             flyout_base,
+                            TabActionsTopAction::ToggleHoverPreview,
+                        )
+                    {
+                        self.hover_preview_suppressed_override =
+                            !self.hover_preview_suppressed_override;
+                        self.tab_actions_flyout.hover_preview_suppressed =
+                            self.hover_preview_suppressed_override;
+                        self.close_tab_actions_flyout();
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                    if *node
+                        == tab_actions_flyout_action_node(
+                            flyout_base,
                             TabActionsTopAction::OrganizeTabs,
                         )
                     {
@@ -4591,13 +4606,15 @@ impl WorkspaceWindowShell {
                     .unwrap_or_else(|| Rect::new(4.0, 4.0, 26.0, 26.0));
                 let open_tabs = self.build_open_tab_flyout_entries(delegate);
                 let recently_closed = collect_recently_closed_entries(&self.closed_history, 16);
+                let mut flyout_state = self.tab_actions_flyout.clone();
+                flyout_state.hover_preview_suppressed = self.hover_preview_suppressed_override;
                 let flyout_widget = TabActionsFlyoutWidget {
                     base_key: self.config.base_key,
                     anchor_rect,
                     viewport,
                     vertical_tabs,
                     can_organize_tabs: delegate.can_organize_tabs(),
-                    state: self.tab_actions_flyout.clone(),
+                    state: flyout_state,
                     open_tabs,
                     recently_closed,
                     external_space_tabs: self.external_space_tabs.clone(),

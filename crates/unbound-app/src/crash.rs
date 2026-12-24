@@ -1829,6 +1829,243 @@ pub fn install_ffi_panic_flight_observer() {
     });
 }
 
+// ============================================================================
+// 统一崩溃记录持久化、三态退出判定、外置提供者桥接与零锁心跳看门狗（#2834）
+// ============================================================================
+
+/// Windows 控制台关闭 / `Ctrl+C` 终止退出码（`0xC000013A`）。
+pub const STATUS_CONTROL_C_EXIT: i32 = -1_073_741_510;
+
+/// 崩溃记录来源分类。
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum CrashSource {
+    /// Rust Panic 钩子捕获。
+    Panic,
+    /// 非 Panic 运行期故障（如 GPU 设备丢失熔断、局部视图异常）。
+    RuntimeFault,
+    /// 主线程卡死看门狗超时记录（静默留痕，不弹原生阻断弹窗）。
+    WatchdogHang,
+    /// 外置只读提供者桥接记录（如注入型 DLL 的独立 VEH/UEF + minidumper 落盘）。
+    External {
+        /// 提供者名称（例如 `"crd-dll"`）。
+        provider: String,
+    },
+}
+
+/// 进程退出三态分类（明确区分外部强杀与真实崩溃）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ExitClassification {
+    /// 正常退出（退出码 0 或显式正常关机标记）。
+    NormalExit,
+    /// 外部控制台关闭（`0xC000013A`）、`taskkill`/SIGTERM 或无任何崩溃证据的异常退出：
+    /// 仅静默留痕，严禁弹窗提示“程序崩溃”。
+    ExternalOrUnknownAbruptExit,
+    /// 具备确凿崩溃证据（Panic/UEF/Dump/Fatal 标记）的真实崩溃。
+    ConfirmedCrash,
+}
+
+/// 根据退出码、正常退出标记与是否存在确凿崩溃证据，执行三态退出分类。
+#[must_use]
+pub const fn classify_exit(
+    exit_code: Option<i32>,
+    had_clean_shutdown_marker: bool,
+    has_crash_evidence: bool,
+) -> ExitClassification {
+    if has_crash_evidence {
+        return ExitClassification::ConfirmedCrash;
+    }
+    if had_clean_shutdown_marker || matches!(exit_code, Some(0)) {
+        return ExitClassification::NormalExit;
+    }
+    if matches!(exit_code, Some(STATUS_CONTROL_C_EXIT)) {
+        return ExitClassification::ExternalOrUnknownAbruptExit;
+    }
+    ExitClassification::ExternalOrUnknownAbruptExit
+}
+
+/// 跨应用统一的崩溃历史卡片记录模型（支持 JSON 持久化与设置页展示/一键导出）。
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CrashRecord {
+    /// 唯一记录 ID（时间戳 + 序号或文件名派生）。
+    pub id: String,
+    /// UTC Unix 秒级时间戳。
+    pub timestamp_unix_secs: u64,
+    /// 应用名称。
+    pub app_name: String,
+    /// 应用版本。
+    pub app_version: String,
+    /// 崩溃来源。
+    pub source: CrashSource,
+    /// 面向设置页卡片列表的简明标题/摘要。
+    pub summary: String,
+    /// 详细堆栈、故障上下文或日志节选。
+    pub detail: String,
+    /// 关联的崩溃报告或 minidump 文件路径列表（供一键导出打包）。
+    pub attachment_paths: Vec<String>,
+    /// 是否需要静默展示（仅写入设置页历史，不主动弹窗打断）。
+    pub silent: bool,
+}
+
+/// 外置崩溃记录只读提供者（供 CRD 注入 DLL 等外部崩溃目录桥接至统一设置页崩溃历史）。
+pub trait ExternalCrashProvider: Send + Sync {
+    /// 提供者唯一标识。
+    fn provider_name(&self) -> &str;
+    /// 只读扫描并列出外部崩溃记录。
+    fn load_records(&self) -> Vec<CrashRecord>;
+}
+
+/// 基于显式目录路径的崩溃记录持久化存储（遵循 ADR-0062：不隐式推断 OS 路径）。
+#[derive(Clone, Debug)]
+pub struct CrashRecordStore {
+    dir: std::path::PathBuf,
+    max_records: usize,
+}
+
+impl CrashRecordStore {
+    /// 使用显式目录路径创建崩溃记录存储。
+    #[must_use]
+    pub fn new(dir: impl Into<std::path::PathBuf>) -> Self {
+        Self {
+            dir: dir.into(),
+            max_records: 64,
+        }
+    }
+
+    /// 设置最多保留的历史记录条数（超出时淘汰最旧记录）。
+    #[must_use]
+    pub const fn with_max_records(mut self, max_records: usize) -> Self {
+        self.max_records = max_records;
+        self
+    }
+
+    /// 返回底层存储目录路径。
+    #[must_use]
+    pub fn dir(&self) -> &std::path::Path {
+        &self.dir
+    }
+
+    fn index_path(&self) -> std::path::PathBuf {
+        self.dir.join("crash-records.json")
+    }
+
+    /// 静默追加并持久化一条崩溃记录（按最新优先排序并截断至 `max_records`）。
+    pub fn append(&self, record: CrashRecord) -> std::io::Result<()> {
+        std::fs::create_dir_all(&self.dir)?;
+        let mut records = self.load_local();
+        records.retain(|r| r.id != record.id);
+        records.push(record);
+        records.sort_by(|a, b| b.timestamp_unix_secs.cmp(&a.timestamp_unix_secs));
+        if records.len() > self.max_records {
+            records.truncate(self.max_records);
+        }
+        let json = serde_json::to_string_pretty(&records)
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+        let tmp = self.dir.join("crash-records.json.tmp");
+        std::fs::write(&tmp, json)?;
+        std::fs::rename(&tmp, self.index_path())?;
+        Ok(())
+    }
+
+    /// 读取本地持久化的崩溃记录列表（按时间戳降序）。
+    #[must_use]
+    pub fn load_local(&self) -> Vec<CrashRecord> {
+        let Ok(raw) = std::fs::read_to_string(self.index_path()) else {
+            return Vec::new();
+        };
+        let mut records: Vec<CrashRecord> = serde_json::from_str(&raw).unwrap_or_default();
+        records.sort_by(|a, b| b.timestamp_unix_secs.cmp(&a.timestamp_unix_secs));
+        records
+    }
+
+    /// 合并本地记录与所有外置只读提供者的记录（按 ID 去重、按时间戳降序）。
+    #[must_use]
+    pub fn load_merged(&self, providers: &[&dyn ExternalCrashProvider]) -> Vec<CrashRecord> {
+        let mut merged = self.load_local();
+        for provider in providers {
+            for rec in provider.load_records() {
+                if !merged.iter().any(|existing| existing.id == rec.id) {
+                    merged.push(rec);
+                }
+            }
+        }
+        merged.sort_by(|a, b| b.timestamp_unix_secs.cmp(&a.timestamp_unix_secs));
+        merged
+    }
+
+    /// 将指定崩溃记录导出为人类可读的诊断 Markdown 文本文件。
+    pub fn export_record_markdown(
+        record: &CrashRecord,
+        dest: impl AsRef<std::path::Path>,
+    ) -> std::io::Result<()> {
+        let mut md = String::new();
+        md.push_str(&format!("# 崩溃诊断记录：{}\n\n", record.summary));
+        md.push_str(&format!("- **ID**: `{}`\n", record.id));
+        md.push_str(&format!(
+            "- **应用**: {} {}\n",
+            record.app_name, record.app_version
+        ));
+        md.push_str(&format!(
+            "- **时间 (Unix)**: {}\n",
+            record.timestamp_unix_secs
+        ));
+        md.push_str(&format!("- **来源**: `{:?}`\n\n", record.source));
+        md.push_str("## 详细信息\n\n```text\n");
+        md.push_str(&record.detail);
+        md.push_str("\n```\n");
+        if !record.attachment_paths.is_empty() {
+            md.push_str("\n## 关联附件\n\n");
+            for p in &record.attachment_paths {
+                md.push_str(&format!("- `{p}`\n"));
+            }
+        }
+        if let Some(parent) = dest.as_ref().parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(dest, md)
+    }
+}
+
+/// 零锁原子主线程心跳看门狗原语（供独立托盘/看门狗线程轮询主线程存活状态，严禁锁竞争或弹窗）。
+#[derive(Debug)]
+pub struct MainThreadWatchdog {
+    last_beat_ms: std::sync::atomic::AtomicU64,
+    epoch: std::time::Instant,
+    hang_threshold_ms: u64,
+}
+
+impl MainThreadWatchdog {
+    /// 创建看门狗心跳实例并记录初始心跳。
+    #[must_use]
+    pub fn new(hang_threshold: std::time::Duration) -> Self {
+        Self {
+            last_beat_ms: std::sync::atomic::AtomicU64::new(0),
+            epoch: std::time::Instant::now(),
+            hang_threshold_ms: hang_threshold.as_millis().min(u64::MAX as u128) as u64,
+        }
+    }
+
+    /// 主线程每帧调用：零锁原子更新最新心跳毫秒戳。
+    pub fn beat(&self) {
+        let ms = self.epoch.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        self.last_beat_ms
+            .store(ms, std::sync::atomic::Ordering::Release);
+    }
+
+    /// 返回自上次心跳以来经过的毫秒数。
+    #[must_use]
+    pub fn stalled_ms(&self) -> u64 {
+        let now_ms = self.epoch.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        let last = self.last_beat_ms.load(std::sync::atomic::Ordering::Acquire);
+        now_ms.saturating_sub(last)
+    }
+
+    /// 判断主线程是否已超过卡死判定阈值。
+    #[must_use]
+    pub fn is_hung(&self) -> bool {
+        self.stalled_ms() >= self.hang_threshold_ms
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2042,5 +2279,85 @@ mod tests {
 
         let clean = build_gpu_runtime_metadata("Vulkan", "AMD Radeon RX 7900", false);
         assert_eq!(clean.extra.as_deref(), Some("rtss_layer_loaded=false"));
+    }
+
+    #[test]
+    fn exit_classification_distinguishes_external_kill_from_confirmed_crash() {
+        assert_eq!(
+            classify_exit(Some(0), false, false),
+            ExitClassification::NormalExit
+        );
+        assert_eq!(
+            classify_exit(Some(STATUS_CONTROL_C_EXIT), false, false),
+            ExitClassification::ExternalOrUnknownAbruptExit
+        );
+        assert_eq!(
+            classify_exit(Some(1), false, false),
+            ExitClassification::ExternalOrUnknownAbruptExit
+        );
+        assert_eq!(
+            classify_exit(Some(1), false, true),
+            ExitClassification::ConfirmedCrash
+        );
+    }
+
+    #[test]
+    fn crash_record_store_persists_merges_and_exports() {
+        struct DummyProvider;
+        impl ExternalCrashProvider for DummyProvider {
+            fn provider_name(&self) -> &str {
+                "crd-dll"
+            }
+            fn load_records(&self) -> Vec<CrashRecord> {
+                vec![CrashRecord {
+                    id: "ext-1".to_owned(),
+                    timestamp_unix_secs: 200,
+                    app_name: "CRD".to_owned(),
+                    app_version: "1.0.0".to_owned(),
+                    source: CrashSource::External {
+                        provider: "crd-dll".to_owned(),
+                    },
+                    summary: "DLL UEF".to_owned(),
+                    detail: "access violation".to_owned(),
+                    attachment_paths: vec!["a.dmp".to_owned()],
+                    silent: true,
+                }]
+            }
+        }
+
+        let dir =
+            std::env::temp_dir().join(format!("unbound_crash_store_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = CrashRecordStore::new(&dir);
+        let local_rec = CrashRecord {
+            id: "local-1".to_owned(),
+            timestamp_unix_secs: 100,
+            app_name: "Dunting".to_owned(),
+            app_version: "0.9.0".to_owned(),
+            source: CrashSource::Panic,
+            summary: "Panic in worker".to_owned(),
+            detail: "stack".to_owned(),
+            attachment_paths: Vec::new(),
+            silent: true,
+        };
+        store.append(local_rec.clone()).expect("append");
+        let provider = DummyProvider;
+        let merged = store.load_merged(&[&provider]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].id, "ext-1");
+        assert_eq!(merged[1].id, "local-1");
+
+        let export_path = dir.join("export.md");
+        CrashRecordStore::export_record_markdown(&local_rec, &export_path).expect("export");
+        let content = std::fs::read_to_string(&export_path).expect("read");
+        assert!(content.contains("Panic in worker"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn watchdog_heartbeat_is_zero_lock_and_tracks_stall() {
+        let wd = MainThreadWatchdog::new(std::time::Duration::from_millis(50));
+        wd.beat();
+        assert!(!wd.is_hung());
     }
 }

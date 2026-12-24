@@ -74,6 +74,8 @@ pub const TAB_ACTIONS_FLYOUT_BLUR: f32 = 16.0;
 pub enum TabActionsTopAction {
     /// 切换水平/垂直标签栏（`Ctrl+Shift+,`）。
     ToggleVerticalTabs,
+    /// 切换标签页悬停预览开关。
+    ToggleHoverPreview,
     /// 由宿主代理执行「整理标签页」（仅 `can_organize_tabs() == true` 时可见）。
     OrganizeTabs,
     /// 打开「管理工作空间」切换面板。
@@ -86,6 +88,7 @@ impl TabActionsTopAction {
             Self::ToggleVerticalTabs => 1,
             Self::OrganizeTabs => 2,
             Self::ManageWorkspaces => 3,
+            Self::ToggleHoverPreview => 4,
         }
     }
 }
@@ -517,6 +520,8 @@ pub struct TabActionsFlyoutState {
     pub recently_closed_collapsed: bool,
     /// 「Other workspaces」分组是否折叠（纯内存 `Ephemeral` 态，ADR-0062）。
     pub other_workspaces_collapsed: bool,
+    /// 当前是否已关闭标签页悬停预览（由宿主同步，用于展示「开启/关闭标签页悬停预览」文案）。
+    pub hover_preview_suppressed: bool,
 }
 
 impl Default for TabActionsFlyoutState {
@@ -539,6 +544,7 @@ impl TabActionsFlyoutState {
             open_tabs_collapsed: false,
             recently_closed_collapsed: false,
             other_workspaces_collapsed: false,
+            hover_preview_suppressed: false,
         }
     }
 
@@ -1064,7 +1070,10 @@ impl TabActionsFlyoutWidget {
     }
 
     fn top_actions(&self) -> Vec<TabActionsTopAction> {
-        let mut actions = vec![TabActionsTopAction::ToggleVerticalTabs];
+        let mut actions = vec![
+            TabActionsTopAction::ToggleVerticalTabs,
+            TabActionsTopAction::ToggleHoverPreview,
+        ];
         if self.can_organize_tabs {
             actions.push(TabActionsTopAction::OrganizeTabs);
         }
@@ -1180,11 +1189,19 @@ impl UiWidget for TabActionsFlyoutWidget {
                         "Turn on vertical tabs"
                     }
                 }
+                TabActionsTopAction::ToggleHoverPreview => {
+                    if self.state.hover_preview_suppressed {
+                        "Turn on tab hover preview"
+                    } else {
+                        "Turn off tab hover preview"
+                    }
+                }
                 TabActionsTopAction::OrganizeTabs => "Organize tabs",
                 TabActionsTopAction::ManageWorkspaces => "Manage workspaces",
             };
             let icon = match action {
                 TabActionsTopAction::ToggleVerticalTabs => FluentIcon::Layers,
+                TabActionsTopAction::ToggleHoverPreview => FluentIcon::Eye,
                 TabActionsTopAction::OrganizeTabs => FluentIcon::Snap,
                 TabActionsTopAction::ManageWorkspaces => FluentIcon::Grid,
             };
@@ -2196,7 +2213,7 @@ mod tests {
             external_space_tabs: external,
         };
         let geom = widget.compute_geometry(rows.len());
-        assert_eq!(geom.action_rects.len(), 3);
+        assert_eq!(geom.action_rects.len(), 4);
         assert!(geom.divider_rect.size.y > 0.0);
     }
 
