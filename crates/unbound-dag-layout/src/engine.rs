@@ -38,6 +38,8 @@ pub struct DagLayoutEngine {
     unique_parents_scratch: Vec<DagNodeId>,
     /// 复用的高扇出父节点去重集合（`parents.len() > 8` 时启用）。
     seen_parents_scratch: FxHashSet<DagNodeId>,
+    /// 复用的宽图下行泳道反向索引（宽泳道且高扇出时消除 O(P*W) 线性扫描）。
+    expected_lane_scratch: FxHashMap<DagNodeId, usize>,
     rows: Vec<DagRowLayout>,
     row_by_id: FxHashMap<DagNodeId, usize>,
     max_lanes: u16,
@@ -70,6 +72,7 @@ impl DagLayoutEngine {
             continuing_scratch: Vec::new(),
             unique_parents_scratch: Vec::new(),
             seen_parents_scratch: FxHashSet::default(),
+            expected_lane_scratch: FxHashMap::default(),
             rows: Vec::with_capacity(capacity),
             row_by_id,
             max_lanes: 0,
@@ -88,6 +91,7 @@ impl DagLayoutEngine {
             continuing_scratch: Vec::new(),
             unique_parents_scratch: Vec::new(),
             seen_parents_scratch: FxHashSet::default(),
+            expected_lane_scratch: FxHashMap::default(),
             rows: Vec::new(),
             row_by_id: FxHashMap::default(),
             max_lanes: 0,
@@ -238,14 +242,34 @@ impl DagLayoutEngine {
         // 6. 安置其余父节点（包括已存在于 continuing 中的首父，以及全部附加父节点）。
         let start_parent_idx = usize::from(first_parent_inherited);
         let parent_count = self.unique_parents_scratch.len();
+        let remaining_parents = parent_count.saturating_sub(start_parent_idx);
+        let use_lane_index_map = self.next_lanes_scratch.len() > 16 && remaining_parents > 2;
+        if use_lane_index_map {
+            self.expected_lane_scratch.clear();
+            self.expected_lane_scratch.reserve(
+                self.next_lanes_scratch
+                    .len()
+                    .saturating_add(remaining_parents),
+            );
+            for (idx, slot) in self.next_lanes_scratch.iter().enumerate() {
+                if let Some(active) = *slot {
+                    self.expected_lane_scratch
+                        .entry(active.expected_node)
+                        .or_insert(idx);
+                }
+            }
+        }
         for p_idx in start_parent_idx..parent_count {
             let parent_id = self.unique_parents_scratch[p_idx];
             let is_primary_parent = !first_parent_inherited && p_idx == start_parent_idx;
-            if let Some(existing_idx) = self
-                .next_lanes_scratch
-                .iter()
-                .position(|slot| slot.is_some_and(|active| active.expected_node == parent_id))
-            {
+            let existing = if use_lane_index_map {
+                self.expected_lane_scratch.get(&parent_id).copied()
+            } else {
+                self.next_lanes_scratch
+                    .iter()
+                    .position(|slot| slot.is_some_and(|active| active.expected_node == parent_id))
+            };
+            if let Some(existing_idx) = existing {
                 let existing_color =
                     self.next_lanes_scratch[existing_idx].map_or(node_color, |active| active.color);
                 let edge_color = if is_primary_parent {
@@ -286,6 +310,11 @@ impl DagLayoutEngine {
                     color: fork_color,
                     style: input.edge_style,
                 });
+                if use_lane_index_map {
+                    self.expected_lane_scratch
+                        .entry(parent_id)
+                        .or_insert(target_idx);
+                }
                 next_free = target_idx + 1;
                 if target_idx == node_lane_idx {
                     segments.push(DagEdgeSegment::OutgoingBottom {
@@ -403,6 +432,7 @@ impl DagLayoutEngine {
         self.continuing_scratch.clear();
         self.unique_parents_scratch.clear();
         self.seen_parents_scratch.clear();
+        self.expected_lane_scratch.clear();
         self.rows.clear();
         self.row_by_id.clear();
         self.max_lanes = 0;
@@ -892,5 +922,32 @@ mod tests {
         assert_eq!(max_pal.rows()[254].color, LaneColorSlot(254));
         assert_eq!(max_pal.rows()[255].color, LaneColorSlot(0));
         assert_eq!(max_pal.rows()[256].color, LaneColorSlot(1));
+    }
+
+    #[test]
+    fn wide_fan_out_and_merge_above_index_map_threshold_converges() {
+        const WIDTH: u64 = 64;
+        let fan_out_parents: Vec<DagNodeId> = (2..=WIDTH + 1).map(DagNodeId).collect();
+        let merge_target = [DagNodeId(WIDTH + 2)];
+        let mut nodes = Vec::with_capacity(WIDTH as usize + 2);
+        nodes.push(DagInputNode::new(DagNodeId(1), &fan_out_parents));
+        for id in 2..=WIDTH + 1 {
+            nodes.push(DagInputNode::new(DagNodeId(id), &merge_target));
+        }
+        nodes.push(DagInputNode::new(DagNodeId(WIDTH + 2), &[]));
+
+        let mut engine = DagLayoutEngine::with_capacity(nodes.len());
+        engine.push_batch(&nodes);
+        let first = engine.rows().to_vec();
+        assert_eq!(engine.max_lanes(), WIDTH as u16);
+        assert!(!engine.has_open_tails());
+        assert_eq!(first.last().map(|r| r.lane), Some(LaneIndex(0)));
+        assert_eq!(first.last().map(|r| r.active_lanes), Some(1));
+
+        // 复用缓冲区后二次运行结果必须完全一致。
+        engine.clear();
+        engine.push_batch(&nodes);
+        assert_eq!(engine.rows(), first.as_slice());
+        assert_eq!(engine.max_lanes(), WIDTH as u16);
     }
 }

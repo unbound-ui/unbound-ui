@@ -38,6 +38,20 @@ fn sanitize_non_negative(value: f32) -> f32 {
     }
 }
 
+/// 以 `f64` 中间精度计算行偏移像素并安全钳制至 `[0.0, f32::MAX]`，防止溢出塌缩为 `0.0`。
+#[must_use]
+fn safe_row_offset_px(row_count: usize, row_height: f32) -> f32 {
+    if !row_height.is_finite() || row_height <= 0.0 {
+        return 0.0;
+    }
+    let product = (row_count as f64) * f64::from(row_height);
+    if product.is_finite() {
+        product.clamp(0.0, f64::from(f32::MAX)) as f32
+    } else {
+        f32::MAX
+    }
+}
+
 /// 虚拟滚动窗口配置。
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VirtualScrollConfig {
@@ -147,9 +161,8 @@ pub fn compute_virtual_window(
         .min(total_rows)
         .max(start_index);
 
-    let top_spacer_px = sanitize_non_negative((start_index as f32) * row_height);
-    let bottom_spacer_px =
-        sanitize_non_negative((total_rows.saturating_sub(end_index) as f32) * row_height);
+    let top_spacer_px = safe_row_offset_px(start_index, row_height);
+    let bottom_spacer_px = safe_row_offset_px(total_rows.saturating_sub(end_index), row_height);
 
     VirtualWindow {
         start_index,
@@ -402,15 +415,15 @@ impl HistoryPanelViewState {
         let needle = trimmed.to_lowercase();
         rows.into_iter()
             .filter(|row| {
-                row.label.to_lowercase().contains(&needle)
+                contains_unicode_ignore_case(&row.label, &needle)
                     || row
                         .detail
                         .as_deref()
-                        .is_some_and(|d| d.to_lowercase().contains(&needle))
+                        .is_some_and(|d| contains_unicode_ignore_case(d, &needle))
                     || row
                         .scope_tag
                         .as_deref()
-                        .is_some_and(|t| t.to_lowercase().contains(&needle))
+                        .is_some_and(|t| contains_unicode_ignore_case(t, &needle))
             })
             .collect()
     }
@@ -454,7 +467,7 @@ impl HistoryPanelViewState {
             } else {
                 DEFAULT_HISTORY_ROW_HEIGHT
             };
-        self.scroll_offset_y = sanitize_non_negative((row_idx as f32) * row_h);
+        self.scroll_offset_y = safe_row_offset_px(row_idx, row_h);
         self.selected_node_id = Some(active_id.clone());
     }
 }
@@ -471,4 +484,9 @@ fn contains_ascii_ignore_case(haystack: &str, needle: &[u8]) -> bool {
     bytes
         .windows(needle.len())
         .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
+#[must_use]
+fn contains_unicode_ignore_case(haystack: &str, lowered_needle: &str) -> bool {
+    haystack.contains(lowered_needle) || haystack.to_lowercase().contains(lowered_needle)
 }

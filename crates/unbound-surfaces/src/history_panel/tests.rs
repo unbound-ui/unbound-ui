@@ -538,3 +538,66 @@ fn group_expansion_summary_matches_empty_collapsed_partial_and_expanded_states()
     assert!(expanded_state.are_all_groups_expanded(&snapshot));
     assert!(!expanded_state.are_all_groups_collapsed(&snapshot));
 }
+
+#[test]
+fn deep_nested_history_tree_traversals_do_not_stack_overflow() {
+    const DEPTH: usize = 12_000;
+    let mut node = HistoryNodeProjection::new(format!("n-{DEPTH}"), "leaf");
+    let mut expanded = BTreeSet::new();
+    for depth in (0..DEPTH).rev() {
+        let id = HistoryNodeId::new(format!("n-{depth}"));
+        expanded.insert(id.clone());
+        node = HistoryNodeProjection::new(id, format!("g-{depth}")).with_children(vec![node]);
+    }
+    let mut snapshot = HistoryTreeSnapshot::new(vec![node]);
+    assert_eq!(snapshot.total_count(), DEPTH + 1);
+    assert_eq!(snapshot.collect_group_ids().len(), DEPTH);
+    assert_eq!(
+        snapshot.group_expansion_summary(&expanded),
+        (true, true, false)
+    );
+    let leaf_id = HistoryNodeId::new(format!("n-{DEPTH}"));
+    assert_eq!(snapshot.visible_index_of(&leaf_id, &expanded), Some(DEPTH));
+    let flat = snapshot.flatten_visible(&expanded);
+    assert_eq!(flat.len(), DEPTH + 1);
+    assert_eq!(flat[DEPTH].node_id, leaf_id);
+    assert_eq!(flat[DEPTH].depth, DEPTH);
+
+    // 显式迭代析构深层节点链，避免默认递归 Drop 在调试态耗尽测试线程栈。
+    let mut cur = snapshot.roots.pop();
+    while let Some(mut item) = cur {
+        cur = item.children.pop();
+    }
+}
+
+#[test]
+fn virtual_window_huge_row_height_clamps_spacer_instead_of_collapsing_to_zero() {
+    let cfg = VirtualScrollConfig {
+        row_height: f32::MAX,
+        overscan_rows: 0,
+    };
+    let win = compute_virtual_window(10, 0.0, 100.0, &cfg, 1, Some(1));
+    assert_eq!(win.start_index, 0);
+    assert_eq!(win.end_index, 1);
+    assert_eq!(win.top_spacer_px, 0.0);
+    assert_eq!(win.bottom_spacer_px, f32::MAX);
+}
+
+#[test]
+fn history_unicode_filter_matches_case_insensitively_without_false_negatives() {
+    let snapshot = HistoryTreeSnapshot::new(vec![
+        HistoryNodeProjection::new("u1", "Café Render").with_detail("Über pass"),
+        HistoryNodeProjection::new("u2", "Plain ASCII"),
+    ]);
+    let rows = snapshot.flatten_visible(&BTreeSet::new());
+    let mut state = HistoryPanelViewState::embedded();
+    state.search_query = "CAFÉ".to_owned();
+    let matched = state.filter_rows(rows.clone());
+    assert_eq!(matched.len(), 1);
+    assert_eq!(matched[0].node_id.as_str(), "u1");
+
+    state.search_query = "über".to_owned();
+    let matched_detail = state.filter_rows(rows);
+    assert_eq!(matched_detail.len(), 1);
+    assert_eq!(matched_detail[0].node_id.as_str(), "u1");
+}
