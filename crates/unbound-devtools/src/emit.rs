@@ -6697,7 +6697,7 @@ fn emit_breadcrumb_bar(
     ));
 
     // 将底栏右侧划分给标准响应式 StatusBar（按 P0/P1/P2 自动折叠并提供 `+N` 溢出 Popover）。
-    let status_w = (rect.size.x * 0.45).clamp(112.0, 340.0).min(rect.size.x);
+    let status_w = (rect.size.x * 0.34).clamp(112.0, 320.0).min(rect.size.x);
     let status_rect = Rect::new(
         rect.max().x - status_w,
         rect.origin.y,
@@ -6805,9 +6805,17 @@ fn emit_breadcrumb_bar(
         return;
     }
 
-    let max_items = ((crumb_avail_w / 68.0).floor() as usize).clamp(1, 8);
-    let start_idx = chain.len().saturating_sub(max_items);
-    let visible_chain = &chain[start_idx..];
+    let max_items = ((crumb_avail_w / 60.0).floor() as usize).clamp(2, 8);
+    let visible_chain: Vec<usize> = if chain.len() <= max_items {
+        chain
+    } else {
+        let mut items = Vec::with_capacity(max_items);
+        items.push(chain[0]);
+        let tail_count = max_items.saturating_sub(1);
+        let tail_start = chain.len().saturating_sub(tail_count);
+        items.extend_from_slice(&chain[tail_start..]);
+        items
+    };
 
     let mut x = rect.origin.x + 6.0;
     let right_limit = crumb_max_x;

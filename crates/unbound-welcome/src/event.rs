@@ -379,7 +379,7 @@ impl WelcomeActionDecoder {
                 ..
             } => {
                 if let Some(focused) = ctx.focused_raw() {
-                    if ctx.event_target.is_some_and(|target| target != focused) {
+                    if ctx.event_target().is_some_and(|target| target != focused) {
                         return None;
                     }
                     let (kind, payload) = decode_action_key(focused)?;
