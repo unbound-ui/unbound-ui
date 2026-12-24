@@ -1,15 +1,16 @@
 //! lang-allow: i18n-codegen 单元测试样例包含多语种 TOML 词条
 //! 纯 `build-dependencies` 的 TOML 词典编译期校验与 Rust 代码生成器。
 //!
-//! 实现 7 条 error 级硬拦截规则：
+//! 实现 8 条 error 级硬拦截规则：
 //! 1. 缺失必选语种文件（或分片目录）；
-//! 2. 重复 key（含单文件内及跨分片重复）；
+//! 2. 重复 key（含单文件内、跨分片重复及生成方法名碰撞）；
 //! 3. 相对基准语种缺 key；
 //! 4. 多余/僵尸 key；
 //! 5. 空值或纯空白值；
 //! 6. `{name}` 占位符集合跨语种严格一致（支持 `{{`/`}}` 字面量花括号转义）；
-//! 7. 复数表 `.zero`/`.one`/`.other` 契约（`.other` 必选；优先按基准同名子键对齐占位符；
-//!    基准未定义 `.zero` 时允许其他语种 `.zero` 省略 `{count}`）。
+//! 7. 复数表 `.zero`/`.one`/`.other` 契约（`.other` 必选；基准内与跨语种占位符对齐；
+//!    基准未定义 `.zero` 时允许其他语种 `.zero` 省略 `{count}`）；
+//! 8. 禁止译文值裸露原始点分键名（如 `toast.clipboard.copy_badge`）。
 
 mod codegen;
 mod config;
@@ -73,7 +74,12 @@ impl CatalogConfig {
                 ));
                 continue;
             }
-            if let Some(loc) = parser::load_locale(&self.locales_dir, tag, &mut errors) {
+            if let Some(loc) = parser::load_locale(
+                &self.locales_dir,
+                tag,
+                self.allow_nested_tables,
+                &mut errors,
+            ) {
                 files.extend(loc.files.iter().cloned());
                 loaded.push(loc);
             }
@@ -81,15 +87,27 @@ impl CatalogConfig {
 
         let base_norm = parser::normalize_tag(&self.base_locale);
         if !loaded.iter().any(|l| l.tag == self.base_locale) && !seen_tags.contains(&base_norm) {
-            if let Some(base_loc) =
-                parser::load_locale(&self.locales_dir, &self.base_locale, &mut errors)
-            {
+            if let Some(base_loc) = parser::load_locale(
+                &self.locales_dir,
+                &self.base_locale,
+                self.allow_nested_tables,
+                &mut errors,
+            ) {
                 files.extend(base_loc.files.iter().cloned());
                 loaded.push(base_loc);
             }
         }
 
-        validator::validate_locales(&self.base_locale, &loaded, self.cow_override, &mut errors);
+        validator::validate_locales(
+            &self.base_locale,
+            &loaded,
+            validator::ValidationOptions {
+                cow_override: self.cow_override,
+                emit_localized_text: self.emit_localized_text,
+                reject_raw_key_values: self.reject_raw_key_values,
+            },
+            &mut errors,
+        );
 
         if !errors.is_empty() {
             return Err(CodegenError { errors });
@@ -99,6 +117,11 @@ impl CatalogConfig {
             Ok(source) => Ok((source, files)),
             Err(msg) => Err(CodegenError { errors: vec![msg] }),
         }
+    }
+
+    /// 仅执行编译期词典校验并返回已加载的 TOML 文件列表（不生成 Rust 源码）。
+    pub fn validate_only(&self) -> Result<Vec<PathBuf>, CodegenError> {
+        self.generate_code().map(|(_, files)| files)
     }
 
     /// 在 `build.rs` 中生成代码至 `OUT_DIR/<out_file>` 并发射精确的文件级 `cargo:rerun-if-changed`。
@@ -500,5 +523,127 @@ many = "{count} 个文件"
             .expect_err("cow plural field collision must fail");
         let msg = err.to_string();
         assert!(msg.contains("duplicate_key") && msg.contains("item_other"));
+    }
+
+    #[test]
+    fn nested_tables_flatten_to_typed_fields_and_i18n_catalog_impl() {
+        let dir = TempDir::new("nested_tables");
+        dir.write(
+            "en-US.toml",
+            r#"
+[toast.clipboard]
+copy_badge = "Copied"
+copy_detail = "Copied {count} chars"
+
+[toast.clipboard.items]
+one = "{count} item"
+other = "{count} items"
+"#,
+        );
+        dir.write(
+            "zh-CN.toml",
+            r#"
+[toast.clipboard]
+copy_badge = "已复制"
+copy_detail = "已复制 {count} 个字符"
+
+[toast.clipboard.items]
+other = "{count} 项"
+"#,
+        );
+
+        let (code, files) = CatalogConfig::new("DuntingStrings", &dir.0)
+            .required_locales(["en-US", "zh-CN"])
+            .allow_nested_tables(true)
+            .generate_code()
+            .expect("nested tables with plural leaf must succeed");
+        assert_eq!(files.len(), 2);
+        assert!(code.contains("pub toast_clipboard_copy_badge: &'static str,"));
+        assert!(code.contains(
+            "pub fn fmt_toast_clipboard_copy_detail(&self, count: impl ::std::fmt::Display) -> String"
+        ));
+        assert!(code.contains("pub fn fmt_toast_clipboard_items(&self, count: usize) -> String"));
+        assert!(
+            code.contains(
+                "\"toast.clipboard.copy_badge\" => Some(self.toast_clipboard_copy_badge)"
+            )
+        );
+        assert!(code.contains("impl ::unbound_i18n::I18nCatalog for DuntingStrings"));
+        assert!(code.contains("\"toast.clipboard.copy_badge\""));
+    }
+
+    #[test]
+    fn rule_8_rejects_raw_dot_key_leak_in_translation_values() {
+        let dir = TempDir::new("rule8_raw_key");
+        dir.write(
+            "en-US.toml",
+            r#"
+"toast.clipboard.copy_badge" = "Copied"
+"toast.clipboard.copy_detail" = "toast.clipboard.copy_badge · toast.clipboard.copy_detail"
+"#,
+        );
+        dir.write(
+            "zh-CN.toml",
+            r#"
+"toast.clipboard.copy_badge" = "toast.clipboard.copy_badge"
+"toast.clipboard.copy_detail" = "已复制详情"
+"#,
+        );
+
+        let err = CatalogConfig::new("ToastStrings", &dir.0)
+            .required_locales(["en-US", "zh-CN"])
+            .generate_code()
+            .expect_err("raw dot-key leak must fail rule 8");
+        let msg = err.to_string();
+        assert!(msg.contains("[rule 8: raw_key_leak]"));
+        assert!(msg.contains("toast.clipboard.copy_badge"));
+
+        // 显式关闭后允许放行（保持向后兼容与特例逃生舱）。
+        let files = CatalogConfig::new("ToastStrings", &dir.0)
+            .required_locales(["en-US", "zh-CN"])
+            .reject_raw_key_values(false)
+            .validate_only()
+            .expect("opt-out must allow raw dot-key values");
+        assert_eq!(files.len(), 2);
+    }
+
+    #[test]
+    fn rejects_fmt_method_collision_reserved_idents_and_base_plural_drift() {
+        let dir = TempDir::new("collisions_and_base_plural");
+        dir.write(
+            "en-US.toml",
+            r#"
+greeting = "Hello {name}"
+fmt_greeting = "Format greeting"
+lookup_plain = "Reserved"
+
+[files]
+one = "{count} {foo}"
+other = "{count} {bar}"
+"#,
+        );
+
+        let err = CatalogConfig::new("SafeStrings", &dir.0)
+            .required_locales(["en-US"])
+            .generate_code()
+            .expect_err("collisions and base plural drift must fail");
+        let msg = err.to_string();
+        assert!(msg.contains("generated method 'fmt_greeting'"));
+        assert!(msg.contains("reserved Rust identifier 'lookup_plain'"));
+        assert!(msg.contains("[rule 7: plural_placeholder_mismatch]"));
+    }
+
+    #[test]
+    fn localized_text_mode_skips_placeholder_templates_instead_of_dropping_placeholders() {
+        let dir = TempDir::new("lt_skip_ph");
+        dir.write("en-US.toml", "ok = \"OK\"\ngreet = \"Hi {name}\"\n");
+        dir.write("zh-CN.toml", "ok = \"确定\"\ngreet = \"你好 {name}\"\n");
+        let (code, _) = CatalogConfig::new("SchemaText", &dir.0)
+            .required_locales(["en-US", "zh-CN"])
+            .emit_localized_text(true)
+            .generate_code()
+            .expect("localized text mode must succeed");
+        assert!(code.contains("pub fn ok() -> ::unbound_i18n::LocalizedText"));
+        assert!(!code.contains("pub fn greet()"));
     }
 }

@@ -211,7 +211,9 @@ fn emit_localized_text_mode(
     let _ = writeln!(out, "impl {name} {{");
 
     for (key, entry) in &base.entries {
-        if let CatalogEntry::Plain(base_tpl) = entry {
+        if let CatalogEntry::Plain(base_tpl) = entry
+            && base_tpl.placeholders.is_empty()
+        {
             let fn_name = to_ident(key);
             let base_val = unescape_literal(base_tpl);
             let _ = writeln!(out, "    #[must_use]");
@@ -446,8 +448,62 @@ fn emit_static_mode(
         let _ = writeln!(out, "    }}");
     }
 
+    // 生成无占位符纯文本词条的受控键查表方法（缺失严格返回 None，绝不静默回退原键名）。
+    let _ = writeln!(out);
+    let _ = writeln!(out, "    #[must_use]");
+    let _ = writeln!(
+        out,
+        "    pub fn lookup_plain(&self, key: &str) -> Option<&'static str> {{"
+    );
+    let _ = writeln!(out, "        match key {{");
+    for (key, ident, _) in &plain_keys {
+        let _ = writeln!(out, "            {key:?} => Some(self.{ident}),");
+    }
+    let _ = writeln!(out, "            _ => None,");
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(out, "    }}");
+
     let _ = writeln!(out, "}}");
+    emit_i18n_catalog_trait_impl(out, name, crate_path, base, locales);
     Ok(std::mem::take(out))
+}
+
+/// 为生成的词典结构体实现 `{crate_path}::I18nCatalog`，暴露编译期语种/键清单与非静默查表。
+fn emit_i18n_catalog_trait_impl(
+    out: &mut String,
+    name: &str,
+    crate_path: &str,
+    base: &LoadedLocale,
+    locales: &[LoadedLocale],
+) {
+    let _ = writeln!(out);
+    let _ = writeln!(out, "impl {crate_path}::I18nCatalog for {name} {{");
+    let _ = write!(out, "    const LOCALES: &'static [&'static str] = &[");
+    for (idx, loc) in locales.iter().enumerate() {
+        if idx > 0 {
+            let _ = write!(out, ", ");
+        }
+        let _ = write!(out, "{:?}", loc.tag);
+    }
+    let _ = writeln!(out, "];");
+
+    let _ = write!(out, "    const KEYS: &'static [&'static str] = &[");
+    for (idx, key) in base.entries.keys().enumerate() {
+        if idx > 0 {
+            let _ = write!(out, ", ");
+        }
+        let _ = write!(out, "{key:?}");
+    }
+    let _ = writeln!(out, "];");
+
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "    fn lookup_plain(&self, key: &str) -> Option<&str> {{"
+    );
+    let _ = writeln!(out, "        Self::lookup_plain(self, key)");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "}}");
 }
 
 /// 生成 `Cow<'static, str>` 可覆写模式（供 `WelcomeStrings`、`PathPickerLabels` 等使用）。
@@ -520,13 +576,20 @@ fn emit_cow_override_mode(
         let _ = writeln!(out, "                    out.push('{{');");
         let _ = writeln!(out, "                }} else {{");
         let _ = writeln!(out, "                    let mut name = String::new();");
+        let _ = writeln!(out, "                    let mut closed = false;");
         let _ = writeln!(out, "                    for inner in chars.by_ref() {{");
-        let _ = writeln!(out, "                        if inner == '}}' {{ break; }}");
+        let _ = writeln!(out, "                        if inner == '}}' {{");
+        let _ = writeln!(out, "                            closed = true;");
+        let _ = writeln!(out, "                            break;");
+        let _ = writeln!(out, "                        }}");
         let _ = writeln!(out, "                        name.push(inner);");
         let _ = writeln!(out, "                    }}");
+        let _ = writeln!(out, "                    if !closed {{");
+        let _ = writeln!(out, "                        out.push('{{');");
+        let _ = writeln!(out, "                        out.push_str(&name);");
         let _ = writeln!(
             out,
-            "                    if let Some((_, val)) = args.iter().find(|(k, _)| *k == name) {{"
+            "                    }} else if let Some((_, val)) = args.iter().find(|(k, _)| *k == name) {{"
         );
         let _ = writeln!(
             out,
@@ -717,6 +780,26 @@ fn emit_cow_override_mode(
         }
     }
 
+    // 生成无占位符纯文本词条的受控键查表方法（尊重 Cow 覆写，缺失严格返回 None）。
+    let _ = writeln!(out);
+    let _ = writeln!(out, "    #[must_use]");
+    let _ = writeln!(
+        out,
+        "    pub fn lookup_plain(&self, key: &str) -> Option<&str> {{"
+    );
+    let _ = writeln!(out, "        match key {{");
+    for (key, ident, entry) in &key_idents {
+        if let CatalogEntry::Plain(tpl) = entry
+            && tpl.placeholders.is_empty()
+        {
+            let _ = writeln!(out, "            {key:?} => Some(self.{ident}.as_ref()),");
+        }
+    }
+    let _ = writeln!(out, "            _ => None,");
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(out, "    }}");
+
     let _ = writeln!(out, "}}");
+    emit_i18n_catalog_trait_impl(out, name, crate_path, base, locales);
     Ok(std::mem::take(out))
 }

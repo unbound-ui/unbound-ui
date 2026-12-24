@@ -46,6 +46,10 @@ pub(crate) const MAX_STRUCT_NAME_LEN: usize = 128;
 pub(crate) const MAX_CRATE_PATH_LEN: usize = 256;
 /// 单个词典 TOML 文件最大字节数（16 MiB，防止恶意超大文件触发 OOM）。
 const MAX_TOML_FILE_BYTES: u64 = 16 * 1024 * 1024;
+/// 嵌套 TOML 命名空间表最大允许深度（防止恶意深度嵌套）。
+const MAX_NESTED_TABLE_DEPTH: usize = 8;
+/// CLDR 复数表候选子键集合（用于在嵌套表模式下区分复数叶子表与普通命名空间表）。
+const CLDR_PLURAL_CANDIDATE_KEYS: [&str; 6] = ["zero", "one", "two", "few", "many", "other"];
 
 /// 规范化 BCP-47 语种标签为小写连字符形式，剥离 `.UTF-8`/`@euro` 并过滤 `C`/`POSIX`。
 pub(crate) fn normalize_tag(raw: &str) -> String {
@@ -394,10 +398,135 @@ fn discover_locale_files(locales_dir: &Path, tag: &str) -> Result<Vec<PathBuf>, 
     Ok(files)
 }
 
+/// 判断一个嵌套 TOML 表是否为复数叶子表（非空、所有子键均属 CLDR 复数候选键且值均为字符串）。
+fn is_plural_leaf_table(table: &toml::Table) -> bool {
+    !table.is_empty()
+        && table.iter().all(|(k, v)| {
+            CLDR_PLURAL_CANDIDATE_KEYS.contains(&k.as_str()) && matches!(v, toml::Value::String(_))
+        })
+}
+
+/// 将单张复数叶子表解析并写入 `entries`。
+fn insert_plural_table(
+    tag: &str,
+    full_key: String,
+    subtable: toml::Table,
+    entries: &mut BTreeMap<String, CatalogEntry>,
+    errors: &mut Vec<String>,
+) {
+    let mut forms = BTreeMap::new();
+    for (subkey, subval) in subtable {
+        match subval {
+            toml::Value::String(raw) => match parse_template(&raw) {
+                Ok(tpl) => {
+                    forms.insert(subkey, tpl);
+                }
+                Err(err) => {
+                    errors.push(format!(
+                        "[rule 6: invalid_placeholder] locale '{tag}' key '{full_key}.{subkey}': {err}"
+                    ));
+                }
+            },
+            other => {
+                errors.push(format!(
+                    "[rule 7: plural_invalid_value] locale '{tag}' key '{full_key}.{subkey}': expected string, found {}",
+                    other.type_str()
+                ));
+            }
+        }
+    }
+    entries.insert(full_key, CatalogEntry::Plural(forms));
+}
+
+/// 递归收集 TOML 词条时的不可变上下文。
+struct CollectCtx<'a> {
+    tag: &'a str,
+    file: &'a Path,
+    allow_nested_tables: bool,
+}
+
+/// 递归加载 TOML 表条目（当 `allow_nested_tables` 为 `true` 时支持点分展平嵌套命名空间表）。
+fn collect_table_entries(
+    ctx: &CollectCtx<'_>,
+    prefix: &str,
+    table: toml::Table,
+    depth: usize,
+    entries: &mut BTreeMap<String, CatalogEntry>,
+    errors: &mut Vec<String>,
+) {
+    if depth > MAX_NESTED_TABLE_DEPTH {
+        errors.push(format!(
+            "[parse_error] locale '{}' key '{prefix}': nested table depth exceeds maximum {MAX_NESTED_TABLE_DEPTH}",
+            ctx.tag
+        ));
+        return;
+    }
+
+    for (key, value) in table {
+        let full_key = if prefix.is_empty() {
+            key
+        } else {
+            format!("{prefix}.{key}")
+        };
+
+        match value {
+            toml::Value::String(raw) => {
+                if entries.contains_key(&full_key) {
+                    errors.push(format!(
+                        "[rule 2: duplicate_key] locale '{}' has duplicate key '{full_key}' across files (found in '{}')",
+                        ctx.tag,
+                        ctx.file.display()
+                    ));
+                    continue;
+                }
+                match parse_template(&raw) {
+                    Ok(tpl) => {
+                        entries.insert(full_key, CatalogEntry::Plain(tpl));
+                    }
+                    Err(err) => {
+                        errors.push(format!(
+                            "[rule 6: invalid_placeholder] locale '{}' key '{full_key}': {err}",
+                            ctx.tag
+                        ));
+                    }
+                }
+            }
+            toml::Value::Table(subtable) => {
+                if !ctx.allow_nested_tables || is_plural_leaf_table(&subtable) {
+                    if entries.contains_key(&full_key) {
+                        errors.push(format!(
+                            "[rule 2: duplicate_key] locale '{}' has duplicate key '{full_key}' across files (found in '{}')",
+                            ctx.tag,
+                            ctx.file.display()
+                        ));
+                        continue;
+                    }
+                    insert_plural_table(ctx.tag, full_key, subtable, entries, errors);
+                } else if subtable.is_empty() {
+                    errors.push(format!(
+                        "[rule 5: empty_value] locale '{}' key '{full_key}' is an empty nested table",
+                        ctx.tag
+                    ));
+                } else {
+                    collect_table_entries(ctx, &full_key, subtable, depth + 1, entries, errors);
+                }
+            }
+            other => {
+                errors.push(format!(
+                    "[rule 7: invalid_entry_type] locale '{}' key '{full_key}': expected string or plural table, found {}",
+                    ctx.tag,
+                    other.type_str()
+                ));
+            }
+        }
+    }
+}
+
 /// 加载单个语种的全部词典文件，并在解析阶段拦截重复键与占位符语法错误。
 pub(crate) fn load_locale(
     locales_dir: &Path,
     tag: &str,
+    allow_nested_tables: bool,
     errors: &mut Vec<String>,
 ) -> Option<LoadedLocale> {
     let files = match discover_locale_files(locales_dir, tag) {
@@ -471,58 +600,12 @@ pub(crate) fn load_locale(
             }
         };
 
-        for (key, value) in table {
-            if entries.contains_key(&key) {
-                errors.push(format!(
-                    "[rule 2: duplicate_key] locale '{tag}' has duplicate key '{key}' across files (found in '{}')",
-                    file.display()
-                ));
-                continue;
-            }
-
-            match value {
-                toml::Value::String(raw) => match parse_template(&raw) {
-                    Ok(tpl) => {
-                        entries.insert(key, CatalogEntry::Plain(tpl));
-                    }
-                    Err(err) => {
-                        errors.push(format!(
-                            "[rule 6: invalid_placeholder] locale '{tag}' key '{key}': {err}"
-                        ));
-                    }
-                },
-                toml::Value::Table(subtable) => {
-                    let mut forms = BTreeMap::new();
-                    for (subkey, subval) in subtable {
-                        match subval {
-                            toml::Value::String(raw) => match parse_template(&raw) {
-                                Ok(tpl) => {
-                                    forms.insert(subkey, tpl);
-                                }
-                                Err(err) => {
-                                    errors.push(format!(
-                                        "[rule 6: invalid_placeholder] locale '{tag}' key '{key}.{subkey}': {err}"
-                                    ));
-                                }
-                            },
-                            other => {
-                                errors.push(format!(
-                                    "[rule 7: plural_invalid_value] locale '{tag}' key '{key}.{subkey}': expected string, found {}",
-                                    other.type_str()
-                                ));
-                            }
-                        }
-                    }
-                    entries.insert(key, CatalogEntry::Plural(forms));
-                }
-                other => {
-                    errors.push(format!(
-                        "[rule 7: invalid_entry_type] locale '{tag}' key '{key}': expected string or plural table, found {}",
-                        other.type_str()
-                    ));
-                }
-            }
-        }
+        let ctx = CollectCtx {
+            tag,
+            file,
+            allow_nested_tables,
+        };
+        collect_table_entries(&ctx, "", table, 0, &mut entries, errors);
     }
 
     Some(LoadedLocale {
