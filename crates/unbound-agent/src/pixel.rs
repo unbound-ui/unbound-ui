@@ -47,11 +47,21 @@ impl CapturedFrame {
     /// 因此可以直接对账。
     #[must_use]
     pub fn color_at(&self, pos: Vec2) -> Option<Color> {
-        let scale = if self.scale > 0.0 { self.scale } else { 1.0 };
+        if !pos.x.is_finite() || !pos.y.is_finite() {
+            return None;
+        }
+        let scale = if self.scale.is_finite() && self.scale > 0.0 {
+            self.scale
+        } else {
+            1.0
+        };
         let x = (pos.x * scale).floor();
         let y = (pos.y * scale).floor();
-        // 反向比较：`NaN` 也必须被判为越界，否则会落到 `as u32` 的未定义值上。
-        if !(x >= 0.0 && y >= 0.0) {
+        // 反向比较：非有限值（`NaN`/`Inf`）与负坐标均判为越界。
+        if !x.is_finite() || !y.is_finite() || x < 0.0 || y < 0.0 {
+            return None;
+        }
+        if x >= self.width as f32 || y >= self.height as f32 {
             return None;
         }
         let x = x as u32;
@@ -272,5 +282,28 @@ impl PixelSource for OffscreenPixelSource {
 
     fn last_frame(&self) -> Option<&CapturedFrame> {
         self.frame.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color_at_handles_non_finite_scale_and_coordinates() {
+        let frame = CapturedFrame {
+            width: 2,
+            height: 2,
+            scale: f32::INFINITY,
+            pixels: Arc::from(vec![
+                0u8, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 255, 255, 255,
+            ]),
+        };
+        // 非有限 scale 回退到 1.0，合法坐标可正常采样，非有限坐标返回 None。
+        assert!(frame.color_at(Vec2::new(0.0, 0.0)).is_some());
+        assert!(frame.color_at(Vec2::new(f32::NAN, 0.0)).is_none());
+        assert!(frame.color_at(Vec2::new(0.0, f32::INFINITY)).is_none());
+        assert!(frame.color_at(Vec2::new(f32::NEG_INFINITY, 0.0)).is_none());
+        assert!(frame.color_at(Vec2::new(1e20, 0.0)).is_none());
     }
 }

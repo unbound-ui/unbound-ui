@@ -82,12 +82,25 @@ pub enum SpatialRelation {
     Overlapping,
 }
 
+#[inline]
+fn rect_is_finite(rect: Rect) -> bool {
+    let min = rect.min();
+    let max = rect.max();
+    min.x.is_finite() && min.y.is_finite() && max.x.is_finite() && max.y.is_finite()
+}
+
 impl SpatialRelation {
     /// 判断 `candidate` 是否与 `anchor` 满足该空间关系。
     #[must_use]
     pub fn holds(self, anchor: Rect, candidate: Rect) -> bool {
+        if !rect_is_finite(anchor) || !rect_is_finite(candidate) {
+            return false;
+        }
         let a = anchor.center();
         let c = candidate.center();
+        if !a.x.is_finite() || !a.y.is_finite() || !c.x.is_finite() || !c.y.is_finite() {
+            return false;
+        }
         match self {
             Self::RightOf => c.x > a.x && (c.y - a.y).abs() <= anchor.height().max(1.0),
             Self::LeftOf => c.x < a.x && (c.y - a.y).abs() <= anchor.height().max(1.0),
@@ -96,7 +109,7 @@ impl SpatialRelation {
             Self::Near => {
                 let dx = c.x - a.x;
                 let dy = c.y - a.y;
-                (dx * dx + dy * dy).sqrt() <= 48.0
+                dx * dx + dy * dy <= 48.0 * 48.0
             }
             Self::Overlapping => {
                 let min_x = anchor.min().x.max(candidate.min().x);
@@ -302,5 +315,54 @@ mod shortcut_tests {
             .expect("palette command present");
         assert_eq!(item.shortcut.as_deref(), Some("F9"));
         assert!(item.overridden);
+    }
+}
+
+#[cfg(test)]
+mod spatial_edge_tests {
+    use super::*;
+    use unbound_math::Vec2;
+
+    #[test]
+    fn spatial_relation_rejects_nan_and_infinite_rects() {
+        let valid = Rect::new(10.0, 10.0, 40.0, 20.0);
+        let nan_rect = Rect::from_min_max(Vec2::new(f32::NAN, 0.0), Vec2::new(50.0, 50.0));
+        let inf_rect = Rect::from_min_max(Vec2::new(0.0, 0.0), Vec2::new(f32::INFINITY, 20.0));
+
+        let relations = [
+            SpatialRelation::RightOf,
+            SpatialRelation::LeftOf,
+            SpatialRelation::Below,
+            SpatialRelation::Above,
+            SpatialRelation::Near,
+            SpatialRelation::Overlapping,
+        ];
+        for rel in relations {
+            assert!(
+                !rel.holds(valid, nan_rect),
+                "{rel:?} must reject NaN candidate"
+            );
+            assert!(
+                !rel.holds(nan_rect, valid),
+                "{rel:?} must reject NaN anchor"
+            );
+            assert!(
+                !rel.holds(valid, inf_rect),
+                "{rel:?} must reject Inf candidate"
+            );
+            assert!(
+                !rel.holds(inf_rect, valid),
+                "{rel:?} must reject Inf anchor"
+            );
+        }
+    }
+
+    #[test]
+    fn spatial_relation_near_respects_exact_radius_boundary() {
+        let anchor = Rect::new(0.0, 0.0, 20.0, 20.0);
+        let on_boundary = Rect::new(48.0, 0.0, 20.0, 20.0);
+        let beyond = Rect::new(48.1, 0.0, 20.0, 20.0);
+        assert!(SpatialRelation::Near.holds(anchor, on_boundary));
+        assert!(!SpatialRelation::Near.holds(anchor, beyond));
     }
 }

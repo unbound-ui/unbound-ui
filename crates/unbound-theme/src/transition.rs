@@ -75,6 +75,9 @@ impl ThemeTransitionConfig {
 /// 与 `unbound_anim::CubicBezier::EASE_OUT`（`0.0, 0.0, 0.58, 1.0`）完全一致的缓动求值。
 #[must_use]
 pub fn ease_out_cubic_bezier(t: f32) -> f32 {
+    if !t.is_finite() {
+        return 0.0;
+    }
     let u = t.clamp(0.0, 1.0);
     if u <= 0.0 {
         return 0.0;
@@ -109,9 +112,27 @@ pub fn ease_out_cubic_bezier(t: f32) -> f32 {
     bezier(guess, Y1, Y2).clamp(0.0, 1.0)
 }
 
+#[inline]
+fn sanitize_interp_color(c: Color) -> Color {
+    let r = if c.r.is_finite() { c.r } else { 0.0 };
+    let g = if c.g.is_finite() { c.g } else { 0.0 };
+    let b = if c.b.is_finite() { c.b } else { 0.0 };
+    let a = if c.a.is_finite() {
+        c.a.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    Color::new(r, g, b, a)
+}
+
 /// 在 Oklab 感知空间插值 RGB、线性插值 Alpha，并对单侧全透明端点做防黑边处理。
 #[must_use]
 pub fn interpolate_color_oklab(from: Color, to: Color, t: f32) -> Color {
+    let from = sanitize_interp_color(from);
+    let to = sanitize_interp_color(to);
+    if !t.is_finite() {
+        return from;
+    }
     let t = t.clamp(0.0, 1.0);
     if t <= 0.0 {
         return from;
@@ -132,7 +153,7 @@ pub fn interpolate_color_oklab(from: Color, to: Color, t: f32) -> Color {
         return Color::new(from.r, from.g, from.b, from.a * (1.0 - t));
     }
     let rgb = from.lerp_oklab(to, t);
-    let alpha = from.a + (to.a - from.a) * t;
+    let alpha = (from.a + (to.a - from.a) * t).clamp(0.0, 1.0);
     Color::new(rgb.r, rgb.g, rgb.b, alpha)
 }
 
@@ -187,14 +208,29 @@ fn palette_to_boxed_array(palette: &Palette) -> Box<[Color; MAX_TOKENS]> {
     arr
 }
 
-fn colors_approx_eq(a: &[Color; MAX_TOKENS], b: &[Color; MAX_TOKENS]) -> bool {
+#[inline]
+fn color_approx_eq(x: Color, y: Color) -> bool {
     const EPS: f32 = 1e-5;
-    a.iter().zip(b.iter()).all(|(x, y)| {
-        (x.r - y.r).abs() <= EPS
-            && (x.g - y.g).abs() <= EPS
-            && (x.b - y.b).abs() <= EPS
-            && (x.a - y.a).abs() <= EPS
-    })
+    (x.r - y.r).abs() <= EPS
+        && (x.g - y.g).abs() <= EPS
+        && (x.b - y.b).abs() <= EPS
+        && (x.a - y.a).abs() <= EPS
+}
+
+/// 零堆分配地比较内部颜色表与目标 [`Palette`] 是否近似一致（自动按 `Token::NONE` 透明规则对齐）。
+fn colors_approx_eq_palette(table: &[Color; MAX_TOKENS], palette: &Palette) -> bool {
+    let entries = palette.entries();
+    for (idx, slot) in table.iter().enumerate() {
+        let target = if idx == Token::NONE.index() {
+            Color::TRANSPARENT
+        } else {
+            entries.get(idx).copied().unwrap_or(Color::TRANSPARENT)
+        };
+        if !color_approx_eq(*slot, target) {
+            return false;
+        }
+    }
+    true
 }
 
 #[derive(Clone, Debug)]
@@ -244,7 +280,7 @@ impl ThemeTransition {
             .copy_from_slice(self.current_colors.as_slice());
         self.target_kind = target.kind();
         self.active = None;
-        self.lut = pack_lut(&self.current_colors);
+        self.lut.update_from_colors(&self.current_colors);
     }
 
     /// 启动一次向 `target` 的主题过渡。
@@ -252,18 +288,17 @@ impl ThemeTransition {
     /// 返回 `true` 表示目标色板发生了有效变更（需要至少上传一帧 LUT）；
     /// 返回 `false` 表示目标与当前完全一致（无操作，不唤醒帧调度器）。
     pub fn begin(&mut self, target: &Palette, now_secs: f64, duration_secs: f32) -> bool {
-        let next_colors = palette_to_boxed_array(target);
         let next_kind = target.kind();
 
-        // 目标与当前终态一致且未处于过渡中：无操作。
+        // 目标与当前终态一致且未处于过渡中：零分配直接返回无操作。
         if self.active.is_none()
             && self.target_kind == next_kind
-            && colors_approx_eq(&self.target_colors, &next_colors)
+            && colors_approx_eq_palette(&self.target_colors, target)
         {
             return false;
         }
 
-        // 时长无效或为 0：直接强制瞬切。
+        // 时长无效或为 0：直接强制瞬切（零堆分配）。
         if !duration_secs.is_finite() || duration_secs <= 0.0 {
             self.snap_to(target);
             return true;
@@ -273,7 +308,7 @@ impl ThemeTransition {
         let (from_kind, scaled_duration) = if self.active.is_some() {
             let _ = self.advance_inner(now_secs);
             if let Some(prev) = &self.active {
-                let is_reversal = colors_approx_eq(&next_colors, &prev.origin_colors)
+                let is_reversal = colors_approx_eq_palette(&prev.origin_colors, target)
                     || (next_kind == prev.from_kind && next_kind != self.target_kind);
                 let dur = if is_reversal {
                     (duration_secs * prev.raw_progress.clamp(0.05, 1.0)).max(0.016)
@@ -304,7 +339,7 @@ impl ThemeTransition {
             duration_secs: scaled_duration,
             raw_progress: 0.0,
         }));
-        self.target_colors = next_colors;
+        write_palette_to_table(&mut self.target_colors, target);
         self.target_kind = next_kind;
         true
     }
@@ -334,11 +369,10 @@ impl ThemeTransition {
         if self.active.is_none() || target.kind() != self.target_kind {
             return false;
         }
-        let next_colors = palette_to_boxed_array(target);
-        if colors_approx_eq(&self.target_colors, &next_colors) {
+        if colors_approx_eq_palette(&self.target_colors, target) {
             return false;
         }
-        self.target_colors = next_colors;
+        write_palette_to_table(&mut self.target_colors, target);
         true
     }
 
@@ -359,7 +393,7 @@ impl ThemeTransition {
             self.current_colors
                 .copy_from_slice(self.target_colors.as_slice());
             self.active = None;
-            self.lut = pack_lut(&self.current_colors);
+            self.lut.update_from_colors(&self.current_colors);
             return false;
         }
 
@@ -369,7 +403,7 @@ impl ThemeTransition {
             self.current_colors[i] =
                 interpolate_color_oklab(active.from_colors[i], self.target_colors[i], eased);
         }
-        self.lut = pack_lut(&self.current_colors);
+        self.lut.update_from_colors(&self.current_colors);
         true
     }
 
@@ -382,7 +416,7 @@ impl ThemeTransition {
             self.current_colors
                 .copy_from_slice(self.target_colors.as_slice());
             self.active = None;
-            self.lut = pack_lut(&self.current_colors);
+            self.lut.update_from_colors(&self.current_colors);
             return false;
         }
         self.advance_inner(now_secs)
@@ -900,5 +934,60 @@ mod tests {
         let end = tr_mid.lut().color(Token::SURFACE);
         let expected = dark.color(Token::SURFACE);
         assert!((end.r - expected.r).abs() < 1e-2);
+    }
+
+    #[test]
+    fn easing_and_oklab_interpolation_guard_nan_inf_and_alpha_bounds() {
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -5.0, 5.0] {
+            let e = ease_out_cubic_bezier(t);
+            assert!(
+                e.is_finite() && (0.0..=1.0).contains(&e),
+                "ease_out_cubic_bezier({t}) must be finite in [0, 1], got {e}"
+            );
+        }
+
+        let clean = Color::from_srgb8(0x00, 0x67, 0xC0, 255);
+        let dirty_from = Color::new(f32::NAN, 0.5, f32::INFINITY, 2.5);
+        let dirty_to = Color::new(0.2, f32::NEG_INFINITY, 0.8, -0.5);
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, 0.5, 1.0] {
+            for (a, b) in [
+                (dirty_from, dirty_to),
+                (dirty_from, clean),
+                (clean, dirty_to),
+            ] {
+                let c = interpolate_color_oklab(a, b, t);
+                assert!(
+                    c.r.is_finite()
+                        && c.g.is_finite()
+                        && c.b.is_finite()
+                        && c.a.is_finite()
+                        && (0.0..=1.0).contains(&c.a),
+                    "interpolate_color_oklab({a:?}, {b:?}, {t}) produced invalid color {c:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn transition_advance_and_snap_reuse_lut_buffers_in_place() {
+        let light = crate::win11::light();
+        let dark = crate::win11::dark();
+        let mut tr = ThemeTransition::new(&light);
+        let bytes_ptr = tr.lut().bytes().as_ptr();
+        let entries_ptr = tr.lut().entries().as_ptr();
+
+        assert!(tr.begin(&dark, 1.0, 0.24));
+        assert!(tr.advance_with_policy(1.12, MotionPolicy::normal()));
+        assert_eq!(tr.lut().bytes().as_ptr(), bytes_ptr);
+        assert_eq!(tr.lut().entries().as_ptr(), entries_ptr);
+
+        assert!(!tr.advance_with_policy(1.30, MotionPolicy::normal()));
+        assert_eq!(tr.lut().bytes().as_ptr(), bytes_ptr);
+        assert_eq!(tr.lut().entries().as_ptr(), entries_ptr);
+        assert_eq!(tr.lut().bytes(), ThemeLut::from_palette(&dark).bytes());
+
+        tr.snap_to(&light);
+        assert_eq!(tr.lut().bytes().as_ptr(), bytes_ptr);
+        assert_eq!(tr.lut().bytes(), ThemeLut::from_palette(&light).bytes());
     }
 }

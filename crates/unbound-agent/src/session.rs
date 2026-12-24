@@ -232,6 +232,9 @@ impl<'a, A: Application> AgentSession<'a, A> {
 
     /// 以固定步长推进指定时长。
     pub fn advance_seconds(&mut self, seconds: f32) {
+        if !seconds.is_finite() || seconds <= 0.0 || !self.dt.is_finite() || self.dt <= 0.0 {
+            return;
+        }
         let steps = (seconds / self.dt).round().max(0.0) as usize;
         self.advance_frames(steps);
     }
@@ -597,12 +600,15 @@ impl<'a, A: Application> AgentSession<'a, A> {
     /// 查找选项节点。
     fn find_option(&self, combobox: u64, option: &str) -> Option<u64> {
         let view = self.view();
+        let mut query = NodeQuery::any().name(option).limit(1);
         for role in crate::query::OPTION_ROLES {
-            let query = NodeQuery::any().role(role).name(option);
+            query.role = Some(role);
             // 先在下拉框子树内找；浮层挂在别处时再全局找。
-            if let Some(id) = view.query(&query.clone().within(combobox)).first() {
+            query.within = Some(combobox);
+            if let Some(id) = view.query(&query).first() {
                 return Some(*id);
             }
+            query.within = None;
             if let Some(id) = view.query(&query).first() {
                 return Some(*id);
             }
@@ -741,19 +747,20 @@ impl<'a, A: Application> AgentSession<'a, A> {
                 hits.is_empty()
             }
             WaitCondition::NodeState { node, predicates } => {
-                *observed = usize::from(view.node(*node).is_some());
                 let Some(target) = view.node(*node) else {
+                    *observed = 0;
                     return false;
                 };
+                *observed = 1;
                 predicates
                     .iter()
                     .all(|predicate| predicate.matches(target, *node == view.focus()))
             }
             WaitCondition::Settled => false,
             WaitCondition::TextVisible { text } => {
-                let hits = view.query(&NodeQuery::any().name_contains(text.clone()));
-                *observed = hits.len();
-                !hits.is_empty()
+                let count = view.count_label_contains(text);
+                *observed = count;
+                count > 0
             }
         }
     }
@@ -766,11 +773,10 @@ impl<'a, A: Application> AgentSession<'a, A> {
         let view = self.view();
         match assertion {
             Assertion::Exists { query } => {
-                let hits = view.query(query);
-                if hits.is_empty() {
-                    Err(self.failure(assertion, None, "at least one matching node", "none", None))
-                } else {
+                if view.exists(query) {
                     Ok(())
+                } else {
+                    Err(self.failure(assertion, None, "at least one matching node", "none", None))
                 }
             }
             Assertion::Absent { query } => {
