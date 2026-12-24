@@ -1642,13 +1642,30 @@ impl<A: Application> AppRuntime<A> {
         next_side: DevToolsDockSide,
         viewport: Vec2,
     ) {
-        let was_docked = self.inspector.devtools().dock.is_docked();
+        let prev_side = self.inspector.devtools().dock;
+        let was_docked = prev_side.is_docked();
+        let captured_focus = if was_docked {
+            self.focus
+                .focused()
+                .filter(|&fid| is_devtools_focus_id(fid))
+        } else {
+            self.devtools_undocked_focus.focused()
+        };
+        let handoff = unbound_devtools::plan_dock_shell_focus_handoff(
+            prev_side.into(),
+            next_side.into(),
+            captured_focus,
+            DEVTOOLS_PANEL_FOCUS_ID,
+            unbound_devtools::DockShellFocusPolicy::ResetToContainerOnWindowChange,
+        );
+
         self.inspector
             .devtools_mut()
             .apply_action(DevToolsAction::SetDockSide(next_side), viewport);
+        self.inspector.devtools_mut().last_dock_focus_handoff = Some(handoff);
         let now_docked = self.inspector.devtools().dock.is_docked();
 
-        if was_docked == now_docked {
+        if !handoff.crossed_window_boundary {
             self.sync_devtools_overlay_session();
             return;
         }
@@ -1681,7 +1698,7 @@ impl<A: Application> AppRuntime<A> {
         self.devtools_undocked_focus.clear_traps();
 
         if was_docked && !now_docked {
-            // 停靠 → 独立窗：若宿主焦点位于 DevTools 域则先失焦，再将独立窗焦点原子移交至面板容器。
+            // 停靠 → 独立窗：若宿主焦点位于 DevTools 域则先失焦，再将独立窗焦点原子移交至目标焦点。
             if self.focus.focused().is_some_and(is_devtools_focus_id) {
                 let _ = self.focus.blur();
                 self.sync_focus_context();
@@ -1689,14 +1706,14 @@ impl<A: Application> AppRuntime<A> {
             self.devtools_docked_focused_rect = None;
             let _ = self.devtools_undocked_focus.set_window_active(true);
             self.devtools_undocked_focus
-                .request_focus(DEVTOOLS_PANEL_FOCUS_ID, FocusCause::Programmatic);
+                .request_focus(handoff.target_focus, FocusCause::Programmatic);
         } else {
-            // 独立窗 → 停靠：清空独立窗焦点与焦点树，再将停靠态焦点原子移交至面板容器。
+            // 独立窗 → 停靠：清空独立窗焦点与焦点树，再将停靠态焦点原子移交至目标焦点。
             let _ = self.devtools_undocked_focus.blur();
             self.devtools_undocked_focus_tree.clear();
             self.devtools_undocked_focused_rect = None;
             self.focus
-                .request_focus(DEVTOOLS_PANEL_FOCUS_ID, FocusCause::Programmatic);
+                .request_focus(handoff.target_focus, FocusCause::Programmatic);
             self.sync_focus_context();
         }
         self.sync_devtools_focus_mirrors();

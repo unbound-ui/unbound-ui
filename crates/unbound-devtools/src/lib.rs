@@ -571,6 +571,37 @@ pub enum DevToolsDockSide {
     Undocked,
 }
 
+pub use unbound_widgets::{
+    DockShellConfig, DockShellDesc, DockShellFocusHandoff, DockShellFocusPolicy, DockShellLayout,
+    DockShellMode, DockShellState, DockShellTransition, emit_dock_shell_chrome,
+    plan_dock_shell_focus_handoff,
+};
+
+/// 面向 DevTools 与其它工具面板复用的停靠/独立窗复合容器别名（默认原地托管 [`DevToolsState`]）。
+pub type DevToolsDockShell<T = DevToolsState> = unbound_widgets::DockShellState<T>;
+
+impl From<DevToolsDockSide> for DockShellMode {
+    fn from(side: DevToolsDockSide) -> Self {
+        match side {
+            DevToolsDockSide::Right => Self::Right,
+            DevToolsDockSide::Bottom => Self::Bottom,
+            DevToolsDockSide::Left => Self::Left,
+            DevToolsDockSide::Undocked => Self::Undocked,
+        }
+    }
+}
+
+impl From<DockShellMode> for DevToolsDockSide {
+    fn from(mode: DockShellMode) -> Self {
+        match mode {
+            DockShellMode::Right => Self::Right,
+            DockShellMode::Bottom => Self::Bottom,
+            DockShellMode::Left => Self::Left,
+            DockShellMode::Undocked => Self::Undocked,
+        }
+    }
+}
+
 impl DevToolsDockSide {
     /// 全部四态停靠模式，按 Chrome DevTools 停靠菜单顺序排列。
     pub const ALL: [Self; 4] = [Self::Undocked, Self::Left, Self::Bottom, Self::Right];
@@ -5532,6 +5563,8 @@ pub struct DevToolsState {
     pub perf_zoom: f32,
     /// 底栏响应式 [`unbound_widgets::StatusBarState`] 状态（管理 `+N` 溢出 Popover 与悬停项）。
     pub status_bar: unbound_widgets::StatusBarState,
+    /// 最近一次通过 [`DockShellMode`] / `DevToolsDockShell` 执行停靠↔独立窗切换的焦点移交回执。
+    pub last_dock_focus_handoff: Option<DockShellFocusHandoff>,
 }
 
 impl Default for DevToolsState {
@@ -5633,6 +5666,7 @@ impl DevToolsState {
             last_cleared_overrides: None,
             perf_zoom: 1.0,
             status_bar: unbound_widgets::StatusBarState::default(),
+            last_dock_focus_handoff: None,
         }
     }
 
@@ -5921,6 +5955,19 @@ impl DevToolsState {
             }
             DevToolsDockSide::Undocked => Rect::new(0.0, 0.0, vw, vh),
         }
+    }
+
+    /// 将当前停靠模式与记忆尺寸投影为通用 [`DockShellLayout`] 布局快照。
+    #[must_use]
+    pub fn dock_shell_layout(&self, viewport: Vec2) -> DockShellLayout {
+        let mut shell = DockShellState::new(self.dock.into(), DEVTOOLS_PANEL_FOCUS_ID, ())
+            .with_config(DockShellConfig {
+                min_side_size: DEVTOOLS_MIN_RIGHT_WIDTH,
+                min_bottom_size: DEVTOOLS_MIN_BOTTOM_HEIGHT,
+                ..DockShellConfig::default()
+            });
+        shell.set_active_panel_size(self.panel_size);
+        shell.compute_layout(viewport)
     }
 
     /// 构造树区滚动容器描述符（显式声明 [`ScrollPersistence::Ephemeral`]）。
@@ -9652,5 +9699,66 @@ mod tests {
             state.normalized_open_panels(),
             vec![DevToolsPanel::Elements]
         );
+    }
+
+    #[test]
+    fn devtools_dock_shell_preserves_state_across_three_modes() {
+        use crate::{
+            DEVTOOLS_PANEL_FOCUS_ID, DEVTOOLS_SEARCH_FOCUS_ID, DevToolsDockShell,
+            DockShellFocusPolicy, DockShellMode, DockShellState,
+        };
+
+        let vp = Vec2::new(1440.0, 900.0);
+        let mut inner = DevToolsState::new();
+        inner.open = true;
+        inner.active_panel = DevToolsPanel::Console;
+        inner.active_tab = DevToolsTab::EventsAndHealth;
+        inner.selected_key = Some(0xABCD);
+        inner.search_edit.set_text("drawer_node");
+        inner.style_filter_edit.set_text("padding");
+
+        let mut shell: DevToolsDockShell =
+            DockShellState::new(DockShellMode::Right, DEVTOOLS_PANEL_FOCUS_ID, inner)
+                .with_focus_policy(DockShellFocusPolicy::ResetToContainerOnWindowChange);
+
+        let right_layout = shell.compute_layout(vp);
+        assert_eq!(right_layout.mode, DockShellMode::Right);
+        assert!(right_layout.shell_rect.size.x > 0.0);
+        assert!(right_layout.host_content_rect.size.x < vp.x);
+
+        // Right -> Bottom：保持搜索框精确焦点与全部内部业务状态
+        let t_bottom = shell.transition_mode(DockShellMode::Bottom, Some(DEVTOOLS_SEARCH_FOCUS_ID));
+        assert!(!t_bottom.focus_handoff.crossed_window_boundary);
+        assert_eq!(
+            t_bottom.focus_handoff.target_focus,
+            DEVTOOLS_SEARCH_FOCUS_ID
+        );
+        assert_eq!(shell.content.active_panel, DevToolsPanel::Console);
+        assert_eq!(shell.content.active_tab, DevToolsTab::EventsAndHealth);
+        assert_eq!(shell.content.selected_key, Some(0xABCD));
+        assert_eq!(shell.content.search_edit.text(), "drawer_node");
+        assert_eq!(shell.content.style_filter_edit.text(), "padding");
+
+        // Bottom -> Undocked：跨窗口边界移交至容器根焦点，同时记录原控件焦点并完整保留内部状态
+        let t_undocked =
+            shell.transition_mode(DockShellMode::Undocked, Some(DEVTOOLS_SEARCH_FOCUS_ID));
+        assert!(t_undocked.focus_handoff.crossed_window_boundary);
+        assert_eq!(
+            t_undocked.focus_handoff.previous_control_focus,
+            Some(DEVTOOLS_SEARCH_FOCUS_ID)
+        );
+        assert_eq!(
+            t_undocked.focus_handoff.target_focus,
+            DEVTOOLS_PANEL_FOCUS_ID
+        );
+        assert_eq!(shell.content.search_edit.text(), "drawer_node");
+        assert_eq!(shell.content.selected_key, Some(0xABCD));
+
+        // 校验 DevToolsState::dock_shell_layout 与 DevToolsDockSide 转换往返
+        shell.content.dock = DevToolsDockSide::from(shell.mode);
+        assert_eq!(shell.content.dock, DevToolsDockSide::Undocked);
+        let undocked_layout = shell.content.dock_shell_layout(Vec2::new(960.0, 640.0));
+        assert_eq!(undocked_layout.resize_handle_rect, Rect::ZERO);
+        assert_eq!(undocked_layout.shell_rect.size, Vec2::new(960.0, 640.0));
     }
 }

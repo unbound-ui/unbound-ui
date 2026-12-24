@@ -38,6 +38,7 @@ fn main() {
         "control_behavior",
         "dag_table",
         "diff",
+        "dock_shell",
         "docking_overlay",
         "drag_hud",
         "draw_list",

@@ -23,6 +23,7 @@ pub mod column_header_bar;
 pub mod control_behavior;
 pub mod dag_table;
 pub mod diff;
+pub mod dock_shell;
 pub mod docking_overlay;
 pub mod drag_hud;
 pub mod draw_list;
@@ -1384,6 +1385,14 @@ pub use descriptions::{
 pub use divider::{DividerDesc, DividerOrientation, DividerTokens, emit_divider};
 pub use dock::{
     DockNode, DockPane, DockTab, DockTokens, DockTree, DockZone, emit_dock_pane, emit_dock_tab,
+};
+pub use dock_shell::{
+    DOCK_SHELL_DEFAULT_BOTTOM_SIZE, DOCK_SHELL_DEFAULT_SIDE_SIZE, DOCK_SHELL_MAX_VIEWPORT_RATIO,
+    DOCK_SHELL_MIN_BOTTOM_SIZE, DOCK_SHELL_MIN_SIDE_SIZE, DOCK_SHELL_RESIZE_HANDLE_THICKNESS,
+    DOCK_SHELL_UNDOCKED_DEFAULT_SIZE, DOCK_SHELL_WIDE_BREAKPOINT, DockShellConfig, DockShellDesc,
+    DockShellFocusHandoff, DockShellFocusPolicy, DockShellLayout, DockShellMode, DockShellState,
+    DockShellTransition, dock_shell_resize_handle_node, dock_shell_root_node,
+    emit_dock_shell_chrome, plan_dock_shell_focus_handoff,
 };
 pub use docking_overlay::{
     ALLOWED_FILL_ALPHA, BLOCKED_FILL_ALPHA, DRAG_PROXY_DEFAULT_HEIGHT, DockDragProxy, DockDropKind,
