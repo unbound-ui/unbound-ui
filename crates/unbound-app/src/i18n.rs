@@ -1,5 +1,4 @@
 //! 国际化、区域格式设置与 RTL 书写方向支持（S5.5）。
-//! lang-allow: i18n 词条与区域格式数据，中文是翻译内容本身
 //!
 //! 提供引擎级原生多语言与本地化支持：
 //! - [`Locale`]：标准常用语言预设（默认 `English` `en-US` 与 `简体中文` `zh-CN` 等）。
@@ -7,6 +6,16 @@
 //! - 全局与上下文级绑定：支持通过 [`global_locale`] / [`set_global_locale`] 或 `AppContext::i18n` 在声明式视图与自举外壳中无缝读取当前激活语言。
 
 use rustc_hash::FxHashMap;
+
+#[expect(
+    dead_code,
+    reason = "generated i18n catalog exposes keys used across multiple modules"
+)]
+pub(crate) mod app_strings {
+    include!(concat!(env!("OUT_DIR"), "/i18n_generated.rs"));
+}
+
+pub(crate) use app_strings::AppDialogStrings;
 
 pub use unbound_i18n::{
     AUTO_LOCALE_TAG, LayoutDirection, Locale, LocalizedText, format_number, global_locale,
@@ -159,16 +168,27 @@ impl I18nBundle {
                 .is_some_and(|m| m.contains_key(key))
     }
 
-    /// 按 `key` 查找原始消息模板，依次回退至 `fallback` 与 `key` 本身。
+    /// 按 `key` 探测当前激活区域或回退区域中的原始消息模板（缺失时返回 `None`，不触发缺失键守卫）。
     #[must_use]
-    pub fn t<'a>(&'a self, key: &'a str) -> &'a str {
+    pub(crate) fn lookup(&self, key: &str) -> Option<&str> {
         if let Some(val) = self.tables.get(&self.active).and_then(|m| m.get(key)) {
-            return val.as_str();
+            return Some(val.as_str());
         }
         if let Some(val) = self.tables.get(&self.fallback).and_then(|m| m.get(key)) {
-            return val.as_str();
+            return Some(val.as_str());
         }
-        key
+        None
+    }
+
+    /// 按 `key` 查找原始消息模板；若当前激活区域与回退区域均未命中，则委托
+    /// [`unbound_i18n::handle_missing_key`] 按全局 [`unbound_i18n::MissingKeyPolicy`] 处理，
+    /// 确保缺失键在严格模式/测试门禁下不可静默逃逸。
+    #[must_use]
+    pub fn t<'a>(&'a self, key: &'a str) -> &'a str {
+        if let Some(val) = self.lookup(key) {
+            return val;
+        }
+        unbound_i18n::handle_missing_key("I18nBundle", &self.active, key) // ui-copy-ok: diagnostic catalog name for missing-key guard
     }
 
     /// 查找 `key` 并使用 `args` 替换 `{name}` 或 `{{name}}`（i18next 兼容）占位符。
@@ -331,6 +351,22 @@ pub(crate) mod test_support {
             set_global_locale(self.previous);
         }
     }
+
+    static MISSING_KEY_POLICY_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    /// 串行化修改全局 [`unbound_i18n::MissingKeyPolicy`] 的测试锁，防止并行测试竞态。
+    pub(crate) struct MissingKeyPolicyGuardLock {
+        _lock: MutexGuard<'static, ()>,
+    }
+
+    impl MissingKeyPolicyGuardLock {
+        pub(crate) fn acquire() -> Self {
+            let lock = MISSING_KEY_POLICY_TEST_LOCK
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            Self { _lock: lock }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -346,7 +382,7 @@ mod tests {
 
         let mut bundle = I18nBundle::new("en-US");
         bundle.register_locale("en-US", &[("greeting", "Hello, {name}!"), ("save", "Save")]);
-        bundle.register_locale("zh-CN", &[("greeting", "你好，{name}！")]);
+        bundle.register_locale("zh-CN", &[("greeting", "你好，{name}！")]); // lang-ok: zh-CN i18n test assertion
 
         assert_eq!(bundle.direction(), LayoutDirection::Ltr);
         assert_eq!(
@@ -359,7 +395,7 @@ mod tests {
         bundle.set_locale("zh-CN");
         assert_eq!(
             bundle.format("greeting", &[("name", "Alice")]),
-            "你好，Alice！"
+            "你好，Alice！" // lang-ok: zh-CN i18n test assertion
         );
         assert_eq!(bundle.t("save"), "Save"); // 回退到 en-US
         assert_eq!(bundle.format_date(2026, 11, 13), "2026/11/13");
@@ -416,7 +452,7 @@ mod tests {
             ),
         );
         bundle.set_locale_enum(Locale::ZhCn);
-        assert_eq!(bundle.format_date(2026, 11, 13), "2026年11月13日 星期五");
+        assert_eq!(bundle.format_date(2026, 11, 13), "2026年11月13日 星期五"); // lang-ok: zh-CN i18n test assertion
 
         // FollowAppLanguage + LocalizedMedium 不含星期名。
         let medium_settings = crate::date_time::DateTimeFormatSettings {
@@ -431,7 +467,7 @@ mod tests {
                 crate::date_time::SystemDateTimeFormat::from_locale(Locale::EnUs),
             ),
         );
-        assert_eq!(bundle.format_date(2026, 11, 13), "2026年11月13日");
+        assert_eq!(bundle.format_date(2026, 11, 13), "2026年11月13日"); // lang-ok: zh-CN i18n test assertion
     }
 
     #[test]
@@ -439,10 +475,10 @@ mod tests {
         let _locale_guard = test_support::GlobalLocaleGuard::acquire();
         let mut bundle = I18nBundle::with_locale(Locale::EnUs);
         bundle.register_bilingual(&[
-            ("items.zero", "No items selected", "未选中任何项"),
-            ("items.one", "1 item selected", "已选中 1 项"),
-            ("items.other", "{count} items selected", "已选中 {count} 项"),
-            ("nav:home", "Home", "首页"),
+            ("items.zero", "No items selected", "未选中任何项"), // lang-ok: zh-CN i18n test assertion
+            ("items.one", "1 item selected", "已选中 1 项"), // lang-ok: zh-CN i18n test assertion
+            ("items.other", "{count} items selected", "已选中 {count} 项"), // lang-ok: zh-CN i18n test assertion
+            ("nav:home", "Home", "首页"), // lang-ok: zh-CN i18n test assertion
         ]);
 
         assert_eq!(bundle.format_plural("items", 0), "No items selected");
@@ -452,9 +488,9 @@ mod tests {
 
         bundle.set_locale_enum(Locale::ZhCn);
         assert_eq!(bundle.active_locale_enum(), Locale::ZhCn);
-        assert_eq!(bundle.format_plural("items", 0), "未选中任何项");
-        assert_eq!(bundle.format_plural("items", 5), "已选中 5 项");
-        assert_eq!(bundle.t_ns("nav", "home"), "首页");
+        assert_eq!(bundle.format_plural("items", 0), "未选中任何项"); // lang-ok: zh-CN i18n test assertion
+        assert_eq!(bundle.format_plural("items", 5), "已选中 5 项"); // lang-ok: zh-CN i18n test assertion
+        assert_eq!(bundle.t_ns("nav", "home"), "首页"); // lang-ok: zh-CN i18n test assertion
     }
 
     #[test]
@@ -505,13 +541,13 @@ mod tests {
 
         // 稳定标签与名称
         assert_eq!(Locale::ZhTw.tag(), "zh-TW");
-        assert_eq!(Locale::ZhTw.native_name(), "繁體中文");
-        assert_eq!(Locale::ZhTw.short_label(), "繁中");
+        assert_eq!(Locale::ZhTw.native_name(), "繁體中文"); // lang-ok: zh-CN i18n test assertion
+        assert_eq!(Locale::ZhTw.short_label(), "繁中"); // lang-ok: zh-CN i18n test assertion
         assert_eq!(Locale::JaJp.tag(), "ja-JP");
-        assert_eq!(Locale::JaJp.native_name(), "日本語");
+        assert_eq!(Locale::JaJp.native_name(), "日本語"); // lang-ok: zh-CN i18n test assertion
         assert_eq!(Locale::JaJp.short_label(), "JA");
         assert_eq!(Locale::KoKr.tag(), "ko-KR");
-        assert_eq!(Locale::KoKr.native_name(), "한국어");
+        assert_eq!(Locale::KoKr.native_name(), "한국어"); // lang-ok: ko-KR locale test assertion
         assert_eq!(Locale::KoKr.short_label(), "KO");
 
         // 全局语言切换支持全部 5 语种
@@ -633,11 +669,11 @@ mod tests {
         );
         assert_eq!(
             unbound_widgets::BuiltinWidgetLabels::for_locale(Locale::ZhCn).cancel,
-            "取消"
+            "取消" // lang-ok: zh-CN i18n test assertion
         );
         assert_eq!(
             unbound_widgets::WindowCaptionLabels::for_locale(Locale::ZhCn).close,
-            "关闭窗口"
+            "关闭窗口" // lang-ok: zh-CN i18n test assertion
         );
 
         let tb = unbound_widgets::TitleBarDesc::new("Demo");
@@ -649,13 +685,13 @@ mod tests {
         assert!(!cb.has_custom_labels());
         let cb_loc = cb.with_locale(Locale::JaJp);
         assert!(cb_loc.has_custom_labels());
-        assert_eq!(cb_loc.label, "コピー");
+        assert_eq!(cb_loc.label, "コピー"); // lang-ok: ja-JP locale test assertion
 
         let sf = unbound_widgets::SchemaFormDesc::new(unbound_math::Rect::ZERO, Vec::new());
         assert!(!sf.has_custom_inheritance_labels());
         let sf_loc = sf.with_locale(Locale::ZhCn);
         assert!(sf_loc.has_custom_inheritance_labels());
-        assert_eq!(sf_loc.inheritance_labels.overridden, "已覆写");
+        assert_eq!(sf_loc.inheritance_labels.overridden, "已覆写"); // lang-ok: zh-CN i18n test assertion
 
         let pf = unbound_widgets::PerfStatusBarItemDesc::new(
             unbound_widgets::PerformanceSnapshot::default(),
@@ -676,7 +712,7 @@ mod tests {
         assert!(!pc.has_custom_actions());
         let pc_loc = pc.with_locale(Locale::KoKr);
         assert!(pc_loc.has_custom_actions());
-        assert_eq!(pc_loc.cancel_label, "취소");
+        assert_eq!(pc_loc.cancel_label, "취소"); // lang-ok: ko-KR locale test assertion
     }
 
     #[test]
@@ -799,5 +835,58 @@ mod tests {
             );
             assert!(formatted.contains(".png, .jpg"));
         }
+    }
+
+    #[test]
+    fn i18n_bundle_missing_key_honors_policy_and_records_count() {
+        let _policy_lock = test_support::MissingKeyPolicyGuardLock::acquire();
+
+        let mut bundle = I18nBundle::with_locale(Locale::ZhCn);
+        bundle.register_locale("en-US", &[("greeting", "Hello, {name}!")]);
+
+        // Hit via fallback under StrictMissingKeyGuard::enter() must not panic or increment count.
+        let before = unbound_i18n::missing_key_count();
+        {
+            let _strict = unbound_i18n::StrictMissingKeyGuard::enter();
+            assert_eq!(bundle.t("greeting"), "Hello, {name}!");
+            assert_eq!(bundle.format("greeting", &[("name", "Bob")]), "Hello, Bob!");
+            assert_eq!(bundle.lookup("missing.probe"), None);
+        }
+        assert_eq!(unbound_i18n::missing_key_count(), before);
+
+        // FallbackToKey returns key and increments missing_key_count.
+        {
+            let _guard = unbound_i18n::StrictMissingKeyGuard::with_policy(
+                unbound_i18n::MissingKeyPolicy::FallbackToKey,
+            );
+            assert_eq!(bundle.t("toast.missing.key"), "toast.missing.key");
+        }
+        assert!(unbound_i18n::missing_key_count() > before);
+
+        // FallbackToPlaceholder returns MISSING_KEY_PLACEHOLDER and increments count.
+        let before_placeholder = unbound_i18n::missing_key_count();
+        {
+            let _guard = unbound_i18n::StrictMissingKeyGuard::with_policy(
+                unbound_i18n::MissingKeyPolicy::FallbackToPlaceholder,
+            );
+            assert_eq!(
+                bundle.t("toast.missing.key"),
+                unbound_i18n::MISSING_KEY_PLACEHOLDER
+            );
+            assert_eq!(
+                bundle.t_ns("nav", "missing.item"),
+                unbound_i18n::MISSING_KEY_PLACEHOLDER
+            );
+        }
+        assert!(unbound_i18n::missing_key_count() >= before_placeholder + 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "toast.missing.strict_key")]
+    fn i18n_bundle_t_panics_on_missing_key_under_strict_guard() {
+        let _policy_lock = test_support::MissingKeyPolicyGuardLock::acquire();
+        let _strict = unbound_i18n::StrictMissingKeyGuard::enter();
+        let bundle = I18nBundle::with_locale(Locale::EnUs);
+        let _ = bundle.t("toast.missing.strict_key");
     }
 }

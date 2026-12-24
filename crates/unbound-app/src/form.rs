@@ -1,4 +1,3 @@
-//! lang-allow: 中文注释与文档
 //! 表单状态绑定系统：支持声明期绑定与运行时事件突变双向同步。
 
 use rustc_hash::{FxHashMap, FxHashSet};

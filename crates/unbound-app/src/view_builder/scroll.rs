@@ -1,4 +1,3 @@
-//! lang-allow: 中文注释与文档
 //! `ViewBuilder` 的 `scroll` 域方法实现。
 
 use crate::PendingWidget;

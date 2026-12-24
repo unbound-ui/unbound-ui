@@ -1,4 +1,3 @@
-//! lang-allow: 多语种日期时间格式单测断言与本地化示例
 //! 运行时日期与时间格式化门面、平台快照桥接及本地时区时间戳格式化 API。
 //!
 //! 职责边界（ADR-0130）：
@@ -405,19 +404,19 @@ mod tests {
         assert_eq!(ctx.format_date(date), "2026/12/16");
         assert_eq!(
             ctx.format_time(time, SecondsOverride::FollowPreference),
-            "下午2:30:05"
+            "下午2:30:05" // lang-ok: zh-CN date_time test assertion
         );
         assert_eq!(
             ctx.format_time(time, SecondsOverride::ForceHide),
-            "下午2:30"
+            "下午2:30" // lang-ok: zh-CN date_time test assertion
         );
         assert_eq!(
             format_rfc3339_local("2026-12-16T14:30:05", SecondsOverride::FollowPreference),
-            Some("2026/12/16 下午2:30:05".to_owned())
+            Some("2026/12/16 下午2:30:05".to_owned()) // lang-ok: zh-CN date_time test assertion
         );
         assert_eq!(
             ctx.format_rfc3339_local("2026-12-16T14:30:05", SecondsOverride::ForceHide),
-            Some("2026/12/16 下午2:30".to_owned())
+            Some("2026/12/16 下午2:30".to_owned()) // lang-ok: zh-CN date_time test assertion
         );
     }
 }

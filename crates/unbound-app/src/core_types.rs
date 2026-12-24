@@ -1,4 +1,3 @@
-//! lang-allow: 中文注释与文档
 //! 核心应用基础类型、事件枚举、键派生原语与共享滚动/纹理配置。
 
 use crate::AppContext;

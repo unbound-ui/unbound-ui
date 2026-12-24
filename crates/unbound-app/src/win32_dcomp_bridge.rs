@@ -1,4 +1,3 @@
-//! lang-allow: 中文注释与文档
 //! `unbound-platform` 与 `unbound-gpu` 之间的 Win32 DirectComposition (`Win32DComp`) 薄桥接层。
 //!
 //! 职责：

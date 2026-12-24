@@ -1,4 +1,3 @@
-//! lang-allow: 中文注释与文档
 //! `ViewBuilder` 的 `overlay` 域方法实现。
 
 use crate::ContextMenuSpec;
@@ -411,7 +410,7 @@ impl<'a> ViewBuilder<'a> {
     /// 集中保存与恢复父节点、基准深度、树深度、工具提示层标记、归属作用域与延迟重排区间。
     #[expect(
         clippy::too_many_arguments,
-        reason = "浮层宿主上下文接缝需同时传入键值、容器描述、深度与延迟布局标志"
+        reason = "overlay host context seam requires key, container desc, depth, and deferred layout flag"
     )]
     #[track_caller]
     pub(crate) fn with_overlay_host_context(

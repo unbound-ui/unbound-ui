@@ -1719,8 +1719,10 @@ fn resolve_display_name(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            let translated = i18n.t(i18n_key).trim();
-            if translated != i18n_key && !translated.is_empty() {
+            if let Some(translated) = i18n.lookup(i18n_key).map(str::trim)
+                && translated != i18n_key
+                && !translated.is_empty()
+            {
                 return Some(truncate_label(translated, MAX_NODE_LABEL_CHARS));
             }
         }
@@ -4105,5 +4107,36 @@ mod tests {
         assert!(!overlays.stack().contains(FOREGROUND_MENU_KEY));
         assert!(overlays.stack().contains(INSPECTOR_OVERLAY_KEY));
         assert!(!overlays.has_tooltip_blocking_overlay(Some(42), |_, _| false));
+    }
+
+    #[test]
+    fn resolve_display_name_probes_missing_i18n_key_without_triggering_strict_guard() {
+        let _policy_lock = crate::i18n::test_support::MissingKeyPolicyGuardLock::acquire();
+        let _strict = unbound_i18n::StrictMissingKeyGuard::enter();
+        let before = unbound_i18n::missing_key_count();
+
+        let i18n = I18nBundle::new("en-US");
+        let meta = NodeDebugMeta {
+            i18n_key: Some(std::borrow::Cow::Borrowed("inspector.missing.key")),
+            display_name: Some(std::borrow::Cow::Borrowed("Fallback Display Name")),
+            ..NodeDebugMeta::default()
+        };
+
+        let resolved = resolve_display_name(Some(&meta), None, Some("Raw Text"), &i18n);
+        assert_eq!(resolved.as_deref(), Some("Fallback Display Name"));
+        assert_eq!(unbound_i18n::missing_key_count(), before);
+
+        let mut populated = I18nBundle::new("en-US");
+        populated.register_locale("en-US", &[("inspector.known.key", "Resolved Label")]);
+        let known_meta = NodeDebugMeta {
+            i18n_key: Some(std::borrow::Cow::Borrowed("inspector.known.key")),
+            display_name: Some(std::borrow::Cow::Borrowed("Fallback Display Name")),
+            ..NodeDebugMeta::default()
+        };
+        assert_eq!(
+            resolve_display_name(Some(&known_meta), None, None, &populated).as_deref(),
+            Some("Resolved Label")
+        );
+        assert_eq!(unbound_i18n::missing_key_count(), before);
     }
 }

@@ -1,4 +1,3 @@
-//! lang-allow: 中文注释与文档
 //! 应用上下文（`AppContext`）核心状态容器与域能力句柄入口。
 
 mod assets;

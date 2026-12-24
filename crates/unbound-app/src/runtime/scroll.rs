@@ -1,4 +1,3 @@
-//! lang-allow: 中文注释与文档
 //! `AppRuntime` 的 `scroll` 域实现。
 
 use crate::AppEvent;

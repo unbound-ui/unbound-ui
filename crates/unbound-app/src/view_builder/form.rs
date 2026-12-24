@@ -1,4 +1,3 @@
-//! lang-allow: 中文注释与文档
 //! `ViewBuilder` 表单绑定域方法实现（为后续并行工单 `[4/6]` 双向代际同步预留正交边界）。
 
 use crate::KeyDiscriminator;

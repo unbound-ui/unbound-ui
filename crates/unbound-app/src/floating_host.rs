@@ -1,4 +1,3 @@
-//! lang-allow: 中文注释与文档
 //! 幽灵窗（`Ghost`）与悬浮置顶浮岛（`FloatingIsland`）的宿主状态机与规格构建器（ADR 0039）。
 //!
 //! 与 [`unbound_platform::PopupHostRegistry`] 严格分工：
