@@ -7,7 +7,7 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_input::{
-    CommandId, CommandRegistry, ConflictSeverity, CursorKind, EffectiveBinding, HitRegion,
+    CommandId, CommandRegistry, CommandSource, ConflictSeverity, CursorKind, EffectiveBinding, HitRegion,
     InputChord, InputKey, InputSequence, KeyDisplayDialect, KeymapOverrides, ShortcutConflict,
     ShortcutDisplaySpec, TriggerPhase, detect_conflicts, is_forbidden_global_left_click,
 };
@@ -1226,6 +1226,361 @@ where
     out
 }
 
+
+/// 视口聚焦快捷键语义上下文常量。
+pub const VIEWPORT_SHORTCUT_CONTEXT: &str = "Viewport";
+
+/// 可组合快捷键作用域的语义分类。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ShortcutScopeKind {
+    /// 全局兜底作用域（对应 `context = None`）。
+    Global,
+    /// 外部或内置 2D/3D 视口聚焦作用域（对应 `"Viewport"`）。
+    Viewport,
+    /// 命名编辑器面板作用域（如 `"SceneHierarchy"`、`"Inspector"`、`"AssetBrowser"`）。
+    Panel(String),
+    /// 文本编辑态作用域（对应 `TextInput`，启用裸字符隔离）。
+    TextInput,
+}
+
+impl ShortcutScopeKind {
+    /// 创建命名面板作用域分类。
+    #[must_use]
+    pub fn panel(name: impl Into<String>) -> Self {
+        Self::Panel(name.into())
+    }
+
+    /// 转换为 [`unbound_input::ShortcutContextStack`] 使用的上下文名称。
+    #[must_use]
+    pub fn context_name(&self) -> Option<&str> {
+        match self {
+            Self::Global => None,
+            Self::Viewport => Some(VIEWPORT_SHORTCUT_CONTEXT),
+            Self::Panel(name) => Some(name.as_str()),
+            Self::TextInput => Some(unbound_input::commands::builtin_contexts::TEXT_INPUT),
+        }
+    }
+
+    /// 判断该作用域分类是否代表文本编辑占用态。
+    #[must_use]
+    pub fn is_text_input(&self) -> bool {
+        matches!(self, Self::TextInput)
+            || matches!(
+                self,
+                Self::Panel(name)
+                    if matches!(
+                        name.as_str(),
+                        "TextInput" | "TextArea" | "CodeEditor" | "RichEditBox"
+                    )
+            )
+    }
+}
+
+/// 单层可组合快捷键作用域描述。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortcutScope {
+    /// 作用域语义分类。
+    pub kind: ShortcutScopeKind,
+    /// 可选目标组件节点 ID（用于多实例精确路由）。
+    pub target_node: Option<u64>,
+    /// 是否在命中本层时屏蔽裸字符快捷键（[`ShortcutScopeKind::TextInput`] 默认开启）。
+    pub isolate_plain_keys: bool,
+}
+
+impl ShortcutScope {
+    /// 构造全局作用域。
+    #[must_use]
+    pub const fn global() -> Self {
+        Self {
+            kind: ShortcutScopeKind::Global,
+            target_node: None,
+            isolate_plain_keys: false,
+        }
+    }
+
+    /// 构造视口聚焦作用域。
+    #[must_use]
+    pub const fn viewport(target_node: Option<u64>) -> Self {
+        Self {
+            kind: ShortcutScopeKind::Viewport,
+            target_node,
+            isolate_plain_keys: false,
+        }
+    }
+
+    /// 构造命名面板作用域。
+    #[must_use]
+    pub fn panel(name: impl Into<String>, target_node: Option<u64>) -> Self {
+        let kind = ShortcutScopeKind::panel(name);
+        let isolate_plain_keys = kind.is_text_input();
+        Self {
+            kind,
+            target_node,
+            isolate_plain_keys,
+        }
+    }
+
+    /// 构造文本输入占用作用域（默认屏蔽全局/面板裸单键快捷键）。
+    #[must_use]
+    pub const fn text_input(target_node: Option<u64>) -> Self {
+        Self {
+            kind: ShortcutScopeKind::TextInput,
+            target_node,
+            isolate_plain_keys: true,
+        }
+    }
+
+    /// 显式配置该作用域是否屏蔽裸字符快捷键。
+    #[must_use]
+    pub const fn with_isolate_plain_keys(mut self, isolate: bool) -> Self {
+        self.isolate_plain_keys = isolate;
+        self
+    }
+
+    /// 返回该作用域对应的上下文名称（全局作用域返回 `None`）。
+    #[must_use]
+    pub fn context_name(&self) -> Option<&str> {
+        self.kind.context_name()
+    }
+}
+
+/// 绑定到指定 [`ShortcutScopeKind`] 的单条快捷键条目。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortcutScopeBinding {
+    /// 命令唯一标识。
+    pub command_id: CommandId,
+    /// 命令可读标题（用于冲突报告）。
+    pub title: String,
+    /// 触发输入序列（单和弦或多步序列）。
+    pub sequence: InputSequence,
+    /// 触发时机。
+    pub phase: TriggerPhase,
+    /// 归属作用域。
+    pub scope: ShortcutScopeKind,
+}
+
+impl ShortcutScopeBinding {
+    /// 创建单和弦按下触发的作用域快捷键绑定。
+    #[must_use]
+    pub fn new(
+        command_id: impl Into<CommandId>,
+        title: impl Into<String>,
+        chord: InputChord,
+        scope: ShortcutScopeKind,
+    ) -> Self {
+        Self {
+            command_id: command_id.into(),
+            title: title.into(),
+            sequence: InputSequence::single(chord),
+            phase: TriggerPhase::Press,
+            scope,
+        }
+    }
+
+    /// 使用多步输入序列与自定义触发时机创建绑定。
+    #[must_use]
+    pub fn with_sequence(
+        command_id: impl Into<CommandId>,
+        title: impl Into<String>,
+        sequence: InputSequence,
+        phase: TriggerPhase,
+        scope: ShortcutScopeKind,
+    ) -> Self {
+        Self {
+            command_id: command_id.into(),
+            title: title.into(),
+            sequence,
+            phase,
+            scope,
+        }
+    }
+
+    /// 转换为底层 [`EffectiveBinding`] 供冲突检测器消费。
+    #[must_use]
+    pub fn to_effective_binding(&self) -> EffectiveBinding {
+        EffectiveBinding {
+            command_id: self.command_id.clone(),
+            title: self.title.clone(),
+            group: "Editor".to_owned(),
+            sequence: Some(self.sequence.clone()),
+            phase: self.phase,
+            context: self.scope.context_name().map(str::to_owned),
+            overridden: false,
+            source: CommandSource::Host,
+        }
+    }
+}
+
+/// 快捷键作用域仲裁结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShortcutDispatchOutcome {
+    /// 成功命中命令并返回对应作用域及目标节点。
+    Triggered {
+        /// 命中的命令 ID。
+        command_id: CommandId,
+        /// 命中的作用域分类。
+        matched_scope: ShortcutScopeKind,
+        /// 命中的目标组件节点 ID（若存在）。
+        target_node: Option<u64>,
+    },
+    /// 当前处于文本编辑态或 IME 预编辑态，裸单键字符被隔离放行给文本输入。
+    BlockedByTextInput {
+        /// 被隔离的原始输入和弦。
+        chord: InputChord,
+    },
+    /// 无匹配绑定。
+    Unmatched,
+}
+
+/// 可组合的快捷键作用域栈（由外向内存储，仲裁时按栈顶优先由内向外冒泡）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShortcutScopeStack {
+    scopes: Vec<ShortcutScope>,
+    ime_preedit_active: bool,
+}
+
+impl ShortcutScopeStack {
+    /// 创建空的作用域栈。
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 压入一层作用域。
+    pub fn push(&mut self, scope: ShortcutScope) {
+        self.scopes.push(scope);
+    }
+
+    /// 弹出栈顶作用域。
+    pub fn pop(&mut self) -> Option<ShortcutScope> {
+        self.scopes.pop()
+    }
+
+    /// 清空全部作用域并重置 IME 预编辑状态。
+    pub fn clear(&mut self) {
+        self.scopes.clear();
+        self.ime_preedit_active = false;
+    }
+
+    /// 链式压入作用域，便于在声明式或测试代码中组合构建。
+    #[must_use]
+    pub fn with_scope(mut self, scope: ShortcutScope) -> Self {
+        self.push(scope);
+        self
+    }
+
+    /// 设置当前是否处于 IME 组合预编辑态。
+    pub fn set_ime_preedit_active(&mut self, active: bool) {
+        self.ime_preedit_active = active;
+    }
+
+    /// 查询当前是否处于 IME 组合预编辑态。
+    #[must_use]
+    pub const fn is_ime_preedit_active(&self) -> bool {
+        self.ime_preedit_active
+    }
+
+    /// 返回当前作用域切片（由外向内）。
+    #[must_use]
+    pub fn scopes(&self) -> &[ShortcutScope] {
+        &self.scopes
+    }
+
+    /// 导出底层 [`unbound_input::ShortcutContextStack`]，供底层引擎无缝复用。
+    #[must_use]
+    pub fn to_context_stack(&self) -> unbound_input::ShortcutContextStack {
+        let mut stack = unbound_input::ShortcutContextStack::new();
+        for scope in &self.scopes {
+            if let Some(ctx) = scope.context_name() {
+                stack.push(ctx, scope.target_node);
+            }
+        }
+        stack
+    }
+
+    /// 查询当前作用域栈是否处于文本编辑占用态。
+    #[must_use]
+    pub fn is_text_input_active(&self) -> bool {
+        self.scopes
+            .iter()
+            .rev()
+            .any(|s| s.isolate_plain_keys || s.kind.is_text_input())
+    }
+
+    /// 判断给定输入和弦在当前作用域栈下是否应被文本输入隔离。
+    #[must_use]
+    pub fn should_block_for_text_input(&self, chord: InputChord) -> bool {
+        let mut ctx_stack = self.to_context_stack();
+        if self.is_text_input_active() && !ctx_stack.is_text_input_active() {
+            ctx_stack.push(unbound_input::commands::builtin_contexts::TEXT_INPUT, None);
+        }
+        unbound_input::should_isolate_for_text_input(chord, self.ime_preedit_active, &ctx_stack)
+    }
+
+    /// 按栈顶优先规则仲裁单和弦快捷键。
+    #[must_use]
+    pub fn resolve_chord(
+        &self,
+        chord: InputChord,
+        phase: TriggerPhase,
+        bindings: &[ShortcutScopeBinding],
+    ) -> ShortcutDispatchOutcome {
+        if self.should_block_for_text_input(chord) {
+            return ShortcutDispatchOutcome::BlockedByTextInput { chord };
+        }
+
+        let target_seq = InputSequence::single(chord);
+
+        for scope in self.scopes.iter().rev() {
+            if scope.kind == ShortcutScopeKind::Global {
+                continue;
+            }
+            if let Some(hit) = bindings
+                .iter()
+                .find(|b| b.scope == scope.kind && b.phase == phase && b.sequence == target_seq)
+            {
+                return ShortcutDispatchOutcome::Triggered {
+                    command_id: hit.command_id.clone(),
+                    matched_scope: scope.kind.clone(),
+                    target_node: scope.target_node,
+                };
+            }
+        }
+
+        let fallback_target = self.scopes.iter().rev().find_map(|s| s.target_node);
+        if let Some(hit) = bindings.iter().find(|b| {
+            b.scope == ShortcutScopeKind::Global && b.phase == phase && b.sequence == target_seq
+        }) {
+            return ShortcutDispatchOutcome::Triggered {
+                command_id: hit.command_id.clone(),
+                matched_scope: ShortcutScopeKind::Global,
+                target_node: fallback_target,
+            };
+        }
+
+        ShortcutDispatchOutcome::Unmatched
+    }
+
+    /// 检测候选作用域绑定与既有绑定集合之间的分级冲突。
+    #[must_use]
+    pub fn detect_conflicts(
+        candidate: &ShortcutScopeBinding,
+        existing: &[ShortcutScopeBinding],
+    ) -> Vec<ShortcutConflict> {
+        let effective: Vec<EffectiveBinding> = existing
+            .iter()
+            .map(ShortcutScopeBinding::to_effective_binding)
+            .collect();
+        detect_conflicts(
+            &candidate.command_id,
+            &candidate.sequence,
+            candidate.phase,
+            candidate.scope.context_name(),
+            &effective,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1497,5 +1852,123 @@ mod tests {
             }),
             "transparent_surface=true must not emit opaque outer panel surface"
         );
+    }
+    fn editor_scope_bindings() -> Vec<ShortcutScopeBinding> {
+        vec![
+            ShortcutScopeBinding::new(
+                "editor.global.focus_selected",
+                "Focus Selected",
+                InputChord::character('f'),
+                ShortcutScopeKind::Global,
+            ),
+            ShortcutScopeBinding::new(
+                "editor.global.save",
+                "Save Scene",
+                InputChord::character('s').with_ctrl(),
+                ShortcutScopeKind::Global,
+            ),
+            ShortcutScopeBinding::new(
+                "editor.viewport.translate",
+                "Translate Gizmo",
+                InputChord::character('w'),
+                ShortcutScopeKind::Viewport,
+            ),
+            ShortcutScopeBinding::new(
+                "editor.viewport.delete",
+                "Delete In Viewport",
+                InputChord::character('x'),
+                ShortcutScopeKind::Viewport,
+            ),
+            ShortcutScopeBinding::new(
+                "editor.hierarchy.delete",
+                "Delete In Hierarchy",
+                InputChord::character('x'),
+                ShortcutScopeKind::panel("SceneHierarchy"),
+            ),
+            ShortcutScopeBinding::new(
+                "editor.inspector.delete",
+                "Delete Property Override",
+                InputChord::character('x'),
+                ShortcutScopeKind::panel("Inspector"),
+            ),
+        ]
+    }
+
+    #[test]
+    fn shortcut_scope_text_input_blocks_global_single_keys_but_allows_ctrl_chords() {
+        let bindings = editor_scope_bindings();
+        let stack = ShortcutScopeStack::new()
+            .with_scope(ShortcutScope::viewport(Some(10)))
+            .with_scope(ShortcutScope::text_input(Some(99)));
+
+        assert_eq!(
+            stack.resolve_chord(InputChord::character('f'), TriggerPhase::Press, &bindings),
+            ShortcutDispatchOutcome::BlockedByTextInput {
+                chord: InputChord::character('f'),
+            }
+        );
+        assert_eq!(
+            stack.resolve_chord(InputChord::character('w'), TriggerPhase::Press, &bindings),
+            ShortcutDispatchOutcome::BlockedByTextInput {
+                chord: InputChord::character('w'),
+            }
+        );
+        assert_eq!(
+            stack.resolve_chord(
+                InputChord::character('s').with_ctrl(),
+                TriggerPhase::Press,
+                &bindings,
+            ),
+            ShortcutDispatchOutcome::Triggered {
+                command_id: CommandId::new("editor.global.save"),
+                matched_scope: ShortcutScopeKind::Global,
+                target_node: Some(99),
+            }
+        );
+    }
+
+    #[test]
+    fn shortcut_scope_panel_stack_resolves_top_first_and_detects_conflicts() {
+        let bindings = editor_scope_bindings();
+        let mut stack = ShortcutScopeStack::new()
+            .with_scope(ShortcutScope::viewport(Some(10)))
+            .with_scope(ShortcutScope::panel("SceneHierarchy", Some(20)));
+
+        assert_eq!(
+            stack.resolve_chord(InputChord::character('x'), TriggerPhase::Press, &bindings),
+            ShortcutDispatchOutcome::Triggered {
+                command_id: CommandId::new("editor.hierarchy.delete"),
+                matched_scope: ShortcutScopeKind::panel("SceneHierarchy"),
+                target_node: Some(20),
+            }
+        );
+
+        stack.push(ShortcutScope::panel("Inspector", Some(30)));
+        assert_eq!(
+            stack.resolve_chord(InputChord::character('x'), TriggerPhase::Press, &bindings),
+            ShortcutDispatchOutcome::Triggered {
+                command_id: CommandId::new("editor.inspector.delete"),
+                matched_scope: ShortcutScopeKind::panel("Inspector"),
+                target_node: Some(30),
+            }
+        );
+
+        let disjoint = ShortcutScopeBinding::new(
+            "editor.assets.delete",
+            "Delete Asset",
+            InputChord::character('x'),
+            ShortcutScopeKind::panel("AssetBrowser"),
+        );
+        assert!(ShortcutScopeStack::detect_conflicts(&disjoint, &bindings).is_empty());
+
+        let duplicate = ShortcutScopeBinding::new(
+            "editor.hierarchy.cut",
+            "Cut Hierarchy Node",
+            InputChord::character('x'),
+            ShortcutScopeKind::panel("SceneHierarchy"),
+        );
+        let conflicts = ShortcutScopeStack::detect_conflicts(&duplicate, &bindings);
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].severity, ConflictSeverity::Hard);
     }
 }

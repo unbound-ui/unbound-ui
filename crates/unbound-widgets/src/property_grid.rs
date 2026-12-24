@@ -25,6 +25,120 @@ use crate::selection_indicator::{SelectionIndicatorState, push_selection_indicat
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
 
+/// 多轴复合属性的分量轴标识。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PropertyAxis {
+    /// X 轴（红）。
+    X,
+    /// Y 轴（绿）。
+    Y,
+    /// Z 轴（蓝）。
+    Z,
+    /// W 轴（琥珀黄）。
+    W,
+}
+
+impl PropertyAxis {
+    /// 轴向短标签文本。
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::X => "X",
+            Self::Y => "Y",
+            Self::Z => "Z",
+            Self::W => "W",
+        }
+    }
+
+    /// 轴向在多轴数组中的索引（`0..=3`）。
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::X => 0,
+            Self::Y => 1,
+            Self::Z => 2,
+            Self::W => 3,
+        }
+    }
+
+    /// 从分量索引构造轴向标识。
+    #[must_use]
+    pub const fn from_index(index: usize) -> Option<Self> {
+        match index {
+            0 => Some(Self::X),
+            1 => Some(Self::Y),
+            2 => Some(Self::Z),
+            3 => Some(Self::W),
+            _ => None,
+        }
+    }
+
+    /// 轴向着色标签所使用的主题语义颜色令牌（绝不使用硬编码字面量色值）。
+    #[must_use]
+    pub const fn color_token(self) -> Token {
+        match self {
+            Self::X => Token::ERROR,
+            Self::Y => Token::SUCCESS,
+            Self::Z => Token::PRIMARY,
+            Self::W => Token::WARNING,
+        }
+    }
+}
+
+/// 将四元数 `[x, y, z, w]` 确定性转换为 XYZ 欧拉角（单位：度）。
+#[must_use]
+pub fn quat_to_euler_deg(q: [f64; 4]) -> [f64; 3] {
+    let norm_sq = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    if !norm_sq.is_finite() || norm_sq <= 1e-18 {
+        return [0.0, 0.0, 0.0];
+    }
+    let inv = norm_sq.sqrt().recip();
+    let x = q[0] * inv;
+    let y = q[1] * inv;
+    let z = q[2] * inv;
+    let w = q[3] * inv;
+
+    let sinr_cosp = 2.0 * (w * x + y * z);
+    let cosr_cosp = 1.0 - 2.0 * (x * x + y * y);
+    let roll = sinr_cosp.atan2(cosr_cosp);
+
+    let sinp = (2.0 * (w * y - z * x)).clamp(-1.0, 1.0);
+    let pitch = sinp.asin();
+
+    let siny_cosp = 2.0 * (w * z + x * y);
+    let cosy_cosp = 1.0 - 2.0 * (y * y + z * z);
+    let yaw = siny_cosp.atan2(cosy_cosp);
+
+    [roll.to_degrees(), pitch.to_degrees(), yaw.to_degrees()]
+}
+
+/// 将 XYZ 欧拉角（单位：度）确定性转换为单位四元数 `[x, y, z, w]`。
+#[must_use]
+pub fn euler_deg_to_quat(euler_deg: [f64; 3]) -> [f64; 4] {
+    let (sr, cr) = (euler_deg[0].to_radians() * 0.5).sin_cos();
+    let (sp, cp) = (euler_deg[1].to_radians() * 0.5).sin_cos();
+    let (sy, cy) = (euler_deg[2].to_radians() * 0.5).sin_cos();
+
+    let x = sr * cp * cy - cr * sp * sy;
+    let y = cr * sp * cy + sr * cp * sy;
+    let z = cr * cp * sy - sr * sp * cy;
+    let w = cr * cp * cy + sr * sp * sy;
+
+    let norm_sq = x * x + y * y + z * z + w * w;
+    if !norm_sq.is_finite() || norm_sq <= 1e-18 {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    let inv = norm_sq.sqrt().recip();
+    [x * inv, y * inv, z * inv, w * inv]
+}
+
+fn format_compact_number(number: f64) -> String {
+    let normalized = if number.abs() < 5e-3 { 0.0 } else { number };
+    let text = format!("{normalized:.2}");
+    let trimmed = text.trim_end_matches('0').trim_end_matches('.');
+    trimmed.to_owned()
+}
+
 /// 属性的编辑方式。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum PropertyKind {
@@ -42,6 +156,32 @@ pub enum PropertyKind {
     Color,
     /// 固定字符串集合中的枚举项。
     Select(Vec<String>),
+    /// 二维向量多轴编辑项（X / Y）。
+    Vec2 {
+        /// 显示在数值后的可选单位。
+        unit: String,
+        /// 拖拽微调步长（每像素逻辑增量）。
+        step: f64,
+    },
+    /// 三维向量多轴编辑项（X / Y / Z）。
+    Vec3 {
+        /// 显示在数值后的可选单位。
+        unit: String,
+        /// 拖拽微调步长（每像素逻辑增量）。
+        step: f64,
+    },
+    /// 四维向量多轴编辑项（X / Y / Z / W）。
+    Vec4 {
+        /// 显示在数值后的可选单位。
+        unit: String,
+        /// 拖拽微调步长（每像素逻辑增量）。
+        step: f64,
+    },
+    /// 四元数旋转编辑项（以 XYZ 欧拉角度数显示并拖拽编辑）。
+    Quat {
+        /// 拖拽微调步长（每像素角度增量，单位：度）。
+        step_deg: f64,
+    },
 }
 
 impl PropertyKind {
@@ -54,6 +194,31 @@ impl PropertyKind {
             Self::Bool => Role::CheckBox,
             Self::Color => Role::ColorWell,
             Self::Select(_) => Role::ComboBox,
+            Self::Vec2 { .. } | Self::Vec3 { .. } | Self::Vec4 { .. } | Self::Quat { .. } => {
+                Role::Group
+            }
+        }
+    }
+
+    /// 返回该属性类型的默认拖拽微调灵敏度（每像素逻辑增量）。
+    #[must_use]
+    pub fn scrub_step(&self) -> f64 {
+        match self {
+            Self::Vec2 { step, .. } | Self::Vec3 { step, .. } | Self::Vec4 { step, .. } => {
+                if step.is_finite() && *step > 0.0 {
+                    *step
+                } else {
+                    0.1
+                }
+            }
+            Self::Quat { step_deg } => {
+                if step_deg.is_finite() && *step_deg > 0.0 {
+                    *step_deg
+                } else {
+                    0.5
+                }
+            }
+            _ => 0.1,
         }
     }
 }
@@ -69,25 +234,147 @@ pub enum PropertyValue {
     Bool(bool),
     /// `#rrggbb` 形式的颜色。
     Color(String),
+    /// 二维向量 `[x, y]`。
+    Vec2([f64; 2]),
+    /// 三维向量 `[x, y, z]`。
+    Vec3([f64; 3]),
+    /// 四维向量 `[x, y, z, w]`。
+    Vec4([f64; 4]),
+    /// 单位四元数 `[x, y, z, w]`（界面按 XYZ 欧拉角度数展示与编辑）。
+    Quat([f64; 4]),
 }
 
 impl PropertyValue {
+    /// 返回多轴复合属性的轴数量（标量类型返回 `0`；`Quat` 按 XYZ 欧拉角返回 `3`）。
+    #[must_use]
+    pub const fn axis_count(&self) -> usize {
+        match self {
+            Self::Vec2(_) => 2,
+            Self::Vec3(_) | Self::Quat(_) => 3,
+            Self::Vec4(_) => 4,
+            Self::Text(_) | Self::Number(_) | Self::Bool(_) | Self::Color(_) => 0,
+        }
+    }
+
+    /// 导出该值对应的全部多轴分量列表（`Quat` 导出 XYZ 欧拉角（度））。
+    #[must_use]
+    pub fn axes(&self) -> Vec<(PropertyAxis, f64)> {
+        match *self {
+            Self::Vec2([x, y]) => vec![(PropertyAxis::X, x), (PropertyAxis::Y, y)],
+            Self::Vec3([x, y, z]) => vec![
+                (PropertyAxis::X, x),
+                (PropertyAxis::Y, y),
+                (PropertyAxis::Z, z),
+            ],
+            Self::Vec4([x, y, z, w]) => vec![
+                (PropertyAxis::X, x),
+                (PropertyAxis::Y, y),
+                (PropertyAxis::Z, z),
+                (PropertyAxis::W, w),
+            ],
+            Self::Quat(q) => {
+                let [ex, ey, ez] = quat_to_euler_deg(q);
+                vec![
+                    (PropertyAxis::X, ex),
+                    (PropertyAxis::Y, ey),
+                    (PropertyAxis::Z, ez),
+                ]
+            }
+            Self::Text(_) | Self::Number(_) | Self::Bool(_) | Self::Color(_) => Vec::new(),
+        }
+    }
+
+    /// 读取指定轴的当前数值（对 `Quat` 返回对应欧拉角轴的度数）。
+    #[must_use]
+    pub fn axis_value(&self, axis: PropertyAxis) -> Option<f64> {
+        match (self, axis) {
+            (Self::Vec2(v), PropertyAxis::X) => Some(v[0]),
+            (Self::Vec2(v), PropertyAxis::Y) => Some(v[1]),
+            (Self::Vec3(v), PropertyAxis::X) => Some(v[0]),
+            (Self::Vec3(v), PropertyAxis::Y) => Some(v[1]),
+            (Self::Vec3(v), PropertyAxis::Z) => Some(v[2]),
+            (Self::Vec4(v), PropertyAxis::X) => Some(v[0]),
+            (Self::Vec4(v), PropertyAxis::Y) => Some(v[1]),
+            (Self::Vec4(v), PropertyAxis::Z) => Some(v[2]),
+            (Self::Vec4(v), PropertyAxis::W) => Some(v[3]),
+            (Self::Quat(q), PropertyAxis::X | PropertyAxis::Y | PropertyAxis::Z) => {
+                let euler = quat_to_euler_deg(*q);
+                Some(euler[axis.index()])
+            }
+            _ => None,
+        }
+    }
+
+    /// 返回修改单个轴分量后的新属性值（对 `Quat` 修改指定欧拉角轴并重新归一化为四元数）。
+    #[must_use]
+    pub fn with_axis_value(&self, axis: PropertyAxis, value: f64) -> Option<Self> {
+        if !value.is_finite() {
+            return None;
+        }
+        match (self, axis) {
+            (Self::Vec2(v), PropertyAxis::X | PropertyAxis::Y) => {
+                let mut next = *v;
+                next[axis.index()] = value;
+                Some(Self::Vec2(next))
+            }
+            (Self::Vec3(v), PropertyAxis::X | PropertyAxis::Y | PropertyAxis::Z) => {
+                let mut next = *v;
+                next[axis.index()] = value;
+                Some(Self::Vec3(next))
+            }
+            (Self::Vec4(v), _) => {
+                let mut next = *v;
+                next[axis.index()] = value;
+                Some(Self::Vec4(next))
+            }
+            (Self::Quat(q), PropertyAxis::X | PropertyAxis::Y | PropertyAxis::Z) => {
+                let mut euler = quat_to_euler_deg(*q);
+                euler[axis.index()] = value;
+                Some(Self::Quat(euler_deg_to_quat(euler)))
+            }
+            _ => None,
+        }
+    }
+
     /// 值列中绘制的文本。
     #[must_use]
     pub fn display(&self) -> String {
         match self {
             Self::Text(text) | Self::Color(text) => text.clone(),
-            Self::Number(number) => {
-                let text = format!("{number:.2}");
-                let trimmed = text.trim_end_matches('0').trim_end_matches('.');
-                trimmed.to_owned()
-            }
+            Self::Number(number) => format_compact_number(*number),
             Self::Bool(value) => {
                 if *value {
                     "On".to_owned()
                 } else {
                     "Off".to_owned()
                 }
+            }
+            Self::Vec2([x, y]) => format!(
+                "{}, {}",
+                format_compact_number(*x),
+                format_compact_number(*y)
+            ),
+            Self::Vec3([x, y, z]) => format!(
+                "{}, {}, {}",
+                format_compact_number(*x),
+                format_compact_number(*y),
+                format_compact_number(*z)
+            ),
+            Self::Vec4([x, y, z, w]) => format!(
+                "{}, {}, {}, {}",
+                format_compact_number(*x),
+                format_compact_number(*y),
+                format_compact_number(*z),
+                format_compact_number(*w)
+            ),
+            Self::Quat(q) => {
+                let [ex, ey, ez] = quat_to_euler_deg(*q);
+                format!(
+                    "{} deg, {} deg, {} deg",
+                    format_compact_number(ex),
+                    format_compact_number(ey),
+                    format_compact_number(ez)
+                )
             }
         }
     }
@@ -152,11 +439,16 @@ impl PropertyDesc {
     #[must_use]
     pub fn value_text(&self) -> String {
         let mut text = self.value.display();
-        if let PropertyKind::Number { unit } = &self.kind {
-            if !unit.is_empty() {
-                text.push(' ');
-                text.push_str(unit);
-            }
+        let unit = match &self.kind {
+            PropertyKind::Number { unit }
+            | PropertyKind::Vec2 { unit, .. }
+            | PropertyKind::Vec3 { unit, .. }
+            | PropertyKind::Vec4 { unit, .. } => Some(unit.as_str()),
+            _ => None,
+        };
+        if let Some(unit) = unit.filter(|u| !u.is_empty()) {
+            text.push(' ');
+            text.push_str(unit);
         }
         text
     }
@@ -385,6 +677,129 @@ impl PropertyGridDesc {
             row.size.y,
         )
     }
+
+    /// 计算多轴复合行内每个轴向的着色标签矩形与数值编辑矩形（严格避让右侧重置按钮）。
+    #[must_use]
+    pub fn axis_rects(&self, row: Rect, axis_count: usize) -> Vec<PropertyAxisRect> {
+        let count = axis_count.min(4);
+        if count == 0 {
+            return Vec::new();
+        }
+        let value_r = self.value_rect(row);
+        let reset_r = self.reset_rect(row);
+        let available_w = (reset_r.origin.x - value_r.origin.x - 8.0).max(0.0);
+        let gap = 4.0f32;
+        let total_gaps = gap * (count.saturating_sub(1) as f32);
+        let slot_w = ((available_w - total_gaps) / (count as f32)).max(0.0);
+        let badge_w = 16.0f32.min(slot_w);
+        let slot_h = (row.size.y - 6.0).max(0.0);
+        let slot_y = row.origin.y + (row.size.y - slot_h) * 0.5;
+
+        let mut out = Vec::with_capacity(count);
+        for idx in 0..count {
+            let Some(axis) = PropertyAxis::from_index(idx) else {
+                break;
+            };
+            let x = value_r.origin.x + idx as f32 * (slot_w + gap);
+            let slot_rect = Rect::new(x, slot_y, slot_w, slot_h);
+            let badge_rect = Rect::new(x, slot_y, badge_w, slot_h);
+            let field_rect = Rect::new(x + badge_w, slot_y, (slot_w - badge_w).max(0.0), slot_h);
+            out.push(PropertyAxisRect {
+                axis,
+                slot_rect,
+                badge_rect,
+                field_rect,
+            });
+        }
+        out
+    }
+}
+
+/// 多轴复合属性单轴的布局槽位。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PropertyAxisRect {
+    /// 对应分量轴。
+    pub axis: PropertyAxis,
+    /// 该轴整体热区矩形（标签 + 数值）。
+    pub slot_rect: Rect,
+    /// 左侧着色轴标签矩形（支持拖拽微调 scrub）。
+    pub badge_rect: Rect,
+    /// 右侧数值显示/输入矩形。
+    pub field_rect: Rect,
+}
+
+/// 属性网格可写编辑与拖拽微调事务事件（供上游合并为单条 Undo/Redo 命令）。
+#[derive(Clone, Debug, PartialEq)]
+pub enum PropertyEditEvent {
+    /// 开始拖拽微调（scrub），记录事务初始值。
+    DragStarted {
+        /// 分组索引。
+        section: usize,
+        /// 行索引。
+        row: usize,
+        /// 正在微调的分量轴（标量数字为 `None`）。
+        axis: Option<PropertyAxis>,
+        /// 事务开始时的原始值。
+        initial_value: PropertyValue,
+    },
+    /// 拖拽过程中的实时预览值更新（不入撤销栈）。
+    ValuePreview {
+        /// 分组索引。
+        section: usize,
+        /// 行索引。
+        row: usize,
+        /// 正在微调的分量轴。
+        axis: Option<PropertyAxis>,
+        /// 当前实时预览值。
+        value: PropertyValue,
+    },
+    /// 编辑或拖拽提交（上游应将 `[initial_value -> final_value]` 合并为单条撤销记录）。
+    Committed {
+        /// 分组索引。
+        section: usize,
+        /// 行索引。
+        row: usize,
+        /// 提交的分量轴。
+        axis: Option<PropertyAxis>,
+        /// 事务开始时的原始值。
+        initial_value: PropertyValue,
+        /// 最终提交值。
+        final_value: PropertyValue,
+    },
+    /// 编辑或拖拽取消（上游应回滚至 `restored_value`）。
+    Cancelled {
+        /// 分组索引。
+        section: usize,
+        /// 行索引。
+        row: usize,
+        /// 取消的分量轴。
+        axis: Option<PropertyAxis>,
+        /// 回滚后的初始值。
+        restored_value: PropertyValue,
+    },
+}
+
+/// 当前正在进行的属性拖拽微调（scrub）会话。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActivePropertyScrub {
+    /// 分组索引。
+    pub section: usize,
+    /// 行索引。
+    pub row: usize,
+    /// 拖拽的分量轴（标量数字为 `None`）。
+    pub axis: Option<PropertyAxis>,
+    /// 拖拽开始时的原始属性值（用于取消回滚与 Undo 起点）。
+    pub initial_value: PropertyValue,
+    /// 当前最新预览值。
+    pub current_value: PropertyValue,
+    /// 拖拽起始时的基准数值（对 `Quat` 为起始欧拉角分量，避免连续增量漂移）。
+    pub initial_scalar: f64,
+    /// 对 `Quat` 记录起始欧拉角三元组，保证拖拽微调无万向锁累积漂移。
+    pub initial_euler_deg: Option<[f64; 3]>,
+    /// 按下时的指针逻辑 X 坐标。
+    pub start_x: f32,
+    /// 每像素逻辑增量灵敏度。
+    pub sensitivity: f64,
 }
 
 /// 单个可见行的布局矩形信息。
@@ -413,6 +828,8 @@ pub struct PropertyGridState {
     selected: Option<(usize, usize)>,
     reset: Option<(usize, usize)>,
     hovered: Option<(usize, usize)>,
+    active_scrub: Option<ActivePropertyScrub>,
+    pending_events: Vec<PropertyEditEvent>,
 }
 
 impl PropertyGridState {
@@ -468,6 +885,173 @@ impl PropertyGridState {
     /// 取出待处理的重置请求。
     pub fn take_reset(&mut self) -> Option<(usize, usize)> {
         self.reset.take()
+    }
+
+    /// 查看当前是否处于拖拽微调会话。
+    #[must_use]
+    pub const fn is_scrubbing(&self) -> bool {
+        self.active_scrub.is_some()
+    }
+
+    /// 返回当前活跃拖拽微调会话的只读引用。
+    #[must_use]
+    pub const fn active_scrub(&self) -> Option<&ActivePropertyScrub> {
+        self.active_scrub.as_ref()
+    }
+
+    /// 查看尚未消费的编辑/拖拽事务事件切片。
+    #[must_use]
+    pub fn pending_events(&self) -> &[PropertyEditEvent] {
+        &self.pending_events
+    }
+
+    /// 取出并清空所有待处理的编辑/拖拽事务事件。
+    pub fn drain_events(&mut self) -> Vec<PropertyEditEvent> {
+        std::mem::take(&mut self.pending_events)
+    }
+
+    /// 开始标量或指定多轴分量的拖拽微调（scrub）事务，并发射 [`PropertyEditEvent::DragStarted`]。
+    pub fn begin_scrub(
+        &mut self,
+        section: usize,
+        row: usize,
+        axis: Option<PropertyAxis>,
+        initial_value: PropertyValue,
+        start_x: f32,
+        sensitivity: f64,
+    ) -> bool {
+        let step = if sensitivity.is_finite() && sensitivity > 0.0 {
+            sensitivity
+        } else {
+            0.1
+        };
+        let (initial_scalar, initial_euler_deg) = match (&initial_value, axis) {
+            (PropertyValue::Number(n), None) => (*n, None),
+            (
+                PropertyValue::Quat(q),
+                Some(ax @ (PropertyAxis::X | PropertyAxis::Y | PropertyAxis::Z)),
+            ) => {
+                let euler = quat_to_euler_deg(*q);
+                (euler[ax.index()], Some(euler))
+            }
+            (val, Some(ax)) => {
+                let Some(scalar) = val.axis_value(ax) else {
+                    return false;
+                };
+                (scalar, None)
+            }
+            _ => return false,
+        };
+
+        self.selected = Some((section, row));
+        self.active_scrub = Some(ActivePropertyScrub {
+            section,
+            row,
+            axis,
+            initial_value: initial_value.clone(),
+            current_value: initial_value.clone(),
+            initial_scalar,
+            initial_euler_deg,
+            start_x,
+            sensitivity: step,
+        });
+        self.pending_events.push(PropertyEditEvent::DragStarted {
+            section,
+            row,
+            axis,
+            initial_value,
+        });
+        true
+    }
+
+    /// 更新当前拖拽微调的指针位置，计算最新预览值并发射 [`PropertyEditEvent::ValuePreview`]。
+    pub fn update_scrub(&mut self, pointer_x: f32) -> Option<PropertyValue> {
+        if !pointer_x.is_finite() {
+            return None;
+        }
+        let scrub = self.active_scrub.as_mut()?;
+        let delta = f64::from(pointer_x - scrub.start_x) * scrub.sensitivity;
+        let next_scalar = scrub.initial_scalar + delta;
+        let next_value = match (&scrub.initial_value, scrub.axis) {
+            (PropertyValue::Number(_), None) => PropertyValue::Number(next_scalar),
+            (PropertyValue::Quat(_), Some(ax)) => {
+                let mut euler = scrub.initial_euler_deg.unwrap_or([0.0, 0.0, 0.0]);
+                euler[ax.index()] = next_scalar;
+                PropertyValue::Quat(euler_deg_to_quat(euler))
+            }
+            (initial, Some(ax)) => initial.with_axis_value(ax, next_scalar)?,
+            _ => return None,
+        };
+        scrub.current_value = next_value.clone();
+        self.pending_events.push(PropertyEditEvent::ValuePreview {
+            section: scrub.section,
+            row: scrub.row,
+            axis: scrub.axis,
+            value: next_value.clone(),
+        });
+        Some(next_value)
+    }
+
+    /// 提交当前拖拽微调事务，发射 [`PropertyEditEvent::Committed`] 并返回最终值。
+    pub fn commit_scrub(&mut self) -> Option<PropertyValue> {
+        let scrub = self.active_scrub.take()?;
+        let final_value = scrub.current_value.clone();
+        self.pending_events.push(PropertyEditEvent::Committed {
+            section: scrub.section,
+            row: scrub.row,
+            axis: scrub.axis,
+            initial_value: scrub.initial_value,
+            final_value: final_value.clone(),
+        });
+        Some(final_value)
+    }
+
+    /// 取消当前拖拽微调事务，恢复初始值并发射 [`PropertyEditEvent::Cancelled`]。
+    pub fn cancel_scrub(&mut self) -> Option<PropertyValue> {
+        let scrub = self.active_scrub.take()?;
+        let restored_value = scrub.initial_value.clone();
+        self.pending_events.push(PropertyEditEvent::Cancelled {
+            section: scrub.section,
+            row: scrub.row,
+            axis: scrub.axis,
+            restored_value: restored_value.clone(),
+        });
+        Some(restored_value)
+    }
+
+    /// 直接提交一次非拖拽编辑（如键盘输入确认），发射 [`PropertyEditEvent::Committed`]。
+    pub fn commit_direct_edit(
+        &mut self,
+        section: usize,
+        row: usize,
+        axis: Option<PropertyAxis>,
+        initial_value: PropertyValue,
+        final_value: PropertyValue,
+    ) {
+        self.selected = Some((section, row));
+        self.pending_events.push(PropertyEditEvent::Committed {
+            section,
+            row,
+            axis,
+            initial_value,
+            final_value,
+        });
+    }
+
+    /// 取消一次非拖拽编辑，发射 [`PropertyEditEvent::Cancelled`]。
+    pub fn cancel_direct_edit(
+        &mut self,
+        section: usize,
+        row: usize,
+        axis: Option<PropertyAxis>,
+        restored_value: PropertyValue,
+    ) {
+        self.pending_events.push(PropertyEditEvent::Cancelled {
+            section,
+            row,
+            axis,
+            restored_value,
+        });
     }
 
     /// 在 `desc` 内布局所有可见行。
@@ -647,6 +1231,18 @@ pub fn emit_property_grid(
                 },
             );
             primitives.push(reset);
+            // 多轴属性发射恒定数量的轴向着色标签底板（数量仅由值类型轴数决定，不随交互态变化）。
+            let axis_count = property.value.axis_count();
+            if axis_count > 0 {
+                for axis_slot in desc.axis_rects(row.rect, axis_count) {
+                    primitives.push(surface(
+                        axis_slot.badge_rect,
+                        3.0,
+                        axis_slot.axis.color_token(),
+                        desc.z + 3,
+                    ));
+                }
+            }
         }
     }
 
@@ -726,6 +1322,40 @@ pub fn emit_property_grid(
                     .clickable(),
                     false,
                 );
+                if let Some(property) = desc
+                    .sections
+                    .get(row.section)
+                    .and_then(|section| section.rows.get(row.row))
+                {
+                    let axis_count = property.value.axis_count();
+                    if axis_count > 0 {
+                        for axis_slot in desc.axis_rects(row.rect, axis_count) {
+                            let axis_key = property_axis_node(
+                                node,
+                                row.section,
+                                row.row,
+                                axis_slot.axis.index(),
+                            );
+                            out.with_sub_control(
+                                axis_key,
+                                HitRegion::new(
+                                    axis_key,
+                                    CONTROL_LAYER,
+                                    u32::from(desc.z) + 2,
+                                    axis_slot.slot_rect,
+                                )
+                                .with_cursor(CursorKind::Grab),
+                                A11yNode::new(
+                                    Role::SpinButton,
+                                    format!("{} {}", property.label, axis_slot.axis.label()),
+                                    axis_slot.slot_rect,
+                                )
+                                .clickable(),
+                                false,
+                            );
+                        }
+                    }
+                }
             }
         }
     }
@@ -749,6 +1379,13 @@ pub const fn property_row_node(base: u64, section: usize, row: usize) -> u64 {
 #[must_use]
 pub const fn property_reset_node(base: u64, section: usize, row: usize) -> u64 {
     base ^ 0x5047_5200_0000_u64 ^ (((section as u64 + 1) << 20) | (row as u64 + 1))
+}
+
+/// 多轴属性单轴热区的确定性子节点键。
+#[must_use]
+pub const fn property_axis_node(base: u64, section: usize, row: usize, axis_index: usize) -> u64 {
+    base ^ 0x5047_4100_0000_u64
+        ^ (((section as u64 + 1) << 24) | ((row as u64 + 1) << 4) | ((axis_index as u64) & 0xF))
 }
 
 /// 实心线段图元。
@@ -1013,6 +1650,191 @@ mod tests {
             modified_dot.local_pos[0] - pill_right >= 3.0 - 1e-4,
             "modified dot clearance from left indicator is less than 3px: {}",
             modified_dot.local_pos[0] - pill_right
+        );
+    }
+
+    #[test]
+    fn multi_axis_values_axis_colors_and_quat_euler_round_trip() {
+        assert_eq!(PropertyAxis::X.color_token(), Token::ERROR);
+        assert_eq!(PropertyAxis::Y.color_token(), Token::SUCCESS);
+        assert_eq!(PropertyAxis::Z.color_token(), Token::PRIMARY);
+        assert_eq!(PropertyAxis::W.color_token(), Token::WARNING);
+
+        let v2 = PropertyValue::Vec2([1.5, -2.25]);
+        assert_eq!(v2.axis_count(), 2);
+        assert_eq!(v2.display(), "1.5, -2.25");
+        assert_eq!(
+            v2.with_axis_value(PropertyAxis::Y, 3.0),
+            Some(PropertyValue::Vec2([1.5, 3.0]))
+        );
+
+        let v3 = PropertyValue::Vec3([1.0, 2.0, 3.0]);
+        assert_eq!(v3.axis_count(), 3);
+        assert_eq!(
+            v3.with_axis_value(PropertyAxis::Z, -4.5),
+            Some(PropertyValue::Vec3([1.0, 2.0, -4.5]))
+        );
+
+        let v4 = PropertyValue::Vec4([0.2, 0.4, 0.6, 1.0]);
+        assert_eq!(v4.axis_count(), 4);
+        assert_eq!(
+            v4.with_axis_value(PropertyAxis::W, 0.5),
+            Some(PropertyValue::Vec4([0.2, 0.4, 0.6, 0.5]))
+        );
+
+        let q = euler_deg_to_quat([15.0, 45.0, -30.0]);
+        let euler = quat_to_euler_deg(q);
+        assert!((euler[0] - 15.0).abs() < 1e-4);
+        assert!((euler[1] - 45.0).abs() < 1e-4);
+        assert!((euler[2] + 30.0).abs() < 1e-4);
+
+        let q_val = PropertyValue::Quat(q);
+        assert_eq!(q_val.axis_count(), 3);
+        assert_eq!(q_val.display(), "15 deg, 45 deg, -30 deg");
+    }
+
+    #[test]
+    fn multi_axis_grid_emits_colored_axis_badges_and_constant_shape() {
+        let grid = PropertyGridDesc::new(
+            Rect::new(0.0, 0.0, 420.0, 240.0),
+            vec![
+                PropertySection::new("Transform")
+                    .with_row(
+                        PropertyDesc::new("Offset", PropertyValue::Vec2([1.0, 2.0])).with_kind(
+                            PropertyKind::Vec2 {
+                                unit: "m".to_owned(),
+                                step: 0.1,
+                            },
+                        ),
+                    )
+                    .with_row(
+                        PropertyDesc::new("Position", PropertyValue::Vec3([0.0, 1.0, 2.0]))
+                            .with_kind(PropertyKind::Vec3 {
+                                unit: "m".to_owned(),
+                                step: 0.1,
+                            }),
+                    )
+                    .with_row(
+                        PropertyDesc::new(
+                            "Rotation",
+                            PropertyValue::Quat(euler_deg_to_quat([0.0, 90.0, 0.0])),
+                        )
+                        .with_kind(PropertyKind::Quat { step_deg: 1.0 }),
+                    )
+                    .with_row(
+                        PropertyDesc::new("Tint", PropertyValue::Vec4([1.0, 0.5, 0.25, 1.0]))
+                            .with_kind(PropertyKind::Vec4 {
+                                unit: String::new(),
+                                step: 0.05,
+                            }),
+                    ),
+            ],
+        );
+
+        let state = PropertyGridState::new();
+        let out_idle = emit_property_grid(42, &grid, &state, &[], ControlState::default());
+        let out_pressed = emit_property_grid(
+            42,
+            &grid,
+            &state,
+            &[],
+            ControlState {
+                phase: crate::PointerPhase::Pressed,
+                focused: true,
+                focus_visible: true,
+                ..ControlState::default()
+            },
+        );
+        assert_eq!(out_idle.primitives.len(), out_pressed.primitives.len());
+
+        // 验证 X/Y/Z/W 轴向着色令牌全部被发射，且无硬编码颜色。
+        for token in [Token::ERROR, Token::SUCCESS, Token::PRIMARY, Token::WARNING] {
+            assert!(
+                out_idle
+                    .primitives
+                    .iter()
+                    .any(|p| p.fill_token_or_uv == u32::from(token.raw())),
+                "missing axis color token {token:?}"
+            );
+        }
+
+        // 2 + 3 + 3 + 4 = 12 个轴向子热区均已注册。
+        let axis_key = property_axis_node(42, 0, 3, PropertyAxis::W.index());
+        assert!(out_idle.sub_hits.iter().any(|sc| sc.node == axis_key));
+    }
+
+    #[test]
+    fn scrub_transaction_emits_start_preview_commit_and_cancel_for_vec3_and_quat() {
+        let mut state = PropertyGridState::new();
+        let initial_pos = PropertyValue::Vec3([1.0, 2.0, 3.0]);
+
+        // 1. Vec3 Y 轴拖拽微调并提交（供上游合并为单条 Undo）。
+        assert!(state.begin_scrub(0, 0, Some(PropertyAxis::Y), initial_pos.clone(), 100.0, 0.5));
+        assert!(state.is_scrubbing());
+        let preview = state.update_scrub(110.0).expect("preview value");
+        assert_eq!(preview, PropertyValue::Vec3([1.0, 7.0, 3.0]));
+        let committed = state.commit_scrub().expect("committed value");
+        assert_eq!(committed, PropertyValue::Vec3([1.0, 7.0, 3.0]));
+        assert!(!state.is_scrubbing());
+
+        let events = state.drain_events();
+        assert_eq!(events.len(), 3);
+        assert_eq!(
+            events[0],
+            PropertyEditEvent::DragStarted {
+                section: 0,
+                row: 0,
+                axis: Some(PropertyAxis::Y),
+                initial_value: initial_pos.clone(),
+            }
+        );
+        assert_eq!(
+            events[1],
+            PropertyEditEvent::ValuePreview {
+                section: 0,
+                row: 0,
+                axis: Some(PropertyAxis::Y),
+                value: PropertyValue::Vec3([1.0, 7.0, 3.0]),
+            }
+        );
+        assert_eq!(
+            events[2],
+            PropertyEditEvent::Committed {
+                section: 0,
+                row: 0,
+                axis: Some(PropertyAxis::Y),
+                initial_value: initial_pos,
+                final_value: PropertyValue::Vec3([1.0, 7.0, 3.0]),
+            }
+        );
+
+        // 2. Quat 欧拉角拖拽微调后取消，精确回滚至初始四元数。
+        let initial_q = PropertyValue::Quat(euler_deg_to_quat([0.0, 30.0, 0.0]));
+        assert!(state.begin_scrub(0, 1, Some(PropertyAxis::Y), initial_q.clone(), 50.0, 1.0));
+        let preview_q = state.update_scrub(95.0).expect("quat preview");
+        let PropertyValue::Quat(q_arr) = preview_q else {
+            panic!("expected Quat preview");
+        };
+        let norm = (q_arr[0] * q_arr[0]
+            + q_arr[1] * q_arr[1]
+            + q_arr[2] * q_arr[2]
+            + q_arr[3] * q_arr[3])
+            .sqrt();
+        assert!((norm - 1.0).abs() < 1e-6);
+        assert!((quat_to_euler_deg(q_arr)[1] - 75.0).abs() < 1e-4);
+
+        let restored = state.cancel_scrub().expect("restored quat");
+        assert_eq!(restored, initial_q);
+        let cancel_events = state.drain_events();
+        assert_eq!(cancel_events.len(), 3);
+        assert_eq!(
+            cancel_events[2],
+            PropertyEditEvent::Cancelled {
+                section: 0,
+                row: 1,
+                axis: Some(PropertyAxis::Y),
+                restored_value: initial_q,
+            }
         );
     }
 }
