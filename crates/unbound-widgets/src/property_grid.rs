@@ -1341,7 +1341,7 @@ pub fn emit_property_grid(
                                     u32::from(desc.z) + 2,
                                     axis_slot.slot_rect,
                                 )
-                                .with_cursor(CursorKind::ResizeEastWest),
+                                .with_cursor(CursorKind::Grab),
                                 A11yNode::new(
                                     Role::SpinButton,
                                     format!("{} {}", property.label, axis_slot.axis.label()),
