@@ -343,6 +343,14 @@ pub struct TilePyramidCache {
     resident: FxHashMap<TileKey, u64>,
     /// 单调递增逻辑时钟，用于精确刻画 LRU 访问次序。
     clock: u64,
+    /// 复用的可见区待加载缓冲，避免每帧调度重复分配临时 `Vec`。
+    scratch_visible_loads: Vec<(f64, TileKey)>,
+    /// 复用的预取环待加载缓冲，避免每帧调度重复分配临时 `Vec`。
+    scratch_prefetch_loads: Vec<(f64, TileKey)>,
+    /// 复用的本帧受保护瓦片集合，避免每帧调度重复分配哈希表。
+    scratch_protected: FxHashSet<TileKey>,
+    /// 复用的淘汰候选排序缓冲，避免每帧淘汰扫描重复分配 `Vec`。
+    scratch_evict_candidates: Vec<(u64, TileKey)>,
 }
 
 impl TilePyramidCache {
@@ -361,6 +369,10 @@ impl TilePyramidCache {
             halo_px,
             resident: FxHashMap::default(),
             clock: 0,
+            scratch_visible_loads: Vec::new(),
+            scratch_prefetch_loads: Vec::new(),
+            scratch_protected: FxHashSet::default(),
+            scratch_evict_candidates: Vec::new(),
         }
     }
 
@@ -416,6 +428,10 @@ impl TilePyramidCache {
     pub fn clear(&mut self) {
         self.resident.clear();
         self.clock = 0;
+        self.scratch_visible_loads.clear();
+        self.scratch_prefetch_loads.clear();
+        self.scratch_protected.clear();
+        self.scratch_evict_candidates.clear();
     }
 
     /// 标记某个合法瓦片已驻留（若已存在则刷新其 LRU 热度）。
@@ -455,7 +471,8 @@ impl TilePyramidCache {
     ) -> TileSchedulePlan {
         let target_level = self.spec.select_level(zoom);
         if !self.spec.is_valid() || !viewport_world.is_finite() || viewport_world.is_empty() {
-            let evict_queue = self.collect_evictions(&FxHashSet::default());
+            self.scratch_protected.clear();
+            let evict_queue = self.collect_evictions();
             return TileSchedulePlan {
                 target_level,
                 draws: Vec::new(),
@@ -467,7 +484,8 @@ impl TilePyramidCache {
         let image_rect = self.spec.image_world_rect();
         let clipped = viewport_world.intersect(&image_rect);
         if clipped.is_empty() {
-            let evict_queue = self.collect_evictions(&FxHashSet::default());
+            self.scratch_protected.clear();
+            let evict_queue = self.collect_evictions();
             return TileSchedulePlan {
                 target_level,
                 draws: Vec::new(),
@@ -477,6 +495,8 @@ impl TilePyramidCache {
         }
 
         let (cols, rows) = self.spec.grid_size(target_level);
+        let max_col = cols.saturating_sub(1);
+        let max_row = rows.saturating_sub(1);
         let span = self.spec.tile_world_span(target_level);
 
         let min_x = f64::from(clipped.origin.x).max(0.0);
@@ -486,22 +506,23 @@ impl TilePyramidCache {
         let max_y = (f64::from(clipped.origin.y) + f64::from(clipped.size.y))
             .min(f64::from(self.spec.image_height));
 
-        let vis_x0 = ((min_x / span).floor().max(0.0) as u64).min(u64::from(cols - 1)) as u32;
-        let vis_y0 = ((min_y / span).floor().max(0.0) as u64).min(u64::from(rows - 1)) as u32;
+        let vis_x0 = ((min_x / span).floor().max(0.0) as u64).min(u64::from(max_col)) as u32;
+        let vis_y0 = ((min_y / span).floor().max(0.0) as u64).min(u64::from(max_row)) as u32;
         let vis_x1 = (((max_x / span).ceil().max(1.0) as u64).saturating_sub(1))
-            .min(u64::from(cols - 1))
+            .min(u64::from(max_col))
             .max(u64::from(vis_x0)) as u32;
         let vis_y1 = (((max_y / span).ceil().max(1.0) as u64).saturating_sub(1))
-            .min(u64::from(rows - 1))
+            .min(u64::from(max_row))
             .max(u64::from(vis_y0)) as u32;
 
-        let vp_center = viewport_world.center();
-        let vp_cx = f64::from(vp_center.x);
-        let vp_cy = f64::from(vp_center.y);
+        // 直接在 f64 空间计算视口中心，避免超大坐标下 `Rect::center()` 在 f32 中溢出。
+        let vp_cx = f64::from(viewport_world.origin.x) + f64::from(viewport_world.size.x) * 0.5;
+        let vp_cy = f64::from(viewport_world.origin.y) + f64::from(viewport_world.size.y) * 0.5;
 
         let mut draws = Vec::new();
-        let mut visible_loads: Vec<(f64, TileKey)> = Vec::new();
-        let mut protected: FxHashSet<TileKey> = FxHashSet::default();
+        self.scratch_visible_loads.clear();
+        self.scratch_prefetch_loads.clear();
+        self.scratch_protected.clear();
 
         // 1. 解析可见区瓦片：已驻留直接绘制，未驻留则向上回退最近已驻留祖先并加入高优加载队列。
         for y in vis_y0..=vis_y1 {
@@ -513,7 +534,7 @@ impl TilePyramidCache {
                 }
                 if self.resident.contains_key(&key) {
                     self.touch(key);
-                    protected.insert(key);
+                    self.scratch_protected.insert(key);
                     draws.push(ResolvedTileDraw {
                         target_world_rect: target_rect,
                         resident_key: key,
@@ -522,10 +543,10 @@ impl TilePyramidCache {
                     });
                 } else {
                     let dist_sq = rect_center_dist_sq(target_rect, vp_cx, vp_cy);
-                    visible_loads.push((dist_sq, key));
+                    self.scratch_visible_loads.push((dist_sq, key));
                     if let Some(ancestor) = self.find_resident_ancestor(key) {
                         self.touch(ancestor);
-                        protected.insert(ancestor);
+                        self.scratch_protected.insert(ancestor);
                         draws.push(ResolvedTileDraw {
                             target_world_rect: target_rect,
                             resident_key: ancestor,
@@ -538,12 +559,11 @@ impl TilePyramidCache {
         }
 
         // 2. 收集预取环中的未驻留瓦片（优先级低于可见区）。
-        let mut prefetch_loads: Vec<(f64, TileKey)> = Vec::new();
         if prefetch_ring > 0 {
             let pf_x0 = vis_x0.saturating_sub(prefetch_ring);
             let pf_y0 = vis_y0.saturating_sub(prefetch_ring);
-            let pf_x1 = vis_x1.saturating_add(prefetch_ring).min(cols - 1);
-            let pf_y1 = vis_y1.saturating_add(prefetch_ring).min(rows - 1);
+            let pf_x1 = vis_x1.saturating_add(prefetch_ring).min(max_col);
+            let pf_y1 = vis_y1.saturating_add(prefetch_ring).min(max_row);
 
             for y in pf_y0..=pf_y1 {
                 for x in pf_x0..=pf_x1 {
@@ -559,27 +579,29 @@ impl TilePyramidCache {
                         continue;
                     }
                     let dist_sq = rect_center_dist_sq(rect, vp_cx, vp_cy);
-                    prefetch_loads.push((dist_sq, key));
+                    self.scratch_prefetch_loads.push((dist_sq, key));
                 }
             }
         }
 
-        // 3. 稳定排序加载队列：可见区优先于预取环，组内按距视口中心升序，平局按坐标确定性打破。
+        // 3. 确定性排序加载队列：可见区优先于预取环，组内按距视口中心升序，平局按坐标确定性打破。
         let cmp_load = |a: &(f64, TileKey), b: &(f64, TileKey)| {
             a.0.total_cmp(&b.0)
                 .then_with(|| a.1.level.cmp(&b.1.level))
                 .then_with(|| a.1.y.cmp(&b.1.y))
                 .then_with(|| a.1.x.cmp(&b.1.x))
         };
-        visible_loads.sort_by(cmp_load);
-        prefetch_loads.sort_by(cmp_load);
+        self.scratch_visible_loads.sort_unstable_by(cmp_load);
+        self.scratch_prefetch_loads.sort_unstable_by(cmp_load);
 
-        let mut load_queue = Vec::with_capacity(visible_loads.len() + prefetch_loads.len());
-        load_queue.extend(visible_loads.into_iter().map(|(_, k)| k));
-        load_queue.extend(prefetch_loads.into_iter().map(|(_, k)| k));
+        let mut load_queue = Vec::with_capacity(
+            self.scratch_visible_loads.len() + self.scratch_prefetch_loads.len(),
+        );
+        load_queue.extend(self.scratch_visible_loads.iter().map(|&(_, k)| k));
+        load_queue.extend(self.scratch_prefetch_loads.iter().map(|&(_, k)| k));
 
         // 4. 超出驻留预算时按 LRU 收集可淘汰的冷瓦片（严格保护本帧绘制依赖）。
-        let evict_queue = self.collect_evictions(&protected);
+        let evict_queue = self.collect_evictions();
 
         TileSchedulePlan {
             target_level,
@@ -617,27 +639,33 @@ impl TilePyramidCache {
     }
 
     /// 根据当前预算与本帧受保护集合，按 LRU 顺序生成待淘汰冷瓦片列表。
-    fn collect_evictions(&self, protected: &FxHashSet<TileKey>) -> Vec<TileKey> {
+    fn collect_evictions(&mut self) -> Vec<TileKey> {
         let overflow = self.resident.len().saturating_sub(self.capacity);
         if overflow == 0 {
             return Vec::new();
         }
-        let mut candidates: Vec<(u64, TileKey)> = self
-            .resident
-            .iter()
-            .filter(|(key, _)| !protected.contains(key))
-            .map(|(&key, &tick)| (tick, key))
-            .collect();
-        candidates.sort_by(|a, b| {
+        self.scratch_evict_candidates.clear();
+        self.scratch_evict_candidates.extend(
+            self.resident
+                .iter()
+                .filter(|(key, _)| !self.scratch_protected.contains(key))
+                .map(|(&key, &tick)| (tick, key)),
+        );
+        let cmp_evict = |a: &(u64, TileKey), b: &(u64, TileKey)| {
             a.0.cmp(&b.0)
                 .then_with(|| a.1.level.cmp(&b.1.level))
                 .then_with(|| a.1.y.cmp(&b.1.y))
                 .then_with(|| a.1.x.cmp(&b.1.x))
-        });
-        candidates
-            .into_iter()
-            .take(overflow)
-            .map(|(_, key)| key)
+        };
+        if self.scratch_evict_candidates.len() > overflow {
+            self.scratch_evict_candidates
+                .select_nth_unstable_by(overflow - 1, cmp_evict);
+            self.scratch_evict_candidates.truncate(overflow);
+        }
+        self.scratch_evict_candidates.sort_unstable_by(cmp_evict);
+        self.scratch_evict_candidates
+            .iter()
+            .map(|&(_, key)| key)
             .collect()
     }
 }
@@ -1003,5 +1031,29 @@ mod tests {
         let outside_plan = cache.plan(Rect::new(5000.0, 5000.0, 500.0, 500.0), 1.0, 2);
         assert!(outside_plan.draws.is_empty());
         assert!(outside_plan.load_queue.is_empty());
+    }
+
+    /// 连续多帧复用内部 scratch 缓冲区不得残留上一帧的保护或加载状态，且超大视口坐标不溢出。
+    #[test]
+    fn repeated_plan_reuses_scratch_cleanly_and_handles_huge_viewport_coords() {
+        let spec = TilePyramidSpec::new(2048, 2048, 512);
+        let mut cache = TilePyramidCache::new(spec, 1);
+        let top_left = TileKey::new(0, 0, 0);
+        let bottom_right = TileKey::new(0, 3, 3);
+        cache.mark_resident(top_left);
+        cache.mark_resident(bottom_right);
+
+        // 第一帧保护 top_left，淘汰 bottom_right。
+        let p1 = cache.plan(Rect::new(0.0, 0.0, 400.0, 400.0), 1.0, 0);
+        assert_eq!(p1.evict_queue, vec![bottom_right]);
+
+        // 第二帧移到右下角，scratch_protected 必须已清空，不能继续保护 top_left。
+        let p2 = cache.plan(Rect::new(1600.0, 1600.0, 400.0, 400.0), 1.0, 0);
+        assert_eq!(p2.evict_queue, vec![top_left]);
+
+        // 超大坐标视口在 f64 中心计算下不会触发 f32 溢出。
+        let huge = cache.plan(Rect::new(1e30, 1e30, 1e30, 1e30), 1.0, 1);
+        assert!(huge.draws.is_empty());
+        assert!(huge.load_queue.is_empty());
     }
 }

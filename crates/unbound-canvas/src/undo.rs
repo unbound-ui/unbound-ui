@@ -19,8 +19,15 @@
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+use std::collections::VecDeque;
+
 use rustc_hash::FxHashMap;
 use unbound_math::Rect;
+
+#[inline]
+fn sanitize_timestamp(now: f64) -> f64 {
+    if now.is_finite() { now } else { 0.0 }
+}
 
 /// 两次文本编辑允许合并的最大时间间隔（秒）。
 pub const TEXT_COALESCE_WINDOW: f64 = 0.5;
@@ -86,11 +93,10 @@ impl Edit {
     /// 载荷字节数，供 KPI 断言使用。
     #[must_use]
     pub fn bytes(&self) -> usize {
-        core::mem::size_of::<Self>()
-            + match self {
-                Self::Text { before, after } => before.len() + after.len(),
-                _ => 0,
-            }
+        core::mem::size_of::<Self>().saturating_add(match self {
+            Self::Text { before, after } => before.len().saturating_add(after.len()),
+            _ => 0,
+        })
     }
 
     /// 若此编辑涉及特定实体，则返回其句柄。
@@ -188,7 +194,7 @@ impl Transaction {
 /// 撤销/重做历史栈。
 #[derive(Debug)]
 pub struct UndoStack {
-    past: Vec<Transaction>,
+    past: VecDeque<Transaction>,
     future: Vec<Transaction>,
     active: Option<Transaction>,
     limit: usize,
@@ -209,7 +215,7 @@ impl UndoStack {
     pub fn new(limit: usize) -> Self {
         assert!(limit > 0, "history limit must be positive");
         Self {
-            past: Vec::new(),
+            past: VecDeque::new(),
             future: Vec::new(),
             active: None,
             limit,
@@ -257,10 +263,13 @@ impl UndoStack {
     /// 从而确保被快捷键打断的拖拽仍能进入历史记录。
     ///
     pub fn begin(&mut self, kind: TransactionKind, label: &'static str, now: f64) {
+        let now = sanitize_timestamp(now);
         let mergeable = self.active.as_ref().is_some_and(|active| {
+            let dt = now - active.last_edit;
             active.kind == TransactionKind::Text
                 && kind == TransactionKind::Text
-                && now - active.last_edit <= TEXT_COALESCE_WINDOW
+                && dt.is_finite()
+                && (0.0..=TEXT_COALESCE_WINDOW).contains(&dt)
                 && !active.ends_on_boundary()
         });
         if mergeable {
@@ -270,21 +279,21 @@ impl UndoStack {
         self.active = Some(Transaction::new(label, kind, now));
     }
 
-    /// 记录几何变更；若未发生移动则返回 `false`。
+    /// 记录几何变更；若未发生移动或矩形含非有限值则返回 `false`。
     ///
     /// 拖拽期间对同一实体的重复调用会覆盖已记录的 `after` 矩形并保留原始 `before`，
     /// 因此 120 Hz 拖拽持续一秒也只产生单条记录。
     ///
     pub fn record_geometry(&mut self, id: u32, before: Rect, after: Rect, now: f64) -> bool {
-        if before == after {
+        if !before.is_finite() || !after.is_finite() || before == after {
             return false;
         }
         let Some(active) = &mut self.active else {
             return false;
         };
-        active.last_edit = now;
-        if let Some(slot) = active.geometry_slot.get(&id) {
-            if let Edit::Geometry { after: stored, .. } = &mut active.edits[*slot] {
+        active.last_edit = sanitize_timestamp(now);
+        if let Some(&slot) = active.geometry_slot.get(&id) {
+            if let Some(Edit::Geometry { after: stored, .. }) = active.edits.get_mut(slot) {
                 *stored = after;
             }
             return true;
@@ -309,7 +318,7 @@ impl UndoStack {
         let Some(active) = &mut self.active else {
             return false;
         };
-        active.last_edit = now;
+        active.last_edit = sanitize_timestamp(now);
         if active.kind != TransactionKind::Text {
             active.edits.push(Edit::Text {
                 before: before.to_owned(),
@@ -327,7 +336,8 @@ impl UndoStack {
                 .and_then(|rest| rest.chars().next())
                 .is_some_and(|c| !is_word_boundary(c));
             if extends && appended_is_word {
-                *previous = after.to_owned();
+                previous.clear();
+                previous.push_str(after);
                 return true;
             }
         }
@@ -344,10 +354,13 @@ impl UndoStack {
     /// 以便撤销删除时将实体放回原位，而非重建空实体。
     ///
     pub fn record_exist(&mut self, id: u32, existed: bool, bounds: Rect, now: f64) -> bool {
+        if !bounds.is_finite() {
+            return false;
+        }
         let Some(active) = &mut self.active else {
             return false;
         };
-        active.last_edit = now;
+        active.last_edit = sanitize_timestamp(now);
         active.edits.push(Edit::Exist {
             id,
             existed,
@@ -359,17 +372,18 @@ impl UndoStack {
     /// 提交当前打开的事务。空事务会被直接丢弃，因此无移动的点击不会污染历史栈。
     ///
     pub fn commit(&mut self) -> Option<&Transaction> {
-        let active = self.active.take()?;
+        let mut active = self.active.take()?;
         if active.is_empty() {
             return None;
         }
-        self.past.push(active);
+        // 已提交事务不再需要几何合并索引表，释放哈希表堆内存。
+        active.geometry_slot = FxHashMap::default();
+        self.past.push_back(active);
         self.future.clear();
-        if self.past.len() > self.limit {
-            let excess = self.past.len() - self.limit;
-            self.past.drain(0..excess);
+        while self.past.len() > self.limit {
+            self.past.pop_front();
         }
-        self.past.last()
+        self.past.back()
     }
 
     /// 放弃当前打开的事务（例如拖拽中按下 Escape）。
@@ -392,7 +406,7 @@ impl UndoStack {
         if self.active.is_some() {
             self.commit();
         }
-        let entry = self.past.pop()?;
+        let entry = self.past.pop_back()?;
         self.future.push(entry);
         self.future.last()
     }
@@ -401,22 +415,30 @@ impl UndoStack {
     ///
     pub fn redo(&mut self) -> Option<&Transaction> {
         let entry = self.future.pop()?;
-        self.past.push(entry);
-        self.past.last()
+        self.past.push_back(entry);
+        self.past.back()
     }
 
     /// 历史栈持有的总载荷字节数，供 KPI 断言使用。
     #[must_use]
     pub fn bytes(&self) -> usize {
-        self.past.iter().map(Transaction::bytes).sum::<usize>()
-            + self.future.iter().map(Transaction::bytes).sum::<usize>()
-            + self.active.as_ref().map_or(0, Transaction::bytes)
+        self.past
+            .iter()
+            .map(Transaction::bytes)
+            .fold(0usize, usize::saturating_add)
+            .saturating_add(
+                self.future
+                    .iter()
+                    .map(Transaction::bytes)
+                    .fold(0usize, usize::saturating_add),
+            )
+            .saturating_add(self.active.as_ref().map_or(0, Transaction::bytes))
     }
 
     /// [`Self::undo`] 将要回退的步骤标签。
     #[must_use]
     pub fn undo_label(&self) -> Option<&'static str> {
-        self.past.last().map(Transaction::label)
+        self.past.back().map(Transaction::label)
     }
 
     /// [`Self::redo`] 将要重做的步骤标签。
@@ -749,5 +771,59 @@ mod tests {
         assert!(is_word_boundary('。')); // lang-ok: CJK word boundary
         assert!(!is_word_boundary('a'));
         assert!(!is_word_boundary('中')); // lang-ok: CJK non-boundary
+    }
+
+    /// 非有限几何、非有限/倒退时间戳应被安全拦截，环形容量淘汰保留最新记录且释放提交后索引。
+    #[test]
+    fn guards_non_finite_inputs_and_evicts_oldest_in_order() {
+        let mut stack = UndoStack::new(3);
+        stack.begin(TransactionKind::Drag, "bad-rect", 1.0);
+        stack.record_geometry(
+            1,
+            rect(f32::NAN, 0.0, 10.0, 10.0),
+            rect(1.0, 1.0, 10.0, 10.0),
+            1.1,
+        );
+        stack.record_exist(2, true, rect(0.0, 0.0, f32::INFINITY, 10.0), 1.2);
+        stack.commit();
+        assert_eq!(stack.depth(), 0, "non-finite rects must not be recorded");
+
+        // 倒退或非有限时间戳不得合并相邻文本事务。
+        stack.begin(TransactionKind::Text, "t1", 10.0);
+        stack.record_text("", "a", 10.0);
+        stack.commit();
+        stack.begin(TransactionKind::Text, "t2", 9.0);
+        stack.record_text("a", "ab", 9.0);
+        stack.commit();
+        stack.begin(TransactionKind::Text, "t3", f64::NAN);
+        stack.record_text("ab", "abc", f64::NAN);
+        stack.commit();
+        assert_eq!(stack.depth(), 3);
+
+        // 写入第 4、5 条几何提交，超出容量 3 时应按 FIFO 淘汰最早项并释放 geometry_slot。
+        for (idx, label) in [(1u32, "step-1"), (2u32, "step-2")] {
+            stack.begin(TransactionKind::Discrete, label, 20.0 + f64::from(idx));
+            stack.record_geometry(
+                idx,
+                rect(0.0, 0.0, 10.0, 10.0),
+                rect(f32::from(idx as u8), 0.0, 10.0, 10.0),
+                20.0 + f64::from(idx),
+            );
+            stack.commit();
+            assert!(
+                stack
+                    .past
+                    .back()
+                    .expect("committed tx")
+                    .geometry_slot
+                    .is_empty(),
+                "committed transaction must release geometry_slot map"
+            );
+        }
+        assert_eq!(stack.depth(), 3);
+        assert_eq!(stack.undo().expect("u1").label, "step-2");
+        assert_eq!(stack.undo().expect("u2").label, "step-1");
+        assert_eq!(stack.undo().expect("u3").label, "t3");
+        assert!(stack.undo().is_none());
     }
 }

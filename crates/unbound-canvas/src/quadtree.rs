@@ -144,10 +144,13 @@ impl LooseQuadtree {
     /// 创建以原点为中心、覆盖 `world_size × world_size` 区域的四叉树。
     ///
     /// # Panic 说明
-    /// 当 `world_size <= 0` 时 panic。
+    /// 当 `world_size` 非有限或 `<= 0` 时 panic。
     #[must_use]
     pub fn new(world_size: f32) -> Self {
-        assert!(world_size > 0.0, "world size must be positive");
+        assert!(
+            world_size.is_finite() && world_size > 0.0,
+            "world size must be finite and positive"
+        );
         let mut tree = Self {
             world_size,
             level_heads: Vec::with_capacity(MAX_DEPTH as usize + 1),
@@ -239,7 +242,12 @@ impl LooseQuadtree {
     ///
     ///
     fn depth_for(&self, aabb: &Rect) -> Option<u8> {
-        if !aabb.is_finite() || !aabb.origin.is_finite() {
+        if !aabb.is_finite()
+            || aabb.size.x < 0.0
+            || aabb.size.y < 0.0
+            || !aabb.max().is_finite()
+            || !aabb.center().is_finite()
+        {
             return None;
         }
         let extent = aabb.size.x.max(aabb.size.y);
@@ -327,7 +335,7 @@ impl LooseQuadtree {
             if existing.is_some() {
                 self.remove(entity);
             }
-            self.overflowed += 1;
+            self.overflowed = self.overflowed.saturating_add(1);
             return;
         };
         let index = self.node_index(aabb.center(), depth);
@@ -337,7 +345,7 @@ impl LooseQuadtree {
             if existing.is_some() {
                 self.remove(entity);
             }
-            self.overflowed += 1;
+            self.overflowed = self.overflowed.saturating_add(1);
             return;
         }
         if let Some(handle) = existing {
@@ -422,8 +430,11 @@ impl LooseQuadtree {
             let level = depth as usize;
             let slot = self.level_slot[level][index as usize];
             debug_assert!(slot != NO_ELEMENT, "occupied list out of sync");
-            let last = self.level_occupied[level].pop().expect("occupied node");
-            if last.index != index {
+            if let Some(last) = self.level_occupied[level].pop()
+                && last.index != index
+                && slot != NO_ELEMENT
+                && (slot as usize) < self.level_occupied[level].len()
+            {
                 self.level_occupied[level][slot as usize] = last;
                 self.level_slot[level][last.index as usize] = slot;
             }
@@ -488,19 +499,22 @@ impl LooseQuadtree {
     pub fn query(&mut self, query: Rect, out: &mut Vec<u32>) {
         out.clear();
         self.stats = QueryStats::default();
-        for depth in 0..self.level_heads.len() as u8 {
-            let occupied = self.level_occupied[depth as usize].len();
-            for slot in 0..occupied {
-                let node = self.level_occupied[depth as usize][slot];
+        if !query.is_finite() || !query.max().is_finite() {
+            return;
+        }
+        for depth in 0..self.level_heads.len() {
+            let heads = &self.level_heads[depth];
+            for node in &self.level_occupied[depth] {
                 if !node.bounds.intersects(&query) {
                     continue;
                 }
-                self.stats.nodes_visited += 1;
-                let mut current = self.level_heads[depth as usize][node.index as usize];
+                self.stats.nodes_visited = self.stats.nodes_visited.saturating_add(1);
+                let mut current = heads[node.index as usize];
                 while current != NO_ELEMENT {
-                    self.stats.elements_tested += 1;
-                    out.push(self.elements[current as usize].entity);
-                    current = self.elements[current as usize].next;
+                    self.stats.elements_tested = self.stats.elements_tested.saturating_add(1);
+                    let el = &self.elements[current as usize];
+                    out.push(el.entity);
+                    current = el.next;
                 }
             }
         }
@@ -513,16 +527,20 @@ impl LooseQuadtree {
     pub fn query_exact(&mut self, query: Rect, out: &mut Vec<u32>) {
         self.stats = QueryStats::default();
         self.scratch_hits.clear();
+        out.clear();
+        if !query.is_finite() || !query.max().is_finite() {
+            return;
+        }
         for depth in 0..self.level_heads.len() {
             let heads = &self.level_heads[depth];
             for node in &self.level_occupied[depth] {
                 if !node.bounds.intersects(&query) {
                     continue;
                 }
-                self.stats.nodes_visited += 1;
+                self.stats.nodes_visited = self.stats.nodes_visited.saturating_add(1);
                 let mut current = heads[node.index as usize];
                 while current != NO_ELEMENT {
-                    self.stats.elements_tested += 1;
+                    self.stats.elements_tested = self.stats.elements_tested.saturating_add(1);
                     let el = &self.elements[current as usize];
                     // 精确测试采用闭区间（inclusive）：边缘恰好落在实体边缘上的框选框仍会选中该实体，
                     // 与 `Rect::contains_point` 将边界点视为内部的行为一致。
@@ -535,9 +553,8 @@ impl LooseQuadtree {
         }
         self.scratch_hits.sort_unstable();
         self.scratch_hits.dedup();
-        out.clear();
         out.extend(self.scratch_hits.iter().map(|&(_, entity)| entity));
-        self.stats.elements_returned = out.len() as u32;
+        self.stats.elements_returned = u32::try_from(out.len()).unwrap_or(u32::MAX);
     }
 
     /// 遍历所有与 `query` 严格相交的实体，零分配、无排序且直接传递内联包围盒。
@@ -545,6 +562,9 @@ impl LooseQuadtree {
     /// 适用于吸附候选收集等后续自带筛选排序逻辑的调用方，消除冗余图层排序与 `bounds_of` 哈希查找。
     pub(crate) fn for_each_intersecting(&mut self, query: Rect, mut visit: impl FnMut(u32, Rect)) {
         self.stats = QueryStats::default();
+        if !query.is_finite() || !query.max().is_finite() {
+            return;
+        }
         let mut returned = 0u32;
         for depth in 0..self.level_heads.len() {
             let heads = &self.level_heads[depth];
@@ -552,13 +572,13 @@ impl LooseQuadtree {
                 if !node.bounds.intersects(&query) {
                     continue;
                 }
-                self.stats.nodes_visited += 1;
+                self.stats.nodes_visited = self.stats.nodes_visited.saturating_add(1);
                 let mut current = heads[node.index as usize];
                 while current != NO_ELEMENT {
-                    self.stats.elements_tested += 1;
+                    self.stats.elements_tested = self.stats.elements_tested.saturating_add(1);
                     let el = &self.elements[current as usize];
                     if el.aabb.intersects(&query) {
-                        returned += 1;
+                        returned = returned.saturating_add(1);
                         visit(el.entity, el.aabb);
                     }
                     current = el.next;
@@ -573,16 +593,19 @@ impl LooseQuadtree {
     /// 命中首个相交实体立即短路返回，零分配且不触发排序。
     pub fn any_intersecting(&mut self, query: Rect, ignore: Option<u32>) -> bool {
         self.stats = QueryStats::default();
+        if !query.is_finite() || !query.max().is_finite() {
+            return false;
+        }
         for depth in 0..self.level_heads.len() {
             let heads = &self.level_heads[depth];
             for node in &self.level_occupied[depth] {
                 if !node.bounds.intersects(&query) {
                     continue;
                 }
-                self.stats.nodes_visited += 1;
+                self.stats.nodes_visited = self.stats.nodes_visited.saturating_add(1);
                 let mut current = heads[node.index as usize];
                 while current != NO_ELEMENT {
-                    self.stats.elements_tested += 1;
+                    self.stats.elements_tested = self.stats.elements_tested.saturating_add(1);
                     let el = &self.elements[current as usize];
                     if Some(el.entity) != ignore && el.aabb.touches(&query) {
                         self.stats.elements_returned = 1;
@@ -962,5 +985,37 @@ mod tests {
                 (3, rect(25.0, 15.0, 20.0, 20.0)),
             ]
         );
+    }
+
+    /// 负尺寸与坐标溢出的 AABB 应被拒收计入 overflowed；非有限查询矩形必须返回空结果。
+    #[test]
+    fn negative_size_and_overflow_bounds_and_non_finite_queries_are_guarded() {
+        let mut t = LooseQuadtree::new(4096.0);
+        t.insert(1, rect(0.0, 0.0, -10.0, 10.0), 0);
+        t.insert(2, rect(f32::MAX, 0.0, f32::MAX, 10.0), 0);
+        assert_eq!(t.len(), 0);
+        assert_eq!(t.overflowed(), 2);
+
+        t.insert(3, rect(10.0, 10.0, 20.0, 20.0), 0);
+        let mut out = Vec::new();
+        for bad in [
+            rect(f32::NAN, 0.0, 10.0, 10.0),
+            rect(0.0, 0.0, f32::INFINITY, 10.0),
+        ] {
+            t.query(bad, &mut out);
+            assert!(out.is_empty());
+            t.query_exact(bad, &mut out);
+            assert!(out.is_empty());
+            let mut visited = 0usize;
+            t.for_each_intersecting(bad, |_, _| visited += 1);
+            assert_eq!(visited, 0);
+            assert!(!t.any_intersecting(bad, None));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "world size must be finite and positive")]
+    fn new_rejects_non_finite_world_size() {
+        let _ = LooseQuadtree::new(f32::INFINITY);
     }
 }
