@@ -1998,22 +1998,22 @@ impl CrashRecordStore {
         dest: impl AsRef<std::path::Path>,
     ) -> std::io::Result<()> {
         let mut md = String::new();
-        md.push_str(&format!("# 崩溃诊断记录：{}\n\n", record.summary));
+        md.push_str(&format!("# 崩溃诊断记录：{}\n\n", record.summary)); // lang-ok: localized zh UI copy
         md.push_str(&format!("- **ID**: `{}`\n", record.id));
         md.push_str(&format!(
-            "- **应用**: {} {}\n",
+            "- **应用**: {} {}\n", // lang-ok: localized zh UI copy
             record.app_name, record.app_version
         ));
         md.push_str(&format!(
-            "- **时间 (Unix)**: {}\n",
+            "- **时间 (Unix)**: {}\n", // lang-ok: localized zh UI copy
             record.timestamp_unix_secs
         ));
-        md.push_str(&format!("- **来源**: `{:?}`\n\n", record.source));
-        md.push_str("## 详细信息\n\n```text\n");
+        md.push_str(&format!("- **来源**: `{:?}`\n\n", record.source)); // lang-ok: localized zh UI copy
+        md.push_str("## 详细信息\n\n```text\n"); // lang-ok: localized zh UI copy
         md.push_str(&record.detail);
         md.push_str("\n```\n");
         if !record.attachment_paths.is_empty() {
-            md.push_str("\n## 关联附件\n\n");
+            md.push_str("\n## 关联附件\n\n"); // lang-ok: localized zh UI copy
             for p in &record.attachment_paths {
                 md.push_str(&format!("- `{p}`\n"));
             }

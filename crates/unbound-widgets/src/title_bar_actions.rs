@@ -613,14 +613,14 @@ pub fn build_title_bar_update_popover_model(
 ) -> TitleBarUpdatePopoverModel {
     let is_zh = matches!(locale, Locale::ZhCn | Locale::ZhTw);
     let (title, check_now_label, open_page_label) = if is_zh {
-        ("检查更新", "立即检查", "前往更新页")
+        ("检查更新", "立即检查", "前往更新页") // lang-ok: localized zh UI copy
     } else {
         ("Check for updates", "Check now", "Open updates page")
     };
     let (summary, is_busy) = match state {
         TitleBarUpdateState::Idle => (
             if is_zh {
-                "点击下方按钮检查新版本，或前往更新页查看完整发布说明。".to_owned()
+                "点击下方按钮检查新版本，或前往更新页查看完整发布说明。".to_owned() // lang-ok: localized zh UI copy
             } else {
                 "Click below to check for updates, or open the updates page for details.".to_owned()
             },
@@ -628,7 +628,7 @@ pub fn build_title_bar_update_popover_model(
         ),
         TitleBarUpdateState::Checking => (
             if is_zh {
-                "正在检查更新…".to_owned()
+                "正在检查更新…".to_owned() // lang-ok: localized zh UI copy
             } else {
                 "Checking for updates...".to_owned()
             },
@@ -636,7 +636,7 @@ pub fn build_title_bar_update_popover_model(
         ),
         TitleBarUpdateState::Available { version } => (
             if is_zh {
-                format!("发现新版本 {version}，可前往更新页查看详情并安装。")
+                format!("发现新版本 {version}，可前往更新页查看详情并安装。") // lang-ok: localized zh UI copy
             } else {
                 format!("Version {version} is available. Open the updates page to install.")
             },
@@ -644,7 +644,7 @@ pub fn build_title_bar_update_popover_model(
         ),
         TitleBarUpdateState::Downloading { percent } => (
             if is_zh {
-                format!("正在下载更新（{percent}%）…")
+                format!("正在下载更新（{percent}%）…") // lang-ok: localized zh UI copy
             } else {
                 format!("Downloading update ({percent}%)...")
             },
@@ -652,7 +652,7 @@ pub fn build_title_bar_update_popover_model(
         ),
         TitleBarUpdateState::ReadyToRestart { version } => (
             if is_zh {
-                format!("新版本 {version} 已下载就绪，可前往更新页重启安装。")
+                format!("新版本 {version} 已下载就绪，可前往更新页重启安装。") // lang-ok: localized zh UI copy
             } else {
                 format!("Version {version} is ready to restart and install.")
             },
@@ -660,7 +660,7 @@ pub fn build_title_bar_update_popover_model(
         ),
         TitleBarUpdateState::Error { message } => (
             if is_zh {
-                format!("检查更新失败：{message}")
+                format!("检查更新失败：{message}") // lang-ok: localized zh UI copy
             } else {
                 format!("Update check failed: {message}")
             },
