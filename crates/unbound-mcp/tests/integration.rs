@@ -1212,3 +1212,156 @@ fn wave20_auth_loopback_host_and_origin_edge_cases() {
     ));
     assert!(!unbound_mcp::is_loopback_origin("https://localhost:3000"));
 }
+
+#[test]
+fn wave40_dispatcher_rejects_deep_json_nesting_and_oversized_id_string() {
+    let dispatcher = build_test_dispatcher(McpPolicy::default());
+
+    // 超过 MAX_JSON_NESTING_DEPTH（64）的深层嵌套 JSON 必须被迭代守卫拦截并返回 -32600。
+    let mut nested = json!(1);
+    for _ in 0..80 {
+        nested = json!([nested]);
+    }
+    let deep_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "ping",
+        "params": nested,
+    });
+    let deep_resp = dispatcher
+        .handle_value(deep_req)
+        .expect("deep payload must return error");
+    assert_eq!(deep_resp["error"]["code"], ERR_INVALID_REQUEST);
+    assert_eq!(deep_resp["id"], Value::Null);
+
+    // 超长字符串 id（> 256 字节）必须被拒绝且不回显载荷，防范反射放大。
+    let huge_id = "k".repeat(512);
+    let id_resp = dispatcher
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": huge_id,
+            "method": "ping",
+        }))
+        .expect("oversized id string must return error");
+    assert_eq!(id_resp["error"]["code"], ERR_INVALID_REQUEST);
+    assert_eq!(id_resp["id"], Value::Null);
+}
+
+#[test]
+fn wave40_http_rejects_duplicate_security_headers_and_invalid_ipc_host() {
+    let dispatcher = build_test_dispatcher(McpPolicy::default());
+    let server = McpHttpServer::start(
+        McpHttpConfig::loopback(0),
+        dispatcher,
+        TokenStore::disabled(),
+    )
+    .expect("start loopback server");
+    let addr = server.local_addr();
+
+    // 重复 Host 安全头必须被拒绝返回 400 Bad Request。
+    {
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        let req = format!(
+            "GET /health HTTP/1.1\r\nHost: {addr}\r\nHost: evil.example\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(req.as_bytes()).expect("write");
+        stream.flush().expect("flush");
+        let mut resp = String::new();
+        let _ = stream.read_to_string(&mut resp);
+        assert!(resp.starts_with("HTTP/1.1 400 Bad Request"), "resp={resp}");
+    }
+
+    // IPC Host 校验拒绝非法端口、注入字符与控制字符。
+    assert!(unbound_mcp::is_valid_ipc_host(Some("localhost")));
+    assert!(unbound_mcp::is_valid_ipc_host(Some("unbound-ipc")));
+    assert!(unbound_mcp::is_valid_ipc_host(Some("127.0.0.1:8080")));
+    assert!(!unbound_mcp::is_valid_ipc_host(Some("localhost:notaport")));
+    assert!(!unbound_mcp::is_valid_ipc_host(Some("localhost:08080")));
+    assert!(!unbound_mcp::is_valid_ipc_host(Some("localhost:80@evil")));
+    assert!(!unbound_mcp::is_valid_ipc_host(Some("localhost\r\nX: 1")));
+}
+
+#[test]
+fn wave40_token_store_rejects_oversized_file_and_symlink() {
+    let unique = format!(
+        "unbound_mcp_wave40_token_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    );
+    let dir = std::env::temp_dir().join(unique);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    // 1. 超过 4 KiB 的令牌文件必须被拒绝。
+    let big_path = dir.join("big.token");
+    std::fs::write(&big_path, vec![b'a'; 8192]).expect("write big file");
+    let err = TokenStore::load_or_create(&big_path).expect_err("oversized token file must fail");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+    // 2. Unix 下指向外部文件的符号链接必须被拒绝。
+    #[cfg(unix)]
+    {
+        let target = dir.join("target.token");
+        std::fs::write(&target, "secret-token\n").expect("write target");
+        let link = dir.join("link.token");
+        std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+        let link_err = TokenStore::load_or_create(&link).expect_err("symlink token path must fail");
+        assert_eq!(link_err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wave40_registry_indexed_resolve_and_unregister_consistency() {
+    struct StaticProvider {
+        id: &'static str,
+        tools: Vec<McpToolSpec>,
+    }
+    impl ToolProvider for StaticProvider {
+        fn provider_id(&self) -> &str {
+            self.id
+        }
+        fn list_tools(&self) -> Vec<McpToolSpec> {
+            self.tools.clone()
+        }
+        fn call_tool(
+            &self,
+            _name: &str,
+            _arguments: Value,
+        ) -> Result<ToolCallResult, unbound_mcp::JsonRpcError> {
+            Ok(ToolCallResult::text("ok"))
+        }
+    }
+
+    let registry = McpToolRegistry::new();
+    let p1 = Arc::new(StaticProvider {
+        id: "prov-a",
+        tools: vec![McpToolSpec::new(
+            "tool.alpha",
+            "alpha",
+            json!({"type": "object"}),
+            McpCapabilityTier::Public,
+        )],
+    });
+    let p2 = Arc::new(StaticProvider {
+        id: "prov-b",
+        tools: vec![McpToolSpec::new(
+            "tool.beta",
+            "beta",
+            json!({"type": "object"}),
+            McpCapabilityTier::ReadOnly,
+        )],
+    });
+    registry.register_provider(p1).expect("register p1");
+    registry.register_provider(p2).expect("register p2");
+
+    assert!(registry.resolve_tool("tool.alpha").is_some());
+    assert!(registry.resolve_tool("tool.beta").is_some());
+
+    assert!(registry.unregister_provider("prov-a"));
+    assert!(registry.resolve_tool("tool.alpha").is_none());
+    assert!(registry.resolve_tool("tool.beta").is_some());
+}

@@ -247,7 +247,11 @@ impl<'a> Iterator for ChildIter<'a> {
             return None;
         }
         let current = self.next;
-        self.next = self.world.nodes[current].next_sibling;
+        let Some(node) = self.world.nodes.get(current) else {
+            self.next = no_node();
+            return None;
+        };
+        self.next = node.next_sibling;
         Some(current)
     }
 }
@@ -267,8 +271,11 @@ impl<'a> Iterator for AncestorIter<'a> {
             return None;
         }
         let current = self.next;
-        let parent = self.world.nodes[current].parent;
-        self.next = parent;
+        let Some(node) = self.world.nodes.get(current) else {
+            self.next = no_node();
+            return None;
+        };
+        self.next = node.parent;
         Some(current)
     }
 }
@@ -462,24 +469,29 @@ impl UiWorld {
         desc: RawNodeDesc,
         source: &'static core::panic::Location<'static>,
     ) -> NodeId {
-        let depth = if parent.is_null() {
-            0
+        let valid_parent = if parent.is_null() {
+            None
         } else {
-            self.nodes.get(parent).map_or(0, |p| p.depth + 1)
+            self.nodes.get(parent).map(|p| p.depth.saturating_add(1))
         };
+        let depth = valid_parent.unwrap_or(0);
         let mut data = NodeData::new(desc, source);
-        data.parent = parent;
+        data.parent = if valid_parent.is_some() {
+            parent
+        } else {
+            no_node()
+        };
         data.depth = depth;
         data.state = state_from_desc(&desc);
 
         let id = self.nodes.insert(data);
-        if !parent.is_null() {
+        if valid_parent.is_some() {
             self.link_last(parent, id);
-        } else {
+            if let Some(p) = self.nodes.get_mut(parent) {
+                p.state.remove(NodeState::LAID_OUT);
+            }
+        } else if parent.is_null() {
             self.root = id;
-        }
-        if let Some(p) = self.nodes.get_mut(parent) {
-            p.state.remove(NodeState::LAID_OUT);
         }
         self.topology_dirty = true;
         id
@@ -534,24 +546,24 @@ impl UiWorld {
             return;
         }
         self.unlink(id);
-        // 无递归深度优先移除（百万节点文档中深层树否则会栈溢出）。
-        //
+        // 无递归深度优先原地移除（百万节点文档中深层树否则会栈溢出，且消除二次 doomed Vec 分配）。
         let mut stack = vec![id];
-        let mut doomed = Vec::new();
         while let Some(current) = stack.pop() {
-            doomed.push(current);
-            let mut child = self.nodes[current].first_child;
+            let Some(node) = self.nodes.remove(current) else {
+                continue;
+            };
+            let mut child = node.first_child;
             while !child.is_null() {
                 stack.push(child);
-                child = self.nodes[child].next_sibling;
+                child = self
+                    .nodes
+                    .get(child)
+                    .map_or_else(no_node, |n| n.next_sibling);
             }
-        }
-        for n in doomed {
-            self.texts.remove(&n);
-            self.debug_metas.remove(&n);
-            self.paint_dirty.remove(&n);
-            self.layout_dirty.remove(&n);
-            self.nodes.remove(n);
+            self.texts.remove(&current);
+            self.debug_metas.remove(&current);
+            self.paint_dirty.remove(&current);
+            self.layout_dirty.remove(&current);
         }
         self.topology_dirty = true;
     }
@@ -607,7 +619,8 @@ impl UiWorld {
         }
 
         let mut final_order = Vec::with_capacity(current_children.len());
-        let mut seen = FxHashSet::default();
+        let mut seen =
+            FxHashSet::with_capacity_and_hasher(current_children.len(), Default::default());
         for &want in desired {
             if self.nodes.get(want).is_some_and(|n| n.parent == parent) && seen.insert(want) {
                 final_order.push(want);
@@ -671,19 +684,30 @@ impl UiWorld {
     }
 
     fn refresh_depth(&mut self, id: NodeId) {
-        let depth = self.nodes[id].parent;
-        let base = if depth.is_null() {
+        let Some(parent) = self.nodes.get(id).map(|n| n.parent) else {
+            return;
+        };
+        let base = if parent.is_null() {
             0
         } else {
-            self.nodes[depth].depth + 1
+            self.nodes
+                .get(parent)
+                .map_or(0, |p| p.depth.saturating_add(1))
         };
         let mut stack = vec![(id, base)];
         while let Some((current, d)) = stack.pop() {
-            self.nodes[current].depth = d;
-            let mut child = self.nodes[current].first_child;
+            let Some(node) = self.nodes.get_mut(current) else {
+                continue;
+            };
+            node.depth = d;
+            let mut child = node.first_child;
+            let next_d = d.saturating_add(1);
             while !child.is_null() {
-                stack.push((child, d + 1));
-                child = self.nodes[child].next_sibling;
+                stack.push((child, next_d));
+                child = self
+                    .nodes
+                    .get(child)
+                    .map_or_else(no_node, |n| n.next_sibling);
             }
         }
     }
@@ -717,18 +741,23 @@ impl UiWorld {
     pub fn walk(&self, root: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         let mut stack = vec![root];
         core::iter::from_fn(move || {
-            let id = stack.pop()?;
-            if !self.nodes.contains_key(id) {
+            while let Some(id) = stack.pop() {
+                let Some(node) = self.nodes.get(id) else {
+                    continue;
+                };
+                // 栈为后进先出，直接沿侵入式双向链表 `last_child -> prev_sibling` 逆序压栈，
+                // 保持从左到右弹出顺序的同时消除每节点临时 `Vec` 分配。
+                let mut child = node.last_child;
+                while !child.is_null() {
+                    stack.push(child);
+                    child = self
+                        .nodes
+                        .get(child)
+                        .map_or_else(no_node, |n| n.prev_sibling);
+                }
                 return Some(id);
             }
-            // 栈为后进先出，直接沿侵入式双向链表 `last_child -> prev_sibling` 逆序压栈，
-            // 保持从左到右弹出顺序的同时消除每节点临时 `Vec` 分配。
-            let mut child = self.nodes[id].last_child;
-            while !child.is_null() {
-                stack.push(child);
-                child = self.nodes[child].prev_sibling;
-            }
-            Some(id)
+            None
         })
     }
 
@@ -811,6 +840,9 @@ impl UiWorld {
 
     /// 为节点附加文本（替换先前的文本）。
     pub fn set_text(&mut self, id: NodeId, text: impl Into<String>) {
+        if !self.nodes.contains_key(id) {
+            return;
+        }
         let text = text.into();
         if self.texts.get(&id) == Some(&text) {
             return;
@@ -904,7 +936,7 @@ impl UiWorld {
         }
         let mut current = node.parent;
         while !current.is_null() {
-            self.visited += 1;
+            self.visited = self.visited.saturating_add(1);
             let Some(parent) = self.nodes.get(current) else {
                 break;
             };
@@ -1014,11 +1046,11 @@ impl UiWorld {
     #[must_use]
     pub fn stats(&self) -> WorldStats {
         WorldStats {
-            nodes: self.nodes.len() as u32,
-            paint_dirty: self.paint_dirty.len() as u32,
-            layout_dirty: self.layout_dirty.len() as u32,
+            nodes: u32::try_from(self.nodes.len()).unwrap_or(u32::MAX),
+            paint_dirty: u32::try_from(self.paint_dirty.len()).unwrap_or(u32::MAX),
+            layout_dirty: u32::try_from(self.layout_dirty.len()).unwrap_or(u32::MAX),
             topology_dirty: self.topology_dirty,
-            relayout_boundaries: self.relayout_boundary_count() as u32,
+            relayout_boundaries: u32::try_from(self.relayout_boundary_count()).unwrap_or(u32::MAX),
             nodes_visited: self.visited,
         }
     }
@@ -1171,8 +1203,12 @@ impl UiWorld {
             node.rounded_clips = rounded;
             node.content_size = content;
             if node.state.contains(NodeState::SCROLLABLE) {
-                let max_scroll = (content - node.rect.size).max(Vec2::ZERO);
-                node.scroll_offset = node.scroll_offset.clamp(Vec2::ZERO, max_scroll);
+                let max_x = sanitize_scroll_bound(content.x - node.rect.size.x);
+                let max_y = sanitize_scroll_bound(content.y - node.rect.size.y);
+                node.scroll_offset = Vec2::new(
+                    clamp_finite_scroll(node.scroll_offset.x, max_x),
+                    clamp_finite_scroll(node.scroll_offset.y, max_y),
+                );
             }
         }
     }
@@ -1182,21 +1218,21 @@ impl UiWorld {
     /// 偏移量会被钳制在容器内容范围内，确保滚动绝不会在末尾留出空白。
     /// 当偏移量发生实际变化时返回 `true`。
     pub fn set_scroll(&mut self, id: NodeId, offset: Vec2) -> bool {
-        let Some(node) = self.nodes.get(id) else {
+        let Some(node) = self.nodes.get_mut(id) else {
             return false;
         };
         if !node.state.contains(NodeState::SCROLLABLE) {
             return false;
         }
-        let max_x = (node.content_size.x - node.rect.size.x).max(0.0);
-        let max_y = (node.content_size.y - node.rect.size.y).max(0.0);
-        let clamped = Vec2::new(offset.x.clamp(0.0, max_x), offset.y.clamp(0.0, max_y));
+        let max_x = sanitize_scroll_bound(node.content_size.x - node.rect.size.x);
+        let max_y = sanitize_scroll_bound(node.content_size.y - node.rect.size.y);
+        let clamped = Vec2::new(
+            clamp_finite_scroll(offset.x, max_x),
+            clamp_finite_scroll(offset.y, max_y),
+        );
         if (node.scroll_offset - clamped).length_squared() < 1e-4 {
             return false;
         }
-        let Some(node) = self.nodes.get_mut(id) else {
-            return false;
-        };
         node.scroll_offset = clamped;
         self.fold_clips(id);
         self.mark_paint_dirty(id);
@@ -1217,6 +1253,24 @@ impl UiWorld {
     #[must_use]
     pub fn full_layout_cost(&self) -> usize {
         self.nodes.len()
+    }
+}
+
+#[inline]
+fn sanitize_scroll_bound(raw: f32) -> f32 {
+    if raw.is_finite() && raw > 0.0 {
+        raw
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn clamp_finite_scroll(value: f32, max_bound: f32) -> f32 {
+    if !value.is_finite() || value <= 0.0 {
+        0.0
+    } else {
+        value.min(max_bound)
     }
 }
 
@@ -2151,5 +2205,43 @@ mod tests {
 
         let nan_clip = RoundedClip::new(Rect::new(0.0, 0.0, 100.0, 100.0), [12.0; 4], f32::NAN);
         assert!((nan_clip.corner_n - CORNER_N_ROUND).abs() < 1e-6);
+    }
+
+    #[test]
+    fn wave40_stale_node_ids_and_non_finite_scroll_do_not_panic_or_leak() {
+        let (mut w, root) = world();
+        let child = w.insert(root, RawNodeDesc::container(), loc());
+        w.remove(child);
+
+        // 1. 过期句柄在 ancestors / walk / set_text / insert 中均不得 panic 或泄漏文本表项。
+        assert_eq!(w.ancestors(child).count(), 0);
+        assert_eq!(w.walk(child).count(), 0);
+        w.set_text(child, "stale text");
+        assert!(w.text(child).is_none());
+
+        let detached = w.insert(child, RawNodeDesc::container(), loc());
+        assert_eq!(w.root(), root, "stale parent must not overwrite root");
+        assert!(w.node(detached).parent.is_null());
+
+        // 2. 非有限滚动偏移（NaN / +inf / -inf）必须安全钳制且不得 panic。
+        let scroller = w.insert(
+            root,
+            RawNodeDesc::container()
+                .size(100.0, 100.0)
+                .flags(NodeFlags::SCROLL_Y | NodeFlags::CLIP),
+            loc(),
+        );
+        let content = w.insert(scroller, RawNodeDesc::container().size(100.0, 500.0), loc());
+        let mut rects = FxHashMap::default();
+        rects.insert(root, Rect::new(0.0, 0.0, 400.0, 400.0));
+        rects.insert(scroller, Rect::new(0.0, 0.0, 100.0, 100.0));
+        rects.insert(content, Rect::new(0.0, 0.0, 100.0, 500.0));
+        w.apply_rects(&rects);
+
+        assert!(!w.set_scroll(scroller, Vec2::new(f32::NAN, f32::NAN)));
+        assert!(w.set_scroll(scroller, Vec2::new(0.0, 120.0)));
+        assert!((w.node(scroller).scroll_offset.y - 120.0).abs() < 1e-4);
+        assert!(w.set_scroll(scroller, Vec2::new(f32::NEG_INFINITY, f32::INFINITY)));
+        assert!((w.node(scroller).scroll_offset.y - 0.0).abs() < 1e-4);
     }
 }

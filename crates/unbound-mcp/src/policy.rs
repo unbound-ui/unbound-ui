@@ -193,6 +193,43 @@ impl McpPolicyStore {
         f(&mut guard);
     }
 
+    /// 在读锁内零克隆访问当前策略（避免高频 `tools/list` 路径克隆整套 `BTreeSet`）。
+    pub(crate) fn with_read<R, F>(&self, f: F) -> R
+    where
+        F: FnOnce(&McpPolicy) -> R,
+    {
+        let guard = self
+            .inner
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        f(&guard)
+    }
+
+    /// 零克隆执行 `tools/call` 档位授权校验，并在释放读锁后调用可选守卫回调以防重入死锁。
+    pub(crate) fn authorize_call(
+        &self,
+        tool: &McpToolSpec,
+        arguments: &Value,
+    ) -> Result<(), String> {
+        let call_guard = {
+            let guard = self
+                .inner
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !guard.is_tier_allowed(&tool.required_tier) {
+                return Err(format!(
+                    "tool `{}` requires unauthorized capability tier `{}`",
+                    tool.name, tool.required_tier
+                ));
+            }
+            guard.call_guard.clone()
+        };
+        if let Some(guard_fn) = call_guard {
+            guard_fn(tool, arguments)?;
+        }
+        Ok(())
+    }
+
     /// 快捷开启指定权限档位。
     pub fn enable_tier(&self, tier: McpCapabilityTier) {
         self.update(|policy| {

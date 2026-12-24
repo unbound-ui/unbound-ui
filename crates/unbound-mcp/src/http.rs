@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use tracing::{debug, warn};
 
 use crate::auth::{HttpAuthPolicy, NetworkExposureMode, TokenStore, TransportPeerKind};
-use crate::dispatcher::McpDispatcher;
+use crate::dispatcher::{McpDispatcher, is_valid_jsonrpc_id};
 use crate::protocol::{JsonRpcError, jsonrpc_err_response};
 
 /// 单次 HTTP 请求体初始预分配上限（64 KiB），防范恶意超大 `Content-Length` 声明在未收到真实数据前触发 OOM。
@@ -72,7 +72,12 @@ fn intercept_cross_device_readback_value(req: &Value) -> Option<Value> {
         "tool": name,
         "allowedFormats": ["stats_only", "inline_png"],
     }));
-    Some(jsonrpc_err_response(id.clone(), &err))
+    let safe_id = if is_valid_jsonrpc_id(id) {
+        id.clone()
+    } else {
+        Value::Null
+    };
+    Some(jsonrpc_err_response(safe_id, &err))
 }
 
 /// 默认最大 HTTP 请求体大小（16 MiB）。
@@ -400,6 +405,9 @@ fn read_http_request<R: Read>(
     let Some(raw_target) = parts.next() else {
         return Err("malformed HTTP request line".to_owned());
     };
+    if raw_target.bytes().any(|b| b.is_ascii_control()) {
+        return Err("invalid control character in HTTP request target".to_owned());
+    }
     let method = raw_method.to_ascii_uppercase();
     let target = raw_target.to_owned();
 
@@ -435,6 +443,11 @@ fn read_http_request<R: Read>(
                     return Err("conflicting duplicate Content-Length headers".to_owned());
                 }
                 parsed_content_length = Some(len);
+            }
+            if matches!(key.as_str(), "host" | "origin" | "authorization")
+                && headers.contains_key(&key)
+            {
+                return Err(format!("duplicate security header `{key}` is not allowed"));
             }
             headers.insert(key, val.to_owned());
         }
@@ -511,13 +524,22 @@ fn handle_http_connection<S: Read + Write>(
             "POST" => {
                 let wants_sse = prefers_sse(req.headers.get("accept").map(String::as_str));
                 let response = if shared.auth_policy.exposure == NetworkExposureMode::CrossDevice {
-                    match serde_json::from_slice::<Value>(&req.body) {
-                        Ok(parsed) => intercept_cross_device_readback_value(&parsed)
-                            .or_else(|| shared.dispatcher.handle_value(parsed)),
-                        Err(err) => Some(jsonrpc_err_response(
+                    if req.body.len() > shared.dispatcher.max_body_bytes() {
+                        Some(jsonrpc_err_response(
                             Value::Null,
-                            &JsonRpcError::parse_error(format!("parse error: {err}")),
-                        )),
+                            &JsonRpcError::invalid_request(
+                                "JSON-RPC request payload exceeds maximum size",
+                            ),
+                        ))
+                    } else {
+                        match serde_json::from_slice::<Value>(&req.body) {
+                            Ok(parsed) => intercept_cross_device_readback_value(&parsed)
+                                .or_else(|| shared.dispatcher.handle_value(parsed)),
+                            Err(err) => Some(jsonrpc_err_response(
+                                Value::Null,
+                                &JsonRpcError::parse_error(format!("parse error: {err}")),
+                            )),
+                        }
                     }
                 } else {
                     shared.dispatcher.handle_bytes(&req.body)
@@ -610,12 +632,14 @@ fn write_raw_response<W: Write>(
     content_type: &str,
     body: &[u8],
 ) {
-    let header = format!(
+    let mut buf = Vec::with_capacity(160 + content_type.len() + body.len());
+    let _ = write!(
+        &mut buf,
         "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
         body.len()
     );
-    let _ = stream.write_all(header.as_bytes());
-    let _ = stream.write_all(body);
+    buf.extend_from_slice(body);
+    let _ = stream.write_all(&buf);
     let _ = stream.flush();
 }
 

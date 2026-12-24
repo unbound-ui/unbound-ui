@@ -7,7 +7,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::tree::{LayoutNode, TabSlotKind};
+use crate::tree::{LayoutNode, MAX_LAYOUT_TREE_DEPTH, TabSlotKind};
 
 /// 布局树节点唯一标识（对应 `TabGroupNode` 或 `SplitNode`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -194,11 +194,14 @@ impl IdGenerator {
 
     /// 根据现有布局树推进水位线，确保后续分配的 ID 不会与外部导入或反序列化树冲突。
     pub fn sync_from_tree(&mut self, root: &LayoutNode) {
-        self.observe_node(root);
+        self.observe_node(root, 0);
     }
 
-    /// 递归扫描节点、槽位与标签色彩组以更新内部水位线。
-    fn observe_node(&mut self, node: &LayoutNode) {
+    /// 递归扫描节点、槽位与标签色彩组以更新内部水位线（受 `MAX_LAYOUT_TREE_DEPTH` 保护防栈溢出）。
+    fn observe_node(&mut self, node: &LayoutNode, depth: usize) {
+        if depth > MAX_LAYOUT_TREE_DEPTH {
+            return;
+        }
         match node {
             LayoutNode::TabGroup(group) => {
                 if group.id.0 >= self.next_node {
@@ -219,7 +222,7 @@ impl IdGenerator {
                         }
                     }
                     if let TabSlotKind::Nested(sub) = &slot.kind {
-                        self.observe_node(sub);
+                        self.observe_node(sub, depth + 1);
                     }
                 }
             }
@@ -228,7 +231,7 @@ impl IdGenerator {
                     self.next_node = split.id.0.saturating_add(1);
                 }
                 for child in &split.children {
-                    self.observe_node(child);
+                    self.observe_node(child, depth + 1);
                 }
             }
         }

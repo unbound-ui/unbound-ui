@@ -13,12 +13,56 @@ use crate::protocol::{
 };
 use crate::registry::McpToolRegistry;
 
-/// 校验 JSON-RPC 2.0 `id` 字段是否为合法标量类型（`string` / `number` / `null`）。
+/// JSON-RPC `id` 字符串最大允许字节数，防止超大字符串回显导致反射放大。
+const MAX_JSONRPC_ID_BYTES: usize = 256;
+
+/// 单次 JSON-RPC 消息允许的最大嵌套深度，防范畸形超深 JSON 引发递归栈溢出或 DoS。
+const MAX_JSON_NESTING_DEPTH: usize = 64;
+
+/// 校验 JSON-RPC 2.0 `id` 字段是否为合法标量类型（`string` / `number` / `null`）且字符串长度受限。
 ///
-/// 拒绝将大型嵌套对象或数组直接回显到响应 `id` 中，防范反射放大攻击。
+/// 拒绝将大型嵌套对象、数组或超长字符串直接回显到响应 `id` 中，防范反射放大攻击。
 #[inline]
-fn is_valid_jsonrpc_id(id: &Value) -> bool {
-    matches!(id, Value::Null | Value::Number(_) | Value::String(_))
+pub(crate) fn is_valid_jsonrpc_id(id: &Value) -> bool {
+    match id {
+        Value::Null | Value::Number(_) => true,
+        Value::String(s) => s.len() <= MAX_JSONRPC_ID_BYTES,
+        _ => false,
+    }
+}
+
+/// 迭代检测 JSON 值的嵌套深度是否超过 `max_depth`（无递归，杜绝栈溢出）。
+pub(crate) fn exceeds_json_depth(value: &Value, max_depth: usize) -> bool {
+    let mut stack: Vec<(&Value, usize)> = vec![(value, 0)];
+    while let Some((current, depth)) = stack.pop() {
+        if depth > max_depth {
+            return true;
+        }
+        match current {
+            Value::Array(items) => {
+                if !items.is_empty() && depth >= max_depth {
+                    return true;
+                }
+                for item in items {
+                    if matches!(item, Value::Array(_) | Value::Object(_)) {
+                        stack.push((item, depth + 1));
+                    }
+                }
+            }
+            Value::Object(map) => {
+                if !map.is_empty() && depth >= max_depth {
+                    return true;
+                }
+                for val in map.values() {
+                    if matches!(val, Value::Array(_) | Value::Object(_)) {
+                        stack.push((val, depth + 1));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// 原生 MCP JSON-RPC 2.0 协议调度器。
@@ -107,6 +151,12 @@ impl McpDispatcher {
     /// 处理已解析的 JSON-RPC 消息对象；若消息为通知则返回 `None`。
     #[must_use]
     pub fn handle_value(&self, req: Value) -> Option<Value> {
+        if exceeds_json_depth(&req, MAX_JSON_NESTING_DEPTH) {
+            return Some(jsonrpc_err_response(
+                Value::Null,
+                &JsonRpcError::invalid_request("JSON-RPC payload exceeds maximum nesting depth"),
+            ));
+        }
         let Value::Object(mut obj) = req else {
             return Some(jsonrpc_err_response(
                 Value::Null,
@@ -180,13 +230,9 @@ impl McpDispatcher {
     }
 
     fn handle_tools_list(&self) -> Value {
-        let policy = self.policy.snapshot();
-        let tools: Vec<Value> = self
-            .registry
-            .list_authorized_tools(&policy)
-            .into_iter()
-            .map(|spec| spec.to_wire_value())
-            .collect();
+        let tools = self
+            .policy
+            .with_read(|policy| self.registry.list_authorized_wire_values(policy));
         json!({ "tools": tools })
     }
 
@@ -224,8 +270,7 @@ impl McpDispatcher {
             )));
         };
 
-        let policy = self.policy.snapshot();
-        if let Err(reason) = policy.authorize_call(&spec, &arguments) {
+        if let Err(reason) = self.policy.authorize_call(&spec, &arguments) {
             return Err(JsonRpcError::unauthorized_tier(reason));
         }
 
