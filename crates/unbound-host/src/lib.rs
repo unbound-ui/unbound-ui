@@ -25,7 +25,6 @@ use std::alloc::GlobalAlloc as _;
 use std::path::{Path, PathBuf};
 
 use libloading::{Library, Symbol};
-use rustc_hash::FxHashMap;
 use unbound_abi::action::RawAction;
 use unbound_abi::desc::{RawNodeDesc, RawNodeId};
 use unbound_abi::plugin::{
@@ -87,20 +86,53 @@ pub struct HostNode {
     pub children: Vec<RawNodeId>,
 }
 
+/// 单帧 [`NodeArena`] 允许的最大节点数，防止失控 guest 触发 `u32` 溢出或内存耗尽。
+const MAX_ARENA_NODES: usize = 1_000_000;
+
+/// [`NodeArena`] 帧间复用的节点池容量上限，避免偶发峰值永久驻留内存。
+const MAX_POOLED_NODES: usize = 4_096;
+
+/// 复用节点保留的文本缓冲区容量上限（字节）。
+const MAX_POOLED_NODE_TEXT_CAP: usize = 4_096;
+
+/// 复用节点保留的子节点列表容量上限（条目数）。
+const MAX_POOLED_NODE_CHILDREN_CAP: usize = 64;
+
+/// 单节点文本载荷上限（16 MiB），防止 guest 传入畸形长度导致越界切片或 OOM。
+const MAX_NODE_TEXT_BYTES: usize = 16 * 1024 * 1024;
+
+/// 状态快照与热重载迁移缓冲区的最大导出字节数（64 MiB）。
+const MAX_STATE_EXPORT_BYTES: usize = 64 * 1024 * 1024;
+
 /// 由 guest 的 `build_view` 过程填充的扁平节点 arena。
+///
+/// 节点 ID 严格按 `1..=nodes.len()` 顺序分配，因此可通过 `id.0 - 1` 直接 O(1) 定位，
+/// 无需维护哈希索引表；同时在帧间复用已分配的 `HostNode` 内部 `String`/`Vec` 容量。
 #[derive(Default, Debug)]
 pub struct NodeArena {
     nodes: Vec<HostNode>,
-    index: FxHashMap<u32, usize>,
+    node_pool: Vec<HostNode>,
     roots: Vec<RawNodeId>,
     finished_root: Option<RawNodeId>,
 }
 
 impl NodeArena {
-    /// 丢弃上一帧数据但保留底层内存分配。
+    /// 丢弃上一帧数据但保留底层内存分配并回收可复用节点缓冲。
     pub fn clear(&mut self) {
-        self.nodes.clear();
-        self.index.clear();
+        for mut node in self.nodes.drain(..) {
+            if self.node_pool.len() < MAX_POOLED_NODES {
+                node.text.clear();
+                if node.text.capacity() > MAX_POOLED_NODE_TEXT_CAP {
+                    node.text.shrink_to(MAX_POOLED_NODE_TEXT_CAP);
+                }
+                node.children.clear();
+                if node.children.capacity() > MAX_POOLED_NODE_CHILDREN_CAP {
+                    node.children.shrink_to(MAX_POOLED_NODE_CHILDREN_CAP);
+                }
+                node.action = None;
+                self.node_pool.push(node);
+            }
+        }
         self.roots.clear();
         self.finished_root = None;
     }
@@ -134,12 +166,21 @@ impl NodeArena {
         self.finished_root
     }
 
+    #[inline]
+    fn slot_of(&self, id: RawNodeId) -> Option<usize> {
+        let slot = id.0.checked_sub(1)? as usize;
+        (slot < self.nodes.len()).then_some(slot)
+    }
+
     #[must_use]
     pub fn get(&self, id: RawNodeId) -> Option<&HostNode> {
-        self.index.get(&id.0).map(|slot| &self.nodes[*slot])
+        self.slot_of(id).map(|slot| &self.nodes[slot])
     }
 
     fn push(&mut self, parent: RawNodeId, desc: RawNodeDesc) -> RawNodeId {
+        if self.nodes.len() >= MAX_ARENA_NODES {
+            return RawNodeId::ROOT;
+        }
         // ID 从 1 开始：`RawNodeId::ROOT` (0) 是“虚拟”根，guest 可将其
         // 用作父节点而无需自行持有对应节点。
         let id = RawNodeId(self.nodes.len() as u32 + 1);
@@ -147,32 +188,38 @@ impl NodeArena {
             // `ROOT` 是合法父节点：该节点成为树的根节点。
             // 过去会落入 `else` 分支并查找 ID 0（必然失败）——导致节点既不在
             // 根列表中也不在任何子节点列表中，静默从树中消失。
-            //
             self.roots.push(id);
-        } else if let Some(slot) = self.index.get(&parent.0).copied() {
+        } else if let Some(slot) = self.slot_of(parent) {
             self.nodes[slot].children.push(id);
         }
-        self.index.insert(id.0, self.nodes.len());
-        self.nodes.push(HostNode {
-            id,
-            parent,
-            desc,
-            text: String::new(),
-            action: None,
-            children: Vec::new(),
-        });
+        let node = if let Some(mut recycled) = self.node_pool.pop() {
+            recycled.id = id;
+            recycled.parent = parent;
+            recycled.desc = desc;
+            recycled
+        } else {
+            HostNode {
+                id,
+                parent,
+                desc,
+                text: String::new(),
+                action: None,
+                children: Vec::new(),
+            }
+        };
+        self.nodes.push(node);
         id
     }
 
     fn set_text(&mut self, id: RawNodeId, text: &str) {
-        if let Some(slot) = self.index.get(&id.0).copied() {
+        if let Some(slot) = self.slot_of(id) {
             self.nodes[slot].text.clear();
             self.nodes[slot].text.push_str(text);
         }
     }
 
     fn bind(&mut self, id: RawNodeId, action: RawAction) {
-        if let Some(slot) = self.index.get(&id.0).copied() {
+        if let Some(slot) = self.slot_of(id) {
             self.nodes[slot].action = Some(action);
         }
     }
@@ -271,10 +318,25 @@ impl GuestHost {
     pub fn load(&mut self, path: impl AsRef<Path>) -> Result<(), HostError> {
         let shadow = self.shadow_copy(path.as_ref())?;
         // SAFETY: 路径为 cargo 生成的有效动态库；只要使用虚表，库就保持存活。
-        //
-        let library = unsafe { Library::new(&shadow)? };
-        let vtable = unsafe { read_vtable(&library)? };
-        self.mount(library, vtable)?;
+        let library = match unsafe { Library::new(&shadow) } {
+            Ok(lib) => lib,
+            Err(err) => {
+                self.discard_shadow(&shadow);
+                return Err(err.into());
+            }
+        };
+        let vtable = match unsafe { read_vtable(&library) } {
+            Ok(vt) => vt,
+            Err(err) => {
+                drop(library);
+                self.discard_shadow(&shadow);
+                return Err(err);
+            }
+        };
+        if let Err(err) = self.mount(library, vtable) {
+            self.discard_shadow(&shadow);
+            return Err(err);
+        }
         self.library_shadow = Some(shadow);
         Ok(())
     }
@@ -306,7 +368,7 @@ impl GuestHost {
         }
         self.schema_hash = Some(vtable.state_schema_hash);
         self.vtable = Some(vtable);
-        self.loads += 1;
+        self.loads = self.loads.saturating_add(1);
         Ok(())
     }
 
@@ -321,11 +383,30 @@ impl GuestHost {
     pub fn reload(&mut self, path: impl AsRef<Path>) -> Result<StateHandoff, HostError> {
         let shadow = self.shadow_copy(path.as_ref())?;
         // SAFETY: 见 `load`。
-        let library = unsafe { Library::new(&shadow)? };
-        let fresh = unsafe { read_vtable(&library)? };
-        let handoff = self.reload_vtable(fresh)?;
+        let library = match unsafe { Library::new(&shadow) } {
+            Ok(lib) => lib,
+            Err(err) => {
+                self.discard_shadow(&shadow);
+                return Err(err.into());
+            }
+        };
+        let fresh = match unsafe { read_vtable(&library) } {
+            Ok(vt) => vt,
+            Err(err) => {
+                drop(library);
+                self.discard_shadow(&shadow);
+                return Err(err);
+            }
+        };
+        let handoff = match self.reload_vtable(fresh) {
+            Ok(h) => h,
+            Err(err) => {
+                drop(library);
+                self.discard_shadow(&shadow);
+                return Err(err);
+            }
+        };
         // 旧库已由 `reload_vtable` 卸载，因此旧影子拷贝已解锁并可删除。
-        //
         self.release_library_shadow();
         self.library = Some(library);
         self.library_shadow = Some(shadow);
@@ -360,33 +441,43 @@ impl GuestHost {
             // SAFETY: `old` 与 `old_state` 配对，且此时旧库仍处于加载状态。
             //
             match (handoff, old) {
-                (StateHandoff::ZeroCopy, Some(_old)) => {
-                    // 布局相同：直接移交指针。绝对不能运行旧的 `drop_state`——
-                    // 新 guest 现在拥有它——host 则继续使用同一指针。
-                    //
-                    (fresh.adopt_state)(old_state);
-                    self.state = old_state;
+                (StateHandoff::ZeroCopy, Some(old)) => {
+                    if old_state.is_null() {
+                        // 旧状态异常为空时避免将空指针交给 `adopt_state`，安全回退到全新初始化。
+                        (old.on_unload)();
+                        self.state = (fresh.init_state)();
+                    } else {
+                        // 布局相同：直接移交指针。绝对不能运行旧的 `drop_state`——
+                        // 新 guest 现在拥有它——但旧 guest 自身仍需在卸载前执行 `on_unload`。
+                        (fresh.adopt_state)(old_state);
+                        (old.on_unload)();
+                        self.state = old_state;
+                    }
                 }
                 (StateHandoff::Migrate, Some(old)) => {
-                    // 迁移通过 *migration* 钩子导出，而非 `snapshot`：
-                    // guest 可在导出时重塑状态以匹配新 schema。
-                    //
-                    let buffer = export_state(old_state, old.migrate_export);
-                    (old.drop_state)(old_state);
-                    // 旧 guest 已完成使命：在卸载其动态库前先让它释放所持资源。
-                    //
-                    (old.on_unload)();
-                    self.state = (fresh.migrate_import)(buffer.as_ptr(), buffer.len());
-                    if self.state.is_null() {
-                        // guest 无法解码缓冲区。回退到全新状态比向 host 交出空指针
-                        // 导致解引用崩溃要安全得多。
-                        //
+                    if old_state.is_null() {
+                        (old.on_unload)();
                         self.state = (fresh.init_state)();
+                    } else {
+                        // 迁移通过 *migration* 钩子导出，而非 `snapshot`：
+                        // guest 可在导出时重塑状态以匹配新 schema。
+                        let buffer = export_state(old_state, old.migrate_export);
+                        (old.drop_state)(old_state);
+                        // 旧 guest 已完成使命：在卸载其动态库前先让它释放所持资源。
+                        (old.on_unload)();
+                        self.state = (fresh.migrate_import)(buffer.as_ptr(), buffer.len());
+                        if self.state.is_null() {
+                            // guest 无法解码缓冲区。回退到全新状态比向 host 交出空指针
+                            // 导致解引用崩溃要安全得多。
+                            self.state = (fresh.init_state)();
+                        }
                     }
                 }
                 _ => {
                     if let Some(old) = old {
-                        (old.drop_state)(old_state);
+                        if !old_state.is_null() {
+                            (old.drop_state)(old_state);
+                        }
                         (old.on_unload)();
                     }
                     self.state = (fresh.init_state)();
@@ -397,7 +488,7 @@ impl GuestHost {
         self.library = None;
         self.vtable = Some(fresh);
         self.schema_hash = Some(fresh.state_schema_hash);
-        self.loads += 1;
+        self.loads = self.loads.saturating_add(1);
         self.arena.clear();
         Ok(handoff)
     }
@@ -437,6 +528,14 @@ impl GuestHost {
         }
     }
 
+    /// 加载或重载失败时立即清理本次新建的影子拷贝，防止失败重试泄漏临时文件。
+    fn discard_shadow(&mut self, shadow: &Path) {
+        if let Some(pos) = self.shadows.iter().position(|p| p == shadow) {
+            let path = self.shadows.swap_remove(pos);
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
     /// 已挂载 guest 时返回 true。
     #[must_use]
     pub fn is_mounted(&self) -> bool {
@@ -469,8 +568,11 @@ impl GuestHost {
         let Some(vtable) = self.vtable else {
             return Err(HostError::NoGuest);
         };
+        if self.state.is_null() {
+            return Err(HostError::NoGuest);
+        }
         unsafe {
-            // SAFETY: 虚表存活且状态归属于它。
+            // SAFETY: 虚表存活且状态非空并归属于它。
             (vtable.reduce)(self.state, action);
         }
         Ok(())
@@ -484,8 +586,11 @@ impl GuestHost {
         let Some(vtable) = self.vtable else {
             return Err(HostError::NoGuest);
         };
+        if self.state.is_null() {
+            return Err(HostError::NoGuest);
+        }
         self.arena.clear();
-        self.generation += 1;
+        self.generation = self.generation.wrapping_add(1);
         let mut context = HostRenderContext {
             abi_version: ABI_VERSION,
             struct_size: core::mem::size_of::<HostRenderContext>() as u32,
@@ -512,6 +617,9 @@ impl GuestHost {
         let Some(vtable) = self.vtable else {
             return Err(HostError::NoGuest);
         };
+        if self.state.is_null() {
+            return Err(HostError::NoGuest);
+        }
         Ok(export_state(self.state, vtable.snapshot))
     }
 
@@ -525,7 +633,7 @@ impl GuestHost {
             // 无需拷贝（例如测试夹具）；交由加载器报告错误。
             return Ok(path.to_path_buf());
         }
-        self.shadow_counter += 1;
+        self.shadow_counter = self.shadow_counter.wrapping_add(1);
         let file_name = path.file_name().map_or_else(
             || "guest.dll".to_owned(),
             |name| name.to_string_lossy().into_owned(),
@@ -625,6 +733,9 @@ fn export_state(
     export: unsafe extern "C" fn(GuestState, *mut ByteBuffer),
 ) -> Vec<u8> {
     let mut buffer: Vec<u8> = Vec::new();
+    if state.is_null() {
+        return buffer;
+    }
     // 缓冲区过小时，guest 报告其所需大小。
     let needed: u32 = unsafe {
         let mut view = ByteBuffer {
@@ -635,10 +746,14 @@ fn export_state(
         export(state, &mut view);
         view.len
     };
-    if needed == 0 {
+    let needed_usize = needed as usize;
+    if needed_usize == 0 || needed_usize > MAX_STATE_EXPORT_BYTES {
         return buffer;
     }
-    buffer.resize(needed as usize, 0);
+    if buffer.try_reserve_exact(needed_usize).is_err() {
+        return buffer;
+    }
+    buffer.resize(needed_usize, 0);
     unsafe {
         let mut view = ByteBuffer {
             ptr: buffer.as_mut_ptr(),
@@ -646,7 +761,8 @@ fn export_state(
             len: 0,
         };
         export(state, &mut view);
-        buffer.truncate(view.len as usize);
+        let written = (view.len as usize).min(needed_usize);
+        buffer.truncate(written);
     }
     buffer
 }
@@ -667,7 +783,7 @@ unsafe extern "C" fn host_push_node(
 }
 
 unsafe extern "C" fn host_set_text(ctx: *mut c_void, node: RawNodeId, ptr: *const u8, len: usize) {
-    if ctx.is_null() || (ptr.is_null() && len > 0) {
+    if ctx.is_null() || len > MAX_NODE_TEXT_BYTES || (ptr.is_null() && len > 0) {
         return;
     }
     let arena = unsafe { &mut *ctx.cast::<NodeArena>() };
@@ -739,13 +855,18 @@ unsafe extern "C" fn sys_realloc(
     align: usize,
     new_size: usize,
 ) -> *mut u8 {
-    let Ok(layout) = core::alloc::Layout::from_size_align(old_size.max(1), align.max(1)) else {
+    let clamped_align = align.max(1);
+    let Ok(layout) = core::alloc::Layout::from_size_align(old_size.max(1), clamped_align) else {
         return core::ptr::null_mut();
     };
+    let clamped_new = new_size.max(1);
+    if core::alloc::Layout::from_size_align(clamped_new, clamped_align).is_err() {
+        return core::ptr::null_mut();
+    }
     if ptr.is_null() {
         return unsafe { sys_alloc(new_size, align) };
     }
-    unsafe { SYSTEM.realloc(ptr, layout, new_size.max(1)) }
+    unsafe { SYSTEM.realloc(ptr, layout, clamped_new) }
 }
 
 /// 提升为 `'static` 的默认分配器虚表，供 guest 缓存使用。

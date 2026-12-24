@@ -132,14 +132,24 @@ pub(crate) fn notify_clipboard_paste_completed(event: ClipboardPasteCompletedEve
 /// - 去除普通目录尾随反斜杠（保留盘符根目录如 `C:\` 与 UNC 根 `\\`）。
 #[must_use]
 pub fn normalize_win32_cf_hdrop_path(raw: &str) -> String {
-    let stripped = if let Some(rest) = strip_prefix_ascii_case(raw, r"\\?\UNC\") {
-        format!(r"\\{rest}")
+    let (prefix_unc, body) = if let Some(rest) = strip_prefix_ascii_case(raw, r"\\?\UNC\") {
+        (true, rest)
     } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        rest.to_owned()
+        (false, rest)
     } else {
-        raw.to_owned()
+        (false, raw)
     };
-    let mut normalized = stripped.replace('/', r"\");
+    let mut normalized = String::with_capacity(body.len() + if prefix_unc { 2 } else { 0 });
+    if prefix_unc {
+        normalized.push_str(r"\\");
+    }
+    if body.contains('/') {
+        for ch in body.chars() {
+            normalized.push(if ch == '/' { '\\' } else { ch });
+        }
+    } else {
+        normalized.push_str(body);
+    }
     // 保留盘符根（如 `C:\`）与 UNC 根（`\\`），去除其余路径多余尾随反斜杠。
     while normalized.ends_with('\\') {
         let bytes = normalized.as_bytes();
@@ -208,18 +218,25 @@ pub fn encode_gnome_copied_files(paths: &[PathBuf], effect: ClipboardFileDropEff
 }
 
 /// 解码 `x-special/gnome-copied-files` 载荷为传输效果与本地路径列表（容忍 `\r\n` 与尾随 NUL）。
+///
+/// 载荷超过 [`MAX_CLIPBOARD_BYTES`] 时直接拒绝并返回 `None`。
 #[must_use]
 pub fn decode_gnome_copied_files(raw: &str) -> Option<(ClipboardFileDropEffect, Vec<PathBuf>)> {
+    if raw.len() > MAX_CLIPBOARD_BYTES {
+        return None;
+    }
     let cleaned = raw.trim_end_matches('\0');
-    let mut lines = cleaned.lines();
-    let header = lines.next()?.trim();
+    let (header_raw, rest) = match cleaned.split_once('\n') {
+        Some((head, tail)) => (head, tail),
+        None => (cleaned, ""),
+    };
+    let header = header_raw.trim();
     let effect = match header {
         "copy" => ClipboardFileDropEffect::Copy,
         "cut" => ClipboardFileDropEffect::Move,
         _ => return None,
     };
-    let rest: String = lines.collect::<Vec<_>>().join("\n");
-    let paths = crate::linux_dnd::decode_uri_list(&rest);
+    let paths = crate::linux_dnd::decode_uri_list(rest);
     Some((effect, paths))
 }
 
@@ -335,15 +352,19 @@ pub fn decode_png_to_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), Clipboard
     let pixel_count = (width as usize)
         .checked_mul(height as usize)
         .ok_or(ClipboardError::Os)?;
-    let src = &raw[..frame.buffer_size()];
+    let frame_bytes = frame.buffer_size();
     let rgba = match frame.color_type {
         png::ColorType::Rgba => {
-            if src.len() < pixel_count.saturating_mul(4) {
+            let needed = pixel_count.checked_mul(4).ok_or(ClipboardError::Os)?;
+            if frame_bytes < needed || raw.len() < needed {
                 return Err(ClipboardError::Os);
             }
-            src[..pixel_count * 4].to_vec()
+            // 直接截断并复用已解码的 `raw` 缓冲，避免整图二次拷贝分配。
+            raw.truncate(needed);
+            raw
         }
         png::ColorType::Rgb => {
+            let src = &raw[..frame_bytes];
             if src.len() < pixel_count.saturating_mul(3) {
                 return Err(ClipboardError::Os);
             }
@@ -354,6 +375,7 @@ pub fn decode_png_to_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), Clipboard
             out
         }
         png::ColorType::GrayscaleAlpha => {
+            let src = &raw[..frame_bytes];
             if src.len() < pixel_count.saturating_mul(2) {
                 return Err(ClipboardError::Os);
             }
@@ -364,6 +386,7 @@ pub fn decode_png_to_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), Clipboard
             out
         }
         png::ColorType::Grayscale => {
+            let src = &raw[..frame_bytes];
             if src.len() < pixel_count {
                 return Err(ClipboardError::Os);
             }
@@ -2851,6 +2874,16 @@ mod tests {
             decode_utf16_with_utf8_limit(&[0xDC00], 2),
             Err(ClipboardError::TooLarge { bytes: 3, limit: 2 })
         );
+    }
+
+    #[test]
+    fn decode_gnome_copied_files_rejects_oversized_payload() {
+        let mut huge = String::with_capacity(MAX_CLIPBOARD_BYTES + 32);
+        huge.push_str("copy\nfile:///");
+        for _ in 0..(MAX_CLIPBOARD_BYTES + 1) {
+            huge.push('a');
+        }
+        assert_eq!(decode_gnome_copied_files(&huge), None);
     }
 
     #[test]

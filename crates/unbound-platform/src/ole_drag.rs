@@ -161,13 +161,13 @@ impl OutboundFileDragRequest {
             ));
         }
         for path in &self.paths {
-            let units = encode_path_utf16(path);
-            if units.is_empty() {
+            let (is_empty, has_nul) = inspect_path_utf16(path);
+            if is_empty {
                 return Err(PlatformError::Window(
                     "outbound file drag path must not be empty".to_string(),
                 ));
             }
-            if units.contains(&0) {
+            if has_nul {
                 return Err(PlatformError::Window(
                     "outbound file drag path must not contain interior NUL characters".to_string(),
                 ));
@@ -278,17 +278,76 @@ pub const fn effect_from_win32_mask(mask: u32) -> FileDragEffect {
     }
 }
 
-/// 将单个路径编码为 UTF-16 码元序列（不含末尾 NUL）。
-fn encode_path_utf16(path: &std::path::Path) -> Vec<u16> {
+/// 零分配检查路径编码为 UTF-16 后是否为空或包含内嵌 NUL。
+fn inspect_path_utf16(path: &std::path::Path) -> (bool, bool) {
+    let mut is_empty = true;
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
-        path.as_os_str().encode_wide().collect()
+        for unit in path.as_os_str().encode_wide() {
+            is_empty = false;
+            if unit == 0 {
+                return (false, true);
+            }
+        }
     }
     #[cfg(not(windows))]
     {
-        path.to_string_lossy().encode_utf16().collect()
+        for unit in path.to_string_lossy().encode_utf16() {
+            is_empty = false;
+            if unit == 0 {
+                return (false, true);
+            }
+        }
     }
+    (is_empty, false)
+}
+
+/// 单次 `CF_HDROP` 解析允许的最大路径条目数。
+const MAX_CF_HDROP_PATHS: usize = 65_536;
+
+/// 将单个路径直接以 UTF-16LE 写入输出缓冲（不含末尾 NUL），同步校验非空、无内嵌 NUL 与字节上限。
+fn append_path_utf16le(path: &std::path::Path, bytes: &mut Vec<u8>) -> Result<(), PlatformError> {
+    let start_len = bytes.len();
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        for unit in path.as_os_str().encode_wide() {
+            if unit == 0 {
+                return Err(PlatformError::Window(
+                    "CF_HDROP path must not contain interior NUL characters".to_string(),
+                ));
+            }
+            if bytes.len().saturating_add(6) > crate::clipboard::MAX_CLIPBOARD_BYTES {
+                return Err(PlatformError::Window(
+                    "CF_HDROP payload exceeds maximum clipboard size".to_string(),
+                ));
+            }
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        for unit in path.to_string_lossy().encode_utf16() {
+            if unit == 0 {
+                return Err(PlatformError::Window(
+                    "CF_HDROP path must not contain interior NUL characters".to_string(),
+                ));
+            }
+            if bytes.len().saturating_add(6) > crate::clipboard::MAX_CLIPBOARD_BYTES {
+                return Err(PlatformError::Window(
+                    "CF_HDROP payload exceeds maximum clipboard size".to_string(),
+                ));
+            }
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+    }
+    if bytes.len() == start_len {
+        return Err(PlatformError::Window(
+            "CF_HDROP path must not be empty".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// 构造符合 Win32 `CF_HDROP` 规范的纯 UTF-16 二进制载荷（`fWide = 1`）。
@@ -302,39 +361,23 @@ fn encode_path_utf16(path: &std::path::Path) -> Vec<u16> {
 /// - 偏移 `20..`：逐条路径的 UTF-16LE 字节流，路径间以单 `0x0000` 分隔，末尾额外追加一个 `0x0000` 构成双空终止。
 ///
 /// # Errors
-/// 当 `paths` 为空、包含空路径或含内嵌 NUL 字符时返回 [`PlatformError::Window`]。
+/// 当 `paths` 为空、包含空路径、含内嵌 NUL 字符或超出 [`crate::clipboard::MAX_CLIPBOARD_BYTES`] 上限时返回 [`PlatformError::Window`]。
 pub fn build_cf_hdrop_payload(paths: &[PathBuf]) -> Result<Vec<u8>, PlatformError> {
     if paths.is_empty() {
         return Err(PlatformError::Window(
             "CF_HDROP payload requires at least one path".to_string(),
         ));
     }
-
-    let mut encoded_paths = Vec::with_capacity(paths.len());
-    let mut total_units: usize = 1; // 末尾双空终止的第二个 NUL
-    for path in paths {
-        let units = encode_path_utf16(path);
-        if units.is_empty() {
-            return Err(PlatformError::Window(
-                "CF_HDROP path must not be empty".to_string(),
-            ));
-        }
-        if units.contains(&0) {
-            return Err(PlatformError::Window(
-                "CF_HDROP path must not contain interior NUL characters".to_string(),
-            ));
-        }
-        total_units = total_units
-            .checked_add(units.len() + 1)
-            .ok_or_else(|| PlatformError::Window("CF_HDROP payload size overflow".to_string()))?;
-        encoded_paths.push(units);
+    if paths.len() > MAX_CF_HDROP_PATHS {
+        return Err(PlatformError::Window(
+            "CF_HDROP payload exceeds maximum path count".to_string(),
+        ));
     }
 
-    let total_bytes = DROPFILES_HEADER_BYTES
-        .checked_add(total_units.saturating_mul(2))
-        .ok_or_else(|| PlatformError::Window("CF_HDROP payload byte size overflow".to_string()))?;
-
-    let mut bytes = Vec::with_capacity(total_bytes);
+    let estimated = DROPFILES_HEADER_BYTES
+        .saturating_add(paths.len().saturating_mul(64))
+        .min(crate::clipboard::MAX_CLIPBOARD_BYTES);
+    let mut bytes = Vec::with_capacity(estimated);
     // DROPFILES 头（20 字节，小端序）
     bytes.extend_from_slice(&(DROPFILES_HEADER_BYTES as u32).to_le_bytes()); // pFiles
     bytes.extend_from_slice(&0i32.to_le_bytes()); // pt.x
@@ -342,10 +385,8 @@ pub fn build_cf_hdrop_payload(paths: &[PathBuf]) -> Result<Vec<u8>, PlatformErro
     bytes.extend_from_slice(&0u32.to_le_bytes()); // fNC
     bytes.extend_from_slice(&1u32.to_le_bytes()); // fWide = TRUE
 
-    for units in encoded_paths {
-        for unit in units {
-            bytes.extend_from_slice(&unit.to_le_bytes());
-        }
+    for path in paths {
+        append_path_utf16le(path, &mut bytes)?;
         bytes.extend_from_slice(&0u16.to_le_bytes());
     }
     // 双空终止符
@@ -357,8 +398,13 @@ pub fn build_cf_hdrop_payload(paths: &[PathBuf]) -> Result<Vec<u8>, PlatformErro
 /// 解析 Win32 `CF_HDROP` 二进制载荷为路径列表（支持纯 UTF-16 `fWide != 0` 与兼容 ANSI 解码）。
 ///
 /// # Errors
-/// 当头部长度不足、`pFiles` 越界、UTF-16 字节长度非偶数或未包含任何有效路径时返回 [`PlatformError::Window`]。
+/// 当载荷超限、头部长度不足、`pFiles` 越界、UTF-16 字节长度非偶数或未包含任何有效路径时返回 [`PlatformError::Window`]。
 pub fn parse_cf_hdrop_payload(bytes: &[u8]) -> Result<Vec<PathBuf>, PlatformError> {
+    if bytes.len() > crate::clipboard::MAX_CLIPBOARD_BYTES {
+        return Err(PlatformError::Window(
+            "CF_HDROP payload exceeds maximum clipboard size".to_string(),
+        ));
+    }
     if bytes.len() < DROPFILES_HEADER_BYTES {
         return Err(PlatformError::Window(
             "CF_HDROP payload is shorter than DROPFILES header".to_string(),
@@ -386,6 +432,11 @@ pub fn parse_cf_hdrop_payload(bytes: &[u8]) -> Result<Vec<PathBuf>, PlatformErro
                 if current.is_empty() {
                     break;
                 }
+                if paths.len() >= MAX_CF_HDROP_PATHS {
+                    return Err(PlatformError::Window(
+                        "CF_HDROP payload exceeds maximum path count".to_string(),
+                    ));
+                }
                 paths.push(PathBuf::from(String::from_utf16_lossy(&current)));
                 current.clear();
             } else {
@@ -398,6 +449,11 @@ pub fn parse_cf_hdrop_payload(bytes: &[u8]) -> Result<Vec<PathBuf>, PlatformErro
             if byte == 0 {
                 if current.is_empty() {
                     break;
+                }
+                if paths.len() >= MAX_CF_HDROP_PATHS {
+                    return Err(PlatformError::Window(
+                        "CF_HDROP payload exceeds maximum path count".to_string(),
+                    ));
                 }
                 paths.push(PathBuf::from(
                     String::from_utf8_lossy(&current).into_owned(),
@@ -1339,6 +1395,15 @@ mod tests {
             effect_from_win32_mask(DROPEFFECT_LINK_MASK),
             FileDragEffect::Link
         );
+    }
+
+    #[test]
+    fn cf_hdrop_rejects_oversized_payload_and_path_count() {
+        let oversized = vec![0u8; crate::clipboard::MAX_CLIPBOARD_BYTES + 2];
+        assert!(parse_cf_hdrop_payload(&oversized).is_err());
+
+        let too_many_paths = vec![PathBuf::from("a"); MAX_CF_HDROP_PATHS + 1];
+        assert!(build_cf_hdrop_payload(&too_many_paths).is_err());
     }
 
     #[cfg(not(windows))]

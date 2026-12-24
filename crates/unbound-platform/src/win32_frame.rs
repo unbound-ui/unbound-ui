@@ -169,36 +169,47 @@ impl FrameHitMetrics {
         }
     }
 
-    /// 更新缩放因子。
+    /// 更新缩放因子（非有限或非正值安全回退为 `1.0`）。
     pub fn set_scale_factor(&self, factor: f32) {
-        let permille = (factor.clamp(0.25, 5.0) * 1000.0).round() as u32;
-        self.scale_permille.store(permille, Ordering::Release);
+        let safe = if factor.is_finite() && factor > 0.0 {
+            factor.clamp(0.25, 5.0)
+        } else {
+            1.0
+        };
+        let permille = (safe * 1000.0).round() as u32;
+        self.scale_permille
+            .store(permille.max(250), Ordering::Release);
     }
 
-    /// 读取缩放因子。
+    /// 读取缩放因子（异常零值时安全回退为 `1.0`）。
     #[must_use]
     pub fn scale_factor(&self) -> f32 {
-        self.scale_permille.load(Ordering::Acquire) as f32 / 1000.0
+        let permille = self.scale_permille.load(Ordering::Acquire);
+        if permille == 0 {
+            1.0
+        } else {
+            permille as f32 / 1000.0
+        }
     }
 
     /// 更新标题栏高度（逻辑像素）。
     pub fn set_title_bar_height(&self, height: f32) {
         self.title_bar_height
-            .store(height.round() as i32, Ordering::Release);
+            .store(finite_round_i32(height), Ordering::Release);
     }
 
     /// 更新最大化按钮矩形（逻辑像素）。
     pub fn set_maximize_button_rect(&self, rect: Rect) {
         self.max_btn_left
-            .store(rect.origin.x.round() as i32, Ordering::Release);
+            .store(finite_round_i32(rect.origin.x), Ordering::Release);
         self.max_btn_top
-            .store(rect.origin.y.round() as i32, Ordering::Release);
+            .store(finite_round_i32(rect.origin.y), Ordering::Release);
         self.max_btn_right.store(
-            (rect.origin.x + rect.width()).round() as i32,
+            finite_round_i32(rect.origin.x + rect.width()),
             Ordering::Release,
         );
         self.max_btn_bottom.store(
-            (rect.origin.y + rect.height()).round() as i32,
+            finite_round_i32(rect.origin.y + rect.height()),
             Ordering::Release,
         );
     }
@@ -206,15 +217,15 @@ impl FrameHitMetrics {
     /// 更新最小化按钮矩形（逻辑像素）。
     pub fn set_minimize_button_rect(&self, rect: Rect) {
         self.min_btn_left
-            .store(rect.origin.x.round() as i32, Ordering::Release);
+            .store(finite_round_i32(rect.origin.x), Ordering::Release);
         self.min_btn_top
-            .store(rect.origin.y.round() as i32, Ordering::Release);
+            .store(finite_round_i32(rect.origin.y), Ordering::Release);
         self.min_btn_right.store(
-            (rect.origin.x + rect.width()).round() as i32,
+            finite_round_i32(rect.origin.x + rect.width()),
             Ordering::Release,
         );
         self.min_btn_bottom.store(
-            (rect.origin.y + rect.height()).round() as i32,
+            finite_round_i32(rect.origin.y + rect.height()),
             Ordering::Release,
         );
     }
@@ -222,15 +233,15 @@ impl FrameHitMetrics {
     /// 更新关闭按钮矩形（逻辑像素）。
     pub fn set_close_button_rect(&self, rect: Rect) {
         self.close_btn_left
-            .store(rect.origin.x.round() as i32, Ordering::Release);
+            .store(finite_round_i32(rect.origin.x), Ordering::Release);
         self.close_btn_top
-            .store(rect.origin.y.round() as i32, Ordering::Release);
+            .store(finite_round_i32(rect.origin.y), Ordering::Release);
         self.close_btn_right.store(
-            (rect.origin.x + rect.width()).round() as i32,
+            finite_round_i32(rect.origin.x + rect.width()),
             Ordering::Release,
         );
         self.close_btn_bottom.store(
-            (rect.origin.y + rect.height()).round() as i32,
+            finite_round_i32(rect.origin.y + rect.height()),
             Ordering::Release,
         );
     }
@@ -282,8 +293,16 @@ impl FrameHitMetrics {
     /// 直接破坏 Win11 贴靠布局的悬停对齐。
     #[must_use]
     pub fn ui_rect_to_frame_logical(rect: Rect, ui_scale: f32, scale_factor: f32) -> Rect {
-        let ui_scale = ui_scale.max(0.5);
-        let scale_factor = scale_factor.max(0.5);
+        let ui_scale = if ui_scale.is_finite() && ui_scale > 0.0 {
+            ui_scale.max(0.5)
+        } else {
+            1.0
+        };
+        let scale_factor = if scale_factor.is_finite() && scale_factor > 0.0 {
+            scale_factor.max(0.5)
+        } else {
+            1.0
+        };
         let factor = ui_scale / scale_factor;
         Rect::new(
             rect.origin.x * factor,
@@ -291,6 +310,15 @@ impl FrameHitMetrics {
             rect.size.x * factor,
             rect.size.y * factor,
         )
+    }
+}
+
+#[inline]
+fn finite_round_i32(value: f32) -> i32 {
+    if value.is_finite() {
+        value.round() as i32
+    } else {
+        0
     }
 }
 
@@ -341,7 +369,12 @@ pub fn evaluate_frame_nchittest(
     is_maximized: bool,
     resizable: bool,
 ) -> FrameHitResult {
-    let scale = metrics.scale_factor().max(0.5);
+    let raw_scale = metrics.scale_factor();
+    let scale = if raw_scale.is_finite() && raw_scale > 0.0 {
+        raw_scale.max(0.5)
+    } else {
+        1.0
+    };
     let logical_x = (client_pt_x as f32 / scale).round() as i32;
     let logical_y = (client_pt_y as f32 / scale).round() as i32;
 
@@ -3036,6 +3069,35 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn frame_hit_metrics_sanitizes_non_finite_and_zero_scale_factors() {
+        let metrics = FrameHitMetrics::new();
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -1.5] {
+            metrics.set_scale_factor(invalid);
+            let scale = metrics.scale_factor();
+            assert!(
+                scale.is_finite() && scale > 0.0,
+                "got {scale} for {invalid}"
+            );
+            assert!((scale - 1.0).abs() < 0.001);
+        }
+
+        let rect = Rect::new(100.0, 20.0, 46.0, 32.0);
+        for (ui_scale, dpi_scale) in [
+            (f32::NAN, 1.5),
+            (1.5, f32::NAN),
+            (f32::INFINITY, f32::INFINITY),
+            (0.0, 0.0),
+            (-2.0, f32::NEG_INFINITY),
+        ] {
+            let converted = FrameHitMetrics::ui_rect_to_frame_logical(rect, ui_scale, dpi_scale);
+            assert!(converted.origin.x.is_finite());
+            assert!(converted.origin.y.is_finite());
+            assert!(converted.size.x.is_finite());
+            assert!(converted.size.y.is_finite());
+        }
     }
 
     #[cfg(windows)]

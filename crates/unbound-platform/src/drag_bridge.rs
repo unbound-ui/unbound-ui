@@ -215,26 +215,37 @@ impl PlatformDragPayload {
 /// 将字符串编码为 Win32 `CF_UNICODETEXT`（UTF-16LE，单 NUL 终止）字节流。
 ///
 /// # Errors
-/// 当字符串包含内嵌 NUL 字符时返回 [`PlatformError::Window`]。
+/// 当字符串包含内嵌 NUL 字符或超出 [`crate::clipboard::MAX_CLIPBOARD_BYTES`] 上限时返回 [`PlatformError::Window`]。
 pub fn encode_cf_unicodetext(text: &str) -> Result<Vec<u8>, PlatformError> {
+    if text.len() > crate::clipboard::MAX_CLIPBOARD_BYTES {
+        return Err(PlatformError::Window(
+            "CF_UNICODETEXT payload exceeds maximum clipboard size".to_string(),
+        ));
+    }
     if text.contains('\0') {
         return Err(PlatformError::Window(
             "CF_UNICODETEXT payload must not contain interior NUL characters".to_string(),
         ));
     }
-    let units: Vec<u16> = text.encode_utf16().chain(core::iter::once(0)).collect();
-    let mut bytes = Vec::with_capacity(units.len() * 2);
-    for unit in units {
+    let mut bytes = Vec::with_capacity((text.len().saturating_add(1)).saturating_mul(2));
+    for unit in text.encode_utf16() {
         bytes.extend_from_slice(&unit.to_le_bytes());
     }
+    bytes.extend_from_slice(&0u16.to_le_bytes());
     Ok(bytes)
 }
 
 /// 从 Win32 `CF_UNICODETEXT`（UTF-16LE）字节流解码文本，遇首个 `0x0000` 终止。
 ///
 /// # Errors
-/// 当输入字节长度为奇数且不足一个 UTF-16 码元时返回 [`PlatformError::Window`]。
+/// 当输入字节长度为奇数或超出最大剪贴板 UTF-16 载荷上限时返回 [`PlatformError::Window`]。
 pub fn decode_cf_unicodetext(bytes: &[u8]) -> Result<String, PlatformError> {
+    let max_utf16_bytes = crate::clipboard::MAX_CLIPBOARD_BYTES.saturating_mul(2);
+    if bytes.len() > max_utf16_bytes {
+        return Err(PlatformError::Window(
+            "CF_UNICODETEXT payload exceeds maximum clipboard size".to_string(),
+        ));
+    }
     if bytes.is_empty() {
         return Ok(String::new());
     }
@@ -243,15 +254,22 @@ pub fn decode_cf_unicodetext(bytes: &[u8]) -> Result<String, PlatformError> {
             "CF_UNICODETEXT payload byte length must be even".to_string(),
         ));
     }
-    let mut units = Vec::with_capacity(bytes.len() / 2);
-    for chunk in bytes.chunks_exact(2) {
-        let unit = u16::from_le_bytes([chunk[0], chunk[1]]);
-        if unit == 0 {
-            break;
-        }
-        units.push(unit);
+    let units = bytes
+        .chunks_exact(2)
+        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+        .take_while(|&unit| unit != 0);
+    let mut out = String::with_capacity((bytes.len() / 2).min(4096));
+    for ch in char::decode_utf16(units) {
+        out.push(ch.unwrap_or(char::REPLACEMENT_CHARACTER));
     }
-    Ok(String::from_utf16_lossy(&units))
+    Ok(out)
+}
+
+#[inline]
+fn starts_with_ascii_case(text: &str, prefix: &[u8]) -> bool {
+    text.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
 }
 
 /// 判断字符串是否符合常见 URL 方案前缀（用于 `CF_UNICODETEXT` 向 `Url` 回退识别）。
@@ -261,12 +279,11 @@ pub fn looks_like_url(text: &str) -> bool {
     if trimmed.is_empty() || trimmed.contains(char::is_whitespace) {
         return false;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    lower.starts_with("https://")
-        || lower.starts_with("http://")
-        || lower.starts_with("file://")
-        || lower.starts_with("ftp://")
-        || lower.starts_with("mailto:")
+    starts_with_ascii_case(trimmed, b"https://")
+        || starts_with_ascii_case(trimmed, b"http://")
+        || starts_with_ascii_case(trimmed, b"file://")
+        || starts_with_ascii_case(trimmed, b"ftp://")
+        || starts_with_ascii_case(trimmed, b"mailto:")
 }
 
 /// 将 URL 编码为 Windows `UniformResourceLocatorW`（UTF-16LE 单 NUL 终止）字节流。
@@ -3768,6 +3785,24 @@ mod tests {
         );
         clear_inbound_drop_negotiator(hwnd);
         assert!(lookup_inbound_drop_negotiator(hwnd).is_none());
+    }
+
+    #[test]
+    fn looks_like_url_is_ascii_case_insensitive_and_cf_unicodetext_bounds_checked() {
+        assert!(looks_like_url("HTTPS://Example.COM/path"));
+        assert!(looks_like_url("  MailTo:user@example.com  "));
+        assert!(!looks_like_url("https://bad host/path"));
+        assert!(!looks_like_url("ftp:/missing-slash"));
+
+        let sample = "Hello \u{4E16}\u{754C}";
+        let encoded = encode_cf_unicodetext(sample).expect("encode utf16");
+        assert_eq!(
+            decode_cf_unicodetext(&encoded).expect("decode utf16"),
+            sample
+        );
+
+        let oversized_text = "a".repeat(crate::clipboard::MAX_CLIPBOARD_BYTES + 1);
+        assert!(encode_cf_unicodetext(&oversized_text).is_err());
     }
 
     #[test]

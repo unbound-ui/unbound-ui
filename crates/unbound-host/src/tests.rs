@@ -365,3 +365,103 @@ fn reduce_accepts_a_full_action_without_copying_host_state() {
     host.build().unwrap();
     assert_eq!(host.arena().nodes()[1].text, "clicks: 0");
 }
+
+unsafe extern "C" fn guest_init_null() -> GuestState {
+    INITIALIZED.fetch_add(1, Ordering::SeqCst);
+    core::ptr::null_mut()
+}
+
+unsafe extern "C" fn guest_snapshot_huge(_state: GuestState, out: *mut ByteBuffer) {
+    let out = unsafe { &mut *out };
+    out.len = u32::MAX;
+}
+
+unsafe extern "C" fn guest_build_oversized_text(_state: GuestState, ctx: *mut HostRenderContext) {
+    let ctx = unsafe { &*ctx };
+    let root_desc = RawNodeDesc::text().size(100.0, 40.0);
+    let root = unsafe { ctx.push(RawNodeId::ROOT, &root_desc) };
+    let sample = b"ok";
+    unsafe { ctx.text(root, sample.as_ptr(), sample.len()) };
+    // 传入远超上限的长度（`usize::MAX`）必须被安全忽略，不覆盖既有文本且不触发 UB。
+    unsafe { ctx.text(root, sample.as_ptr(), usize::MAX) };
+    ctx.done(root);
+}
+
+#[test]
+fn node_arena_reuses_pooled_allocations_and_indexes_in_o1() {
+    let _guard = reset_counters();
+    let mut host = GuestHost::new();
+    host.mount_vtable(vtable(11)).unwrap();
+    host.reduce(&click()).unwrap();
+    host.build().unwrap();
+
+    let first_root = host.arena().roots()[0];
+    let first_child = host.arena().nodes()[1].id;
+    assert_eq!(host.arena().get(first_root).unwrap().id, first_root);
+    assert_eq!(host.arena().get(first_child).unwrap().text, "clicks: 1");
+    assert!(host.arena().get(RawNodeId::ROOT).is_none());
+    assert!(host.arena().get(RawNodeId(999)).is_none());
+
+    host.reduce(&click()).unwrap();
+    host.build().unwrap();
+    assert_eq!(host.arena().len(), 2);
+    assert_eq!(host.arena().get(first_child).unwrap().text, "clicks: 2");
+}
+
+#[test]
+fn export_state_rejects_oversized_probe_without_oom() {
+    let _guard = reset_counters();
+    let mut host = GuestHost::new();
+    let mut vt = vtable(12);
+    vt.snapshot = guest_snapshot_huge;
+    host.mount_vtable(vt).unwrap();
+    let bytes = host.snapshot().unwrap();
+    assert!(bytes.is_empty());
+}
+
+#[test]
+fn host_set_text_ignores_oversized_length() {
+    let _guard = reset_counters();
+    let mut host = GuestHost::new();
+    let mut vt = vtable(13);
+    vt.build_view = guest_build_oversized_text;
+    host.mount_vtable(vt).unwrap();
+    host.build().unwrap();
+    assert_eq!(host.arena().len(), 1);
+    assert_eq!(host.arena().nodes()[0].text, "ok");
+}
+
+#[test]
+fn reload_zero_copy_invokes_old_on_unload_and_recovers_from_null_state() {
+    let _guard = reset_counters();
+    let mut host = GuestHost::new();
+    let mut null_vt = vtable(42);
+    null_vt.init_state = guest_init_null;
+    host.mount_vtable(null_vt).unwrap();
+    assert!(matches!(host.reduce(&click()), Err(HostError::NoGuest)));
+    assert!(matches!(host.build(), Err(HostError::NoGuest)));
+    assert!(matches!(host.snapshot(), Err(HostError::NoGuest)));
+
+    // 同 schema 热重载在旧状态为空时必须回退至 `fresh.init_state` 并卸载旧 guest。
+    let handoff = host.reload_vtable(vtable(42)).unwrap();
+    assert_eq!(handoff, StateHandoff::ZeroCopy);
+    assert_eq!(ON_UNLOAD.load(Ordering::SeqCst), 1);
+    assert_eq!(ADOPTED.load(Ordering::SeqCst), 0);
+    assert_eq!(INITIALIZED.load(Ordering::SeqCst), 2);
+    host.reduce(&click()).unwrap();
+    host.build().unwrap();
+    assert_eq!(host.arena().nodes()[1].text, "clicks: 1");
+}
+
+#[test]
+fn system_allocator_realloc_rejects_invalid_new_size_and_alignment() {
+    let alloc = system_allocator();
+    unsafe {
+        let ptr = (alloc.alloc)(32, 8);
+        assert!(!ptr.is_null());
+        // 非法对齐（非 2 的幂）与溢出 `isize::MAX` 的 `new_size` 必须安全返回 null。
+        assert!((alloc.realloc)(ptr, 32, 3, 64).is_null());
+        assert!((alloc.realloc)(ptr, 32, 8, usize::MAX).is_null());
+        (alloc.dealloc)(ptr, 32, 8);
+    }
+}
