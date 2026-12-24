@@ -1179,15 +1179,15 @@ impl TrayRescueAction {
 pub fn build_standard_rescue_tray_menu(is_zh: bool) -> Vec<(TrayRescueAction, &'static str)> {
     if is_zh {
         vec![
-            (TrayRescueAction::RestartNormal, "重启应用"),
+            (TrayRescueAction::RestartNormal, "重启应用"), // lang-ok: localized zh UI copy
             (
                 TrayRescueAction::RestartIsolateActivePage,
-                "隔离当前页面并重启",
+                "隔离当前页面并重启", // lang-ok: localized zh UI copy
             ),
-            (TrayRescueAction::RestartSafeMode, "安全模式重启"),
-            (TrayRescueAction::OpenCrashDirectory, "打开崩溃日志目录"),
-            (TrayRescueAction::ExportDiagnosticBundle, "导出诊断包"),
-            (TrayRescueAction::Quit, "退出"),
+            (TrayRescueAction::RestartSafeMode, "安全模式重启"), // lang-ok: localized zh UI copy
+            (TrayRescueAction::OpenCrashDirectory, "打开崩溃日志目录"), // lang-ok: localized zh UI copy
+            (TrayRescueAction::ExportDiagnosticBundle, "导出诊断包"), // lang-ok: localized zh UI copy
+            (TrayRescueAction::Quit, "退出"), // lang-ok: localized zh UI copy
         ]
     } else {
         vec![

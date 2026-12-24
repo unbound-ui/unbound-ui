@@ -34,6 +34,7 @@ INFRASTRUCTURE_MODULES = frozenset(
         "i18n",
         "inventory",
         "layer_contract",  # 运行时分层契约纯逻辑模块（#2251），不渲染控件节点
+        "progress_telemetry",  # 通用无状态进度遥测与格式化纯逻辑模块（#2833），不渲染控件节点
         "layout_transition",
         "overlay",
         "primitive",

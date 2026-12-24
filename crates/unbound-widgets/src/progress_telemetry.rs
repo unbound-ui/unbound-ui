@@ -170,7 +170,7 @@ impl ProgressTelemetrySnapshot {
         let rate_str = format_rate(self.rate_per_sec, self.unit, true);
         let elapsed_str = format_duration_compact(self.elapsed);
         let eta_str = format_eta(self.eta);
-        format!("{count_str} · {rate_str} · 已用 {elapsed_str} · 预计剩余 {eta_str}")
+        format!("{count_str} · {rate_str} · 已用 {elapsed_str} · 预计剩余 {eta_str}") // lang-ok: localized zh UI copy
     }
 
     /// 格式化为简洁英文单行遥测摘要（例：`12/100 · 4.2/s · Elapsed 00:03 · ETA 00:21`）。
@@ -215,7 +215,7 @@ pub fn format_rate(rate_per_sec: Option<f64>, unit: ProgressUnit, zh: bool) -> S
     };
     match unit {
         ProgressUnit::Items => {
-            let suffix = if zh { "项/秒" } else { "/s" };
+            let suffix = if zh { "项/秒" } else { "/s" }; // lang-ok: localized zh UI copy
             if r >= 100.0 {
                 format!("{r:.0} {suffix}")
             } else {
@@ -262,8 +262,8 @@ mod tests {
         let snap = ProgressTelemetrySnapshot::initial(Some(100), ProgressUnit::Items);
         assert_eq!(format_duration_compact(snap.elapsed), "00:00");
         assert_eq!(format_eta(snap.eta), ETA_UNAVAILABLE);
-        assert!(snap.summary_line_zh().contains("已用 00:00"));
-        assert!(snap.summary_line_zh().contains("预计剩余 —"));
+        assert!(snap.summary_line_zh().contains("已用 00:00")); // lang-ok: localized zh UI copy
+        assert!(snap.summary_line_zh().contains("预计剩余 —")); // lang-ok: localized zh UI copy
         assert!(snap.summary_line_en().contains("ETA —"));
     }
 
