@@ -19,28 +19,55 @@ pub fn resolve_target_in_view(
     view: &AgentView<'_>,
     target: &SemanticAnchorTarget,
 ) -> Result<Vec2, ActionError> {
-    match target {
+    let point = match target {
         SemanticAnchorTarget::Node {
             node,
             anchor,
             offset_dp,
             ..
         } => {
+            if !offset_dp[0].is_finite() || !offset_dp[1].is_finite() {
+                return Err(ActionError::Rejected {
+                    action: "resolve_target".to_owned(),
+                    reason: "non-finite offset_dp".to_owned(),
+                });
+            }
             let a11y_node = view
                 .node(*node)
                 .ok_or(ActionError::NodeMissing { node: *node })?;
-            if a11y_node.bounds.is_empty() {
+            if a11y_node.bounds.is_empty() || !a11y_node.bounds.is_finite() {
                 return Err(ActionError::NoBounds { node: *node });
             }
-            Ok(resolve_anchor_point(a11y_node.bounds, *anchor, *offset_dp))
+            resolve_anchor_point(a11y_node.bounds, *anchor, *offset_dp)
         }
         SemanticAnchorTarget::OutsideWindow { dx, dy, .. } => {
+            if !dx.is_finite() || !dy.is_finite() {
+                return Err(ActionError::Rejected {
+                    action: "resolve_target".to_owned(),
+                    reason: "non-finite outside-window offset".to_owned(),
+                });
+            }
             let vp = view.viewport();
             let window_rect = Rect::new(0.0, 0.0, vp.x, vp.y);
-            Ok(resolve_outside_window_point(window_rect, *dx, *dy))
+            resolve_outside_window_point(window_rect, *dx, *dy)
         }
-        SemanticAnchorTarget::RawWindowPoint { x, y, .. } => Ok(Vec2::new(*x, *y)),
+        SemanticAnchorTarget::RawWindowPoint { x, y, .. } => {
+            if !x.is_finite() || !y.is_finite() {
+                return Err(ActionError::Rejected {
+                    action: "resolve_target".to_owned(),
+                    reason: "non-finite raw window coordinates".to_owned(),
+                });
+            }
+            Vec2::new(*x, *y)
+        }
+    };
+    if !point.x.is_finite() || !point.y.is_finite() {
+        return Err(ActionError::Rejected {
+            action: "resolve_target".to_owned(),
+            reason: "resolved point is non-finite".to_owned(),
+        });
     }
+    Ok(point)
 }
 
 #[cfg(test)]
@@ -157,5 +184,45 @@ mod tests {
         assert_eq!(SemanticAnchor::parse("tab_bar"), Ok(SemanticAnchor::TabBar));
         assert_eq!(SemanticAnchor::parse("gutter"), Ok(SemanticAnchor::Gutter));
         assert!(SemanticAnchor::parse("invalid").is_err());
+    }
+
+    #[test]
+    fn resolve_target_in_view_rejects_non_finite_coordinates_and_offsets() {
+        let semantics = unbound_a11y::Semantics::default();
+        let view = AgentView::new(&semantics, &[], 0, Vec2::new(800.0, 600.0));
+        assert!(matches!(
+            resolve_target_in_view(
+                &view,
+                &SemanticAnchorTarget::RawWindowPoint {
+                    window: 0,
+                    x: f32::NAN,
+                    y: 10.0,
+                }
+            ),
+            Err(ActionError::Rejected { .. })
+        ));
+        assert!(matches!(
+            resolve_target_in_view(
+                &view,
+                &SemanticAnchorTarget::OutsideWindow {
+                    window: 0,
+                    dx: f32::INFINITY,
+                    dy: 0.0,
+                }
+            ),
+            Err(ActionError::Rejected { .. })
+        ));
+        assert!(matches!(
+            resolve_target_in_view(
+                &view,
+                &SemanticAnchorTarget::Node {
+                    node: 1,
+                    anchor: SemanticAnchor::Center,
+                    offset_dp: [f32::NAN, 0.0],
+                    window: None,
+                }
+            ),
+            Err(ActionError::Rejected { .. })
+        ));
     }
 }

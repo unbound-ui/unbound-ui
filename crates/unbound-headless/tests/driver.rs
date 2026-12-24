@@ -289,4 +289,11 @@ fn non_finite_inputs_do_not_corrupt_camera_or_clock() {
     assert!(mapped.x.is_finite() && mapped.y.is_finite());
     assert_eq!(app.pick(Vec2::new(f32::NAN, 120.0)), None);
     assert_eq!(app.move_to(Vec2::new(f32::INFINITY, 120.0)), None);
+
+    // Clicking or dragging with non-finite coordinates before any pointer move must not panic.
+    let mut fresh = app_with_target();
+    let click = fresh.click(Vec2::new(f32::NAN, 10.0));
+    assert!(click.pressed.is_none() && click.events.is_empty());
+    let drag = fresh.drag(Vec2::new(10.0, 10.0), Vec2::new(f32::INFINITY, 20.0));
+    assert!(drag.pressed.is_none() && drag.events.is_empty());
 }

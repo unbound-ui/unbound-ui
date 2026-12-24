@@ -257,11 +257,24 @@ impl Frame {
     #[must_use]
     pub fn chain(&self, id: u64) -> Vec<u64> {
         let mut chain = Vec::new();
+        let mut seen: Option<std::collections::HashSet<u64>> = None;
         let mut current = Some(id);
         let limit = self.nodes.len();
         while let Some(node) = current {
-            if chain.len() >= limit || chain.contains(&node) {
+            if chain.len() >= limit {
                 break;
+            }
+            if let Some(set) = seen.as_mut() {
+                if !set.insert(node) {
+                    break;
+                }
+            } else if chain.contains(&node) {
+                break;
+            } else if chain.len() == 32 {
+                let mut set = std::collections::HashSet::with_capacity(64);
+                set.extend(chain.iter().copied());
+                set.insert(node);
+                seen = Some(set);
             }
             chain.push(node);
             current = self.get(node).and_then(|n| n.parent);
@@ -367,15 +380,21 @@ impl FrameBuilder {
         }
     }
 
-    /// 将当前节点标记为滚动容器：其后代内容被裁剪不视为布局缺陷。
-    ///
+    /// Marks or clears the current node as a scroll container.
     pub fn set_scrollable(&mut self, value: bool) {
         if let Some(entry) = self.stack.last_mut() {
             if value && !entry.1 {
                 entry.1 = true;
-                self.scroll_depth += 1;
+                self.scroll_depth = self.scroll_depth.saturating_add(1);
                 if let Some(node) = self.frame.get_mut(entry.0) {
                     node.scrollable = true;
+                }
+            } else if !value && entry.1 {
+                entry.1 = false;
+                self.scroll_depth = self.scroll_depth.saturating_sub(1);
+                let still_scrollable = self.scroll_depth > 0;
+                if let Some(node) = self.frame.get_mut(entry.0) {
+                    node.scrollable = still_scrollable;
                 }
             }
         }
@@ -572,5 +591,26 @@ mod tests {
         let frame = Frame::from_nodes(rect(0.0, 0.0, 100.0, 100.0), nodes);
         assert_eq!(frame.chain(2), vec![1, 2]);
         assert_eq!(frame.chain(1), vec![2, 1]);
+    }
+
+    #[test]
+    fn deep_chain_and_scrollable_toggle_behave_accurately() {
+        let mut b = FrameBuilder::new(rect(0.0, 0.0, 100.0, 100.0));
+        let mut last = 0;
+        for _ in 0..48 {
+            last = b.open(NodeKind::Container, rect(0.0, 0.0, 100.0, 100.0), "N");
+        }
+        b.set_scrollable(true);
+        b.set_scrollable(false);
+        let child = b.open(NodeKind::Container, rect(0.0, 0.0, 50.0, 50.0), "Leaf");
+        for _ in 0..49 {
+            b.close();
+        }
+        let frame = b.build();
+        assert!(!frame.get(last).unwrap().scrollable);
+        assert!(!frame.get(child).unwrap().scrollable);
+        let chain = frame.chain(child);
+        assert_eq!(chain.len(), 49);
+        assert_eq!(*chain.last().unwrap(), child);
     }
 }

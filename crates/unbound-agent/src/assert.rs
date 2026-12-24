@@ -105,16 +105,21 @@ impl AssertionFailure {
     /// 结构化的错误描述。
     #[must_use]
     pub fn describe(&self) -> String {
-        let mut out = format!("assertion `{}` failed", self.kind);
+        use std::fmt::Write as _;
+        let mut out = String::with_capacity(
+            48 + self.kind.len()
+                + self.expected.len()
+                + self.actual.len()
+                + self.node_path.as_ref().map_or(0, String::len)
+                + self.suggestion.as_ref().map_or(0, String::len),
+        );
+        let _ = write!(out, "assertion `{}` failed", self.kind);
         if let Some(path) = &self.node_path {
-            out.push_str(&format!("; node {path}"));
+            let _ = write!(out, "; node {path}");
         }
-        out.push_str(&format!(
-            "; expected {}, actual {}",
-            self.expected, self.actual
-        ));
+        let _ = write!(out, "; expected {}, actual {}", self.expected, self.actual);
         if let Some(suggestion) = &self.suggestion {
-            out.push_str(&format!("; {suggestion}"));
+            let _ = write!(out, "; {suggestion}");
         }
         out
     }

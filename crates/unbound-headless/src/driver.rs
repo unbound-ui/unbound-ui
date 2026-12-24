@@ -247,16 +247,32 @@ impl TestApp {
         self.router.pointer_up(position, self.time)
     }
 
-    /// 一步完成移动、按下与释放。
+    /// Moves the pointer to `screen`, presses, and releases in a single step.
+    ///
+    /// Non-finite coordinates are ignored and return an empty report without panicking.
     pub fn click(&mut self, screen: Vec2) -> ClickReport {
+        if !is_finite_vec2(screen) {
+            return ClickReport {
+                pressed: None,
+                events: Vec::new(),
+            };
+        }
         self.move_to(screen);
         let pressed = self.pointer_down();
         let events = self.pointer_up();
         ClickReport { pressed, events }
     }
 
-    /// 按住左键从一个窗口位置拖拽到另一个位置。
+    /// Presses at `from`, drags to `to`, and releases.
+    ///
+    /// Non-finite endpoints are ignored and return an empty report without panicking.
     pub fn drag(&mut self, from: Vec2, to: Vec2) -> ClickReport {
+        if !is_finite_vec2(from) || !is_finite_vec2(to) {
+            return ClickReport {
+                pressed: None,
+                events: Vec::new(),
+            };
+        }
         self.move_to(from);
         let pressed = self.pointer_down();
         self.move_to(to);

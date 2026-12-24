@@ -121,6 +121,9 @@ const DEFAULT_FRAME_DT: f32 = 1.0 / 60.0;
 /// 回放不该无限期地等：条件达不成就是达不成，等再久也没用。
 const REPLAY_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Upper bound on simulated frames advanced by a single [`AgentSession::advance_seconds`] call.
+pub const MAX_ADVANCE_FRAMES: usize = 60_000;
+
 /// Agent 会话。
 ///
 /// 它**不拥有**运行时，只借用；会话期间对界面的全部操作都走框架自身的
@@ -235,7 +238,11 @@ impl<'a, A: Application> AgentSession<'a, A> {
         if !seconds.is_finite() || seconds <= 0.0 || !self.dt.is_finite() || self.dt <= 0.0 {
             return;
         }
-        let steps = (seconds / self.dt).round().max(0.0) as usize;
+        let raw_steps = seconds / self.dt;
+        if !raw_steps.is_finite() {
+            return;
+        }
+        let steps = (raw_steps.round().max(0.0) as usize).min(MAX_ADVANCE_FRAMES);
         self.advance_frames(steps);
     }
 
@@ -250,18 +257,14 @@ impl<'a, A: Application> AgentSession<'a, A> {
             .application()
             .snapshot_state(self.runtime.state());
         let view = self.view();
-        let order = view.tree_order();
-        let mut semantics = Vec::with_capacity(order.len());
-        for id in order {
-            let Some(node) = view.node(id) else {
-                continue;
-            };
+        let mut semantics = Vec::with_capacity(view.semantics().len());
+        view.visit_semantics_entries(|id, node, children| {
             semantics.push(SemanticsEntry {
                 id,
                 node: node.clone(),
-                children: view.semantics().children_of(id).to_vec(),
+                children: children.to_vec(),
             });
-        }
+        });
         SessionSnapshot {
             app_state,
             focus: self.runtime.focus().focused().map(|id| id.raw()),
@@ -603,14 +606,14 @@ impl<'a, A: Application> AgentSession<'a, A> {
         let mut query = NodeQuery::any().name(option).limit(1);
         for role in crate::query::OPTION_ROLES {
             query.role = Some(role);
-            // 先在下拉框子树内找；浮层挂在别处时再全局找。
+            // First search inside the combobox subtree; fall back to global lookup for popups.
             query.within = Some(combobox);
-            if let Some(id) = view.query(&query).first() {
-                return Some(*id);
+            if let Some(id) = view.find_first(&query) {
+                return Some(id);
             }
             query.within = None;
-            if let Some(id) = view.query(&query).first() {
-                return Some(*id);
+            if let Some(id) = view.find_first(&query) {
+                return Some(id);
             }
         }
         None
@@ -641,6 +644,12 @@ impl<'a, A: Application> AgentSession<'a, A> {
 
     /// 设置滑块 / 数值输入的值。
     pub fn set_value(&mut self, node: u64, value: f32) -> Result<(), ActionError> {
+        if !value.is_finite() {
+            return Err(ActionError::Rejected {
+                action: "set_value".to_owned(),
+                reason: "non-finite value".to_owned(),
+            });
+        }
         if self.runtime.semantics().get(node).is_none() {
             return Err(ActionError::NodeMissing { node });
         }
@@ -680,6 +689,12 @@ impl<'a, A: Application> AgentSession<'a, A> {
 
     /// 滚动指定节点。
     pub fn scroll(&mut self, node: u64, delta: Vec2) -> Result<(), ActionError> {
+        if !delta.x.is_finite() || !delta.y.is_finite() {
+            return Err(ActionError::Rejected {
+                action: "scroll".to_owned(),
+                reason: "non-finite scroll delta".to_owned(),
+            });
+        }
         let pos = self.center_of(node)?;
         self.runtime.wheel(pos, delta);
         self.advance();
@@ -691,7 +706,8 @@ impl<'a, A: Application> AgentSession<'a, A> {
     fn center_of(&self, node: u64) -> Result<Vec2, ActionError> {
         let view = self.view();
         match view.center(node) {
-            Some(pos) => Ok(pos),
+            Some(pos) if pos.x.is_finite() && pos.y.is_finite() => Ok(pos),
+            Some(_) => Err(ActionError::NoBounds { node }),
             None => {
                 if self.runtime.semantics().get(node).is_none() {
                     Err(ActionError::NodeMissing { node })
@@ -737,14 +753,14 @@ impl<'a, A: Application> AgentSession<'a, A> {
         let view = self.view();
         match condition {
             WaitCondition::NodeExists { query } => {
-                let hits = view.query(query);
-                *observed = hits.len();
-                !hits.is_empty()
+                let count = view.count_matches(query);
+                *observed = count;
+                count > 0
             }
             WaitCondition::NodeGone { query } => {
-                let hits = view.query(query);
-                *observed = hits.len();
-                hits.is_empty()
+                let count = view.count_matches(query);
+                *observed = count;
+                count == 0
             }
             WaitCondition::NodeState { node, predicates } => {
                 let Some(target) = view.node(*node) else {
@@ -780,15 +796,15 @@ impl<'a, A: Application> AgentSession<'a, A> {
                 }
             }
             Assertion::Absent { query } => {
-                let hits = view.query(query);
-                if hits.is_empty() {
+                let (count, first) = view.count_and_first_match(query);
+                if count == 0 {
                     Ok(())
                 } else {
                     Err(self.failure(
                         assertion,
-                        hits.first().copied(),
+                        first,
                         "no matching node",
-                        &format!("{} matching node(s)", hits.len()),
+                        &format!("{count} matching node(s)"),
                         None,
                     ))
                 }
@@ -850,29 +866,45 @@ impl<'a, A: Application> AgentSession<'a, A> {
                     ));
                 };
                 if let Some((low, high)) = expect.width {
-                    if rect.width() < low || rect.width() > high {
+                    let width = rect.width();
+                    if !(width.is_finite()
+                        && low.is_finite()
+                        && high.is_finite()
+                        && width >= low
+                        && width <= high)
+                    {
                         return Err(self.failure(
                             assertion,
                             Some(*node),
                             &format!("width within [{low}, {high}]"),
-                            &format!("width {}", rect.width()),
+                            &format!("width {width}"),
                             None,
                         ));
                     }
                 }
                 if let Some((low, high)) = expect.height {
-                    if rect.height() < low || rect.height() > high {
+                    let height = rect.height();
+                    if !(height.is_finite()
+                        && low.is_finite()
+                        && high.is_finite()
+                        && height >= low
+                        && height <= high)
+                    {
                         return Err(self.failure(
                             assertion,
                             Some(*node),
                             &format!("height within [{low}, {high}]"),
-                            &format!("height {}", rect.height()),
+                            &format!("height {height}"),
                             None,
                         ));
                     }
                 }
                 if let Some(point) = expect.contains {
-                    if !rect.contains_point(point) {
+                    if !point.x.is_finite()
+                        || !point.y.is_finite()
+                        || !rect.is_finite()
+                        || !rect.contains_point(point)
+                    {
                         return Err(self.failure(
                             assertion,
                             Some(*node),

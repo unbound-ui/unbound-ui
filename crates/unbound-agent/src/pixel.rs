@@ -69,8 +69,12 @@ impl CapturedFrame {
         if x >= self.width || y >= self.height {
             return None;
         }
-        let index = (y as usize * self.width as usize + x as usize) * 4;
-        let slice = self.pixels.get(index..index + 4)?;
+        let index = (y as usize)
+            .checked_mul(self.width as usize)
+            .and_then(|row| row.checked_add(x as usize))
+            .and_then(|px| px.checked_mul(4))?;
+        let end = index.checked_add(4)?;
+        let slice = self.pixels.get(index..end)?;
         // 回读格式是 BGRA：蓝通道在前。
         Some(Color::from_srgb8(slice[2], slice[1], slice[0], slice[3]))
     }

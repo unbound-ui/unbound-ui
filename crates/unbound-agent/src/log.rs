@@ -191,37 +191,56 @@ impl ActionLog {
     /// 只认「已经录好的那一份」。
     #[must_use]
     pub fn script_of(steps: &[RecordedStep]) -> String {
-        let mut out = String::new();
+        use std::fmt::Write as _;
+        let mut out = String::with_capacity(steps.len() * 32);
         for (index, step) in steps.iter().enumerate() {
-            out.push_str(&format!("{index:>3}. {}", describe_step(step)));
+            let _ = write!(out, "{index:>3}. ");
+            write_step(&mut out, step);
             out.push('\n');
         }
         out
     }
 }
 
-/// 步骤的文本描述。
-fn describe_step(step: &RecordedStep) -> String {
+/// Writes a human-readable step description directly into `out`.
+fn write_step(out: &mut String, step: &RecordedStep) {
+    use std::fmt::Write as _;
     match step {
         RecordedStep::Action(action) => {
-            format!("action {} -> node {}", action.name(), action.target())
+            let _ = write!(out, "action {} -> node {}", action.name(), action.target());
         }
-        RecordedStep::Wait(condition) => format!("wait {}", describe_condition(condition)),
-        RecordedStep::Assert(assertion) => format!("assert {}", assertion.name()),
-        RecordedStep::Marker(marker) => format!("marker \"{marker}\""),
+        RecordedStep::Wait(condition) => {
+            out.push_str("wait ");
+            write_condition(out, condition);
+        }
+        RecordedStep::Assert(assertion) => {
+            let _ = write!(out, "assert {}", assertion.name());
+        }
+        RecordedStep::Marker(marker) => {
+            let _ = write!(out, "marker \"{marker}\"");
+        }
     }
 }
 
-/// 等待条件的文本描述。
-fn describe_condition(condition: &WaitCondition) -> String {
+/// Writes a human-readable wait condition directly into `out`.
+fn write_condition(out: &mut String, condition: &WaitCondition) {
+    use std::fmt::Write as _;
     match condition {
-        WaitCondition::NodeExists { .. } => "node appears".to_owned(),
-        WaitCondition::NodeGone { .. } => "node disappears".to_owned(),
+        WaitCondition::NodeExists { .. } => out.push_str("node appears"),
+        WaitCondition::NodeGone { .. } => out.push_str("node disappears"),
         WaitCondition::NodeState { node, predicates } => {
-            let names: Vec<&str> = predicates.iter().map(|p| p.name()).collect();
-            format!("node {node} satisfies [{}]", names.join(", "))
+            let _ = write!(out, "node {node} satisfies [");
+            for (i, predicate) in predicates.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(predicate.name());
+            }
+            out.push(']');
         }
-        WaitCondition::Settled => "interface settled".to_owned(),
-        WaitCondition::TextVisible { text } => format!("text \"{text}\" appears"),
+        WaitCondition::Settled => out.push_str("interface settled"),
+        WaitCondition::TextVisible { text } => {
+            let _ = write!(out, "text \"{text}\" appears");
+        }
     }
 }

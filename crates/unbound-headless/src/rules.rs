@@ -9,6 +9,7 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use core::fmt::Write as _;
+use std::sync::OnceLock;
 
 use unbound_math::Rect;
 
@@ -150,299 +151,305 @@ fn escape(input: &str) -> String {
 #[must_use]
 pub fn check(frame: &Frame) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
-    check_finite(frame, &mut diagnostics);
-    check_text(frame, &mut diagnostics);
-    check_targets(frame, &mut diagnostics);
-    check_siblings(frame, &mut diagnostics);
-    check_portals(frame, &mut diagnostics);
-    check_text_overflow(frame, &mut diagnostics);
-    check_text_contrast(frame, &mut diagnostics);
-    diagnostics.sort_by_key(|d| (d.rule, d.node));
+    let mut flow: Vec<&crate::frame::NodeSnapshot> = Vec::new();
+    for node in &frame.nodes {
+        check_node_finite(frame, node, &mut diagnostics);
+        check_node_kind(frame, node, &mut diagnostics);
+        check_node_contrast(frame, node, &mut diagnostics);
+        check_node_siblings(frame, node, &mut flow, &mut diagnostics);
+    }
+    if diagnostics.len() > 1 {
+        diagnostics.sort_by_key(|d| (d.rule, d.node));
+    }
     diagnostics
 }
 
-fn push(frame: &Frame, diagnostics: &mut Vec<Diagnostic>, rule: Rule, node: u64, message: String) {
-    let Some(snapshot) = frame.get(node) else {
-        return;
-    };
+fn push_snapshot(
+    frame: &Frame,
+    diagnostics: &mut Vec<Diagnostic>,
+    rule: Rule,
+    snapshot: &crate::frame::NodeSnapshot,
+    message: String,
+) {
     diagnostics.push(Diagnostic {
         rule,
-        node,
+        node: snapshot.id,
         loc: snapshot.loc,
         path: snapshot.path.clone(),
         rect: snapshot.rect,
-        chain: frame.chain(node),
+        chain: frame.chain(snapshot.id),
         message,
     });
 }
 
-/// 1. 禁止 `NaN`、`inf` 与负尺寸。
-fn check_finite(frame: &Frame, diagnostics: &mut Vec<Diagnostic>) {
-    for node in &frame.nodes {
-        if !node.rect.is_finite() || !node.rect.origin.is_finite() {
-            push(
-                frame,
-                diagnostics,
-                Rule::NoNaNOrInf,
-                node.id,
-                format!("non-finite geometry {:?}", node.rect),
-            );
-        } else if node.rect.size.x < 0.0 || node.rect.size.y < 0.0 {
-            push(
-                frame,
-                diagnostics,
-                Rule::NoNaNOrInf,
-                node.id,
-                format!("negative extent {:?}", node.rect.size),
-            );
-        } else if let Some(clip) = node.clip
-            && (!clip.is_finite() || clip.size.x < 0.0 || clip.size.y < 0.0)
-        {
-            push(
-                frame,
-                diagnostics,
-                Rule::NoNaNOrInf,
-                node.id,
-                format!("invalid clip {clip:?}"),
-            );
-        } else {
-            match &node.kind {
-                NodeKind::Text { ink, .. }
-                    if !ink.is_finite() || ink.size.x < 0.0 || ink.size.y < 0.0 =>
-                {
-                    push(
-                        frame,
-                        diagnostics,
-                        Rule::NoNaNOrInf,
-                        node.id,
-                        format!("invalid text ink {ink:?}"),
-                    );
-                }
-                NodeKind::Interactive { min_size, .. }
-                    if !min_size.x.is_finite()
-                        || !min_size.y.is_finite()
-                        || min_size.x < 0.0
-                        || min_size.y < 0.0 =>
-                {
-                    push(
-                        frame,
-                        diagnostics,
-                        Rule::NoNaNOrInf,
-                        node.id,
-                        format!("invalid interactive min_size {min_size:?}"),
-                    );
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
-/// 2. 除非启用省略号或位于滚动容器内，否则文本墨迹不得被有效裁剪区截断。
-///
-fn check_text(frame: &Frame, diagnostics: &mut Vec<Diagnostic>) {
-    for node in &frame.nodes {
-        let NodeKind::Text { ink, ellipsis } = &node.kind else {
-            continue;
-        };
-        if *ellipsis || node.scrollable {
-            continue;
-        }
-        let Some(clip) = node.clip else { continue };
-        if !clip.contains_rect(ink) {
-            push(
-                frame,
-                diagnostics,
-                Rule::TextNotClipped,
-                node.id,
-                format!("ink {ink:?} escapes clip {clip:?}"),
-            );
-        }
-    }
-}
-
-/// 3. 交互目标必须保留至少 `24 × 24` 可见像素，且中心点不得被兄弟节点遮挡。
-///
-/// 位于滚动容器内的交互节点允许因滚动裁剪而滚出可视区或仅露出局部边缘，
-/// 此时改按其自身布局矩形检查最小尺寸；若已完全滚出可视区则跳过遮挡判定。
-///
-fn check_targets(frame: &Frame, diagnostics: &mut Vec<Diagnostic>) {
-    for node in &frame.nodes {
-        let NodeKind::Interactive { min_size, occluded } = &node.kind else {
-            continue;
-        };
-        let visible = node.visible_rect();
-        let in_scroll = node.in_scroll_container();
-        let measured = if in_scroll { node.rect } else { visible };
-        if measured.size.x + 0.01 < min_size.x || measured.size.y + 0.01 < min_size.y {
-            let subject = if in_scroll {
-                "target"
-            } else {
-                "visible target"
-            };
-            push(
-                frame,
-                diagnostics,
-                Rule::InteractiveTargetSize,
-                node.id,
-                format!(
-                    "{subject} {}×{} is under the {}×{} minimum",
-                    measured.size.x, measured.size.y, min_size.x, min_size.y
-                ),
-            );
-        }
-        let scrolled_out = in_scroll && visible.is_empty();
-        if *occluded && !scrolled_out {
-            push(
-                frame,
-                diagnostics,
-                Rule::InteractiveTargetSize,
-                node.id,
-                "centre is fully covered by a sibling".to_owned(),
-            );
-        }
-    }
-}
-
-/// 4. 常规流中的兄弟节点不得重叠；覆盖层允许重叠。
-///
-/// 成对扫描采用 X 轴扫描线：子节点按左边缘排序，一旦后续兄弟节点的左边缘
-/// 超过当前节点的右边缘，内层循环即提前终止。因此 5 000 格的网格仅需
-/// 一次排序外加少量比较，而非 1 200 万次两两检测。
-///
-fn check_siblings(frame: &Frame, diagnostics: &mut Vec<Diagnostic>) {
-    let mut flow: Vec<&crate::frame::NodeSnapshot> = Vec::new();
-    for parent in &frame.nodes {
-        if parent.children.len() < 2 {
-            continue;
-        }
-        flow.clear();
-        flow.extend(
-            parent
-                .children
-                .iter()
-                .filter_map(|id| frame.get(*id))
-                .filter(|node| !node.overlays_siblings && node.rect.is_finite()),
+/// 1. Disallow `NaN`, `inf`, and negative extents.
+fn check_node_finite(
+    frame: &Frame,
+    node: &crate::frame::NodeSnapshot,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if !node.rect.is_finite() || !node.rect.origin.is_finite() {
+        push_snapshot(
+            frame,
+            diagnostics,
+            Rule::NoNaNOrInf,
+            node,
+            format!("non-finite geometry {:?}", node.rect),
         );
-        flow.sort_by(|a, b| a.rect.min().x.total_cmp(&b.rect.min().x));
-        for (i, a) in flow.iter().enumerate() {
-            for b in &flow[i + 1..] {
-                if b.rect.min().x >= a.rect.max().x {
-                    break;
-                }
-                let overlap = a.rect.intersect(&b.rect);
-                // 亚像素级接触属于舍入误差，并非布局缺陷。
-                if overlap.size.x > 0.5 && overlap.size.y > 0.5 {
-                    push(
+    } else if node.rect.size.x < 0.0 || node.rect.size.y < 0.0 {
+        push_snapshot(
+            frame,
+            diagnostics,
+            Rule::NoNaNOrInf,
+            node,
+            format!("negative extent {:?}", node.rect.size),
+        );
+    } else if let Some(clip) = node.clip
+        && (!clip.is_finite() || clip.size.x < 0.0 || clip.size.y < 0.0)
+    {
+        push_snapshot(
+            frame,
+            diagnostics,
+            Rule::NoNaNOrInf,
+            node,
+            format!("invalid clip {clip:?}"),
+        );
+    } else {
+        match &node.kind {
+            NodeKind::Text { ink, .. }
+                if !ink.is_finite() || ink.size.x < 0.0 || ink.size.y < 0.0 =>
+            {
+                push_snapshot(
+                    frame,
+                    diagnostics,
+                    Rule::NoNaNOrInf,
+                    node,
+                    format!("invalid text ink {ink:?}"),
+                );
+            }
+            NodeKind::Interactive { min_size, .. }
+                if !min_size.x.is_finite()
+                    || !min_size.y.is_finite()
+                    || min_size.x < 0.0
+                    || min_size.y < 0.0 =>
+            {
+                push_snapshot(
+                    frame,
+                    diagnostics,
+                    Rule::NoNaNOrInf,
+                    node,
+                    format!("invalid interactive min_size {min_size:?}"),
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 2, 3, 5, 6. Kind-specific checks fused into a single match per node.
+fn check_node_kind(
+    frame: &Frame,
+    node: &crate::frame::NodeSnapshot,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    match &node.kind {
+        NodeKind::Container => {}
+        NodeKind::Text { ink, ellipsis } => {
+            if !*ellipsis {
+                if !node.scrollable
+                    && let Some(clip) = node.clip
+                    && !clip.contains_rect(ink)
+                {
+                    push_snapshot(
                         frame,
                         diagnostics,
-                        Rule::NoSiblingOverlap,
-                        b.id,
-                        format!(
-                            "overlaps sibling {} by {}×{}",
-                            a.id, overlap.size.x, overlap.size.y
-                        ),
+                        Rule::TextNotClipped,
+                        node,
+                        format!("ink {ink:?} escapes clip {clip:?}"),
                     );
                 }
+                if let Some(parent) = node.parent.and_then(|id| frame.get(id)) {
+                    let bounds = parent.rect;
+                    if ink.min().x < bounds.min().x - 0.5 || ink.max().x > bounds.max().x + 0.5 {
+                        push_snapshot(
+                            frame,
+                            diagnostics,
+                            Rule::TextOverflow,
+                            node,
+                            format!(
+                                "ink {ink:?} is wider than parent {} content box {bounds:?}",
+                                parent.id
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        NodeKind::Interactive { min_size, occluded } => {
+            let visible = node.visible_rect();
+            let in_scroll = node.in_scroll_container();
+            let measured = if in_scroll { node.rect } else { visible };
+            if measured.size.x + 0.01 < min_size.x || measured.size.y + 0.01 < min_size.y {
+                let subject = if in_scroll {
+                    "target"
+                } else {
+                    "visible target"
+                };
+                push_snapshot(
+                    frame,
+                    diagnostics,
+                    Rule::InteractiveTargetSize,
+                    node,
+                    format!(
+                        "{subject} {}×{} is under the {}×{} minimum",
+                        measured.size.x, measured.size.y, min_size.x, min_size.y
+                    ),
+                );
+            }
+            let scrolled_out = in_scroll && visible.is_empty();
+            if *occluded && !scrolled_out {
+                push_snapshot(
+                    frame,
+                    diagnostics,
+                    Rule::InteractiveTargetSize,
+                    node,
+                    "centre is fully covered by a sibling".to_owned(),
+                );
+            }
+        }
+        NodeKind::Portal => {
+            if !frame.viewport.contains_rect(&node.rect) {
+                push_snapshot(
+                    frame,
+                    diagnostics,
+                    Rule::ViewportContainment,
+                    node,
+                    format!(
+                        "portal {:?} escapes viewport {:?}",
+                        node.rect, frame.viewport
+                    ),
+                );
             }
         }
     }
 }
 
-/// 5. Portal 必须完全保持在物理视口内。
-fn check_portals(frame: &Frame, diagnostics: &mut Vec<Diagnostic>) {
-    for node in &frame.nodes {
-        if !node.kind.is_portal() {
-            continue;
-        }
-        if !frame.viewport.contains_rect(&node.rect) {
-            push(
-                frame,
-                diagnostics,
-                Rule::ViewportContainment,
-                node.id,
-                format!(
-                    "portal {:?} escapes viewport {:?}",
-                    node.rect, frame.viewport
-                ),
-            );
-        }
+/// 4. Non-overlay siblings must not overlap; sweep-line on X using a reusable scratch buffer.
+fn check_node_siblings<'a>(
+    frame: &'a Frame,
+    parent: &crate::frame::NodeSnapshot,
+    flow: &mut Vec<&'a crate::frame::NodeSnapshot>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if parent.children.len() < 2 {
+        return;
     }
-}
-
-/// 6. 文本墨迹在水平方向上必须保持在父节点内容盒之内。
-///
-/// 标签宽于胶囊容器的 pill，或文字跑到自身控件下方的旋钮标签，即便未被
-/// 滚动视口裁剪，也属于真实的视觉缺陷。垂直溢出交由滚动容器契约处理
-/// （`AssertTextNotClipped`）；本规则仅检查排版后的文本行是否宽于其
-/// 所属盒子。启用省略号的文本豁免。
-///
-fn check_text_overflow(frame: &Frame, diagnostics: &mut Vec<Diagnostic>) {
-    for node in &frame.nodes {
-        let NodeKind::Text { ink, ellipsis } = &node.kind else {
-            continue;
-        };
-        if *ellipsis {
-            continue;
-        }
-        let Some(parent) = node.parent.and_then(|id| frame.get(id)) else {
-            continue;
-        };
-        let bounds = parent.rect;
-        if ink.min().x < bounds.min().x - 0.5 || ink.max().x > bounds.max().x + 0.5 {
-            push(
-                frame,
-                diagnostics,
-                Rule::TextOverflow,
-                node.id,
-                format!(
-                    "ink {ink:?} is wider than parent {} content box {bounds:?}",
-                    parent.id
-                ),
-            );
-        }
+    flow.clear();
+    flow.extend(
+        parent
+            .children
+            .iter()
+            .filter_map(|id| frame.get(*id))
+            .filter(|node| !node.overlays_siblings && node.rect.is_finite()),
+    );
+    if flow.len() < 2 {
+        return;
     }
-}
-
-/// 7. 声明的文本颜色必须具备可读对比度。
-///
-/// 帧仅记录通过 `set_text_colors` 显式声明颜色的组件，因此规则无法臆测
-/// 图元的填充色。这正是捕获亮色主题下误用暗色 HUD 配色问题的机制。
-///
-fn check_text_contrast(frame: &Frame, diagnostics: &mut Vec<Diagnostic>) {
-    for node in &frame.nodes {
-        let Some(colors) = node.text_colors else {
-            continue;
-        };
-        let foreground = relative_luminance(colors.foreground);
-        let background = relative_luminance(colors.background);
-        let ratio = (foreground.max(background) + 0.05) / (foreground.min(background) + 0.05);
-        if ratio < 4.5 {
-            push(
-                frame,
-                diagnostics,
-                Rule::TextContrast,
-                node.id,
-                format!(
-                    "contrast {ratio:.2}:1 is below 4.5:1 ({:?} on {:?})",
-                    colors.foreground, colors.background
-                ),
-            );
-        }
-    }
-}
-
-/// 不透明 sRGB 颜色的 WCAG 2.1 相对亮度。
-fn relative_luminance(color: [u8; 3]) -> f32 {
-    let channel = |value: u8| {
-        let value = f32::from(value) / 255.0;
-        if value <= 0.040_45 {
-            value / 12.92
+    if flow.len() == 2 {
+        let (a, b) = if flow[0].rect.min().x <= flow[1].rect.min().x {
+            (flow[0], flow[1])
         } else {
-            ((value + 0.055) / 1.055).powf(2.4)
+            (flow[1], flow[0])
+        };
+        if b.rect.min().x < a.rect.max().x {
+            let overlap = a.rect.intersect(&b.rect);
+            if overlap.size.x > 0.5 && overlap.size.y > 0.5 {
+                push_snapshot(
+                    frame,
+                    diagnostics,
+                    Rule::NoSiblingOverlap,
+                    b,
+                    format!(
+                        "overlaps sibling {} by {}×{}",
+                        a.id, overlap.size.x, overlap.size.y
+                    ),
+                );
+            }
         }
+        return;
+    }
+    flow.sort_unstable_by(|a, b| {
+        a.rect
+            .min()
+            .x
+            .total_cmp(&b.rect.min().x)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    for (i, a) in flow.iter().enumerate() {
+        for b in &flow[i + 1..] {
+            if b.rect.min().x >= a.rect.max().x {
+                break;
+            }
+            let overlap = a.rect.intersect(&b.rect);
+            // Sub-pixel touching is rounding error, not a layout defect.
+            if overlap.size.x > 0.5 && overlap.size.y > 0.5 {
+                push_snapshot(
+                    frame,
+                    diagnostics,
+                    Rule::NoSiblingOverlap,
+                    b,
+                    format!(
+                        "overlaps sibling {} by {}×{}",
+                        a.id, overlap.size.x, overlap.size.y
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// 7. Declared text colors must meet WCAG 2.1 contrast (4.5:1).
+fn check_node_contrast(
+    frame: &Frame,
+    node: &crate::frame::NodeSnapshot,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let Some(colors) = node.text_colors else {
+        return;
     };
-    0.2126 * channel(color[0]) + 0.7152 * channel(color[1]) + 0.0722 * channel(color[2])
+    let foreground = relative_luminance(colors.foreground);
+    let background = relative_luminance(colors.background);
+    let ratio = (foreground.max(background) + 0.05) / (foreground.min(background) + 0.05);
+    if ratio < 4.5 {
+        push_snapshot(
+            frame,
+            diagnostics,
+            Rule::TextContrast,
+            node,
+            format!(
+                "contrast {ratio:.2}:1 is below 4.5:1 ({:?} on {:?})",
+                colors.foreground, colors.background
+            ),
+        );
+    }
+}
+
+/// WCAG 2.1 relative luminance for opaque sRGB colors via precomputed 256-entry LUT.
+fn relative_luminance(color: [u8; 3]) -> f32 {
+    static SRGB_TO_LINEAR: OnceLock<[f32; 256]> = OnceLock::new();
+    let lut = SRGB_TO_LINEAR.get_or_init(|| {
+        core::array::from_fn(|i| {
+            let value = (i as f32) / 255.0;
+            if value <= 0.040_45 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    });
+    0.2126 * lut[usize::from(color[0])]
+        + 0.7152 * lut[usize::from(color[1])]
+        + 0.0722 * lut[usize::from(color[2])]
 }
 
 #[cfg(test)]
