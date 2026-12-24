@@ -287,7 +287,7 @@ impl PropertyValue {
     /// 读取指定轴的当前数值（对 `Quat` 返回对应欧拉角轴的度数）。
     #[must_use]
     pub fn axis_value(&self, axis: PropertyAxis) -> Option<f64> {
-        match (*self, axis) {
+        match (self, axis) {
             (Self::Vec2(v), PropertyAxis::X) => Some(v[0]),
             (Self::Vec2(v), PropertyAxis::Y) => Some(v[1]),
             (Self::Vec3(v), PropertyAxis::X) => Some(v[0]),
@@ -298,7 +298,7 @@ impl PropertyValue {
             (Self::Vec4(v), PropertyAxis::Z) => Some(v[2]),
             (Self::Vec4(v), PropertyAxis::W) => Some(v[3]),
             (Self::Quat(q), PropertyAxis::X | PropertyAxis::Y | PropertyAxis::Z) => {
-                let euler = quat_to_euler_deg(q);
+                let euler = quat_to_euler_deg(*q);
                 Some(euler[axis.index()])
             }
             _ => None,
@@ -311,21 +311,24 @@ impl PropertyValue {
         if !value.is_finite() {
             return None;
         }
-        match (*self, axis) {
-            (Self::Vec2(mut v), PropertyAxis::X | PropertyAxis::Y) => {
-                v[axis.index()] = value;
-                Some(Self::Vec2(v))
+        match (self, axis) {
+            (Self::Vec2(v), PropertyAxis::X | PropertyAxis::Y) => {
+                let mut next = *v;
+                next[axis.index()] = value;
+                Some(Self::Vec2(next))
             }
-            (Self::Vec3(mut v), PropertyAxis::X | PropertyAxis::Y | PropertyAxis::Z) => {
-                v[axis.index()] = value;
-                Some(Self::Vec3(v))
+            (Self::Vec3(v), PropertyAxis::X | PropertyAxis::Y | PropertyAxis::Z) => {
+                let mut next = *v;
+                next[axis.index()] = value;
+                Some(Self::Vec3(next))
             }
-            (Self::Vec4(mut v), _) => {
-                v[axis.index()] = value;
-                Some(Self::Vec4(v))
+            (Self::Vec4(v), _) => {
+                let mut next = *v;
+                next[axis.index()] = value;
+                Some(Self::Vec4(next))
             }
             (Self::Quat(q), PropertyAxis::X | PropertyAxis::Y | PropertyAxis::Z) => {
-                let mut euler = quat_to_euler_deg(q);
+                let mut euler = quat_to_euler_deg(*q);
                 euler[axis.index()] = value;
                 Some(Self::Quat(euler_deg_to_quat(euler)))
             }

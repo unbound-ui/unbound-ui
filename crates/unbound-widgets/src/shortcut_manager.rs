@@ -7,7 +7,7 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_input::{
-    CommandId, CommandRegistry, ConflictSeverity, CursorKind, EffectiveBinding, HitRegion,
+    CommandId, CommandRegistry, CommandSource, ConflictSeverity, CursorKind, EffectiveBinding, HitRegion,
     InputChord, InputKey, InputSequence, KeyDisplayDialect, KeymapOverrides, ShortcutConflict,
     ShortcutDisplaySpec, TriggerPhase, detect_conflicts, is_forbidden_global_left_click,
 };
@@ -1401,12 +1401,12 @@ impl ShortcutScopeBinding {
         EffectiveBinding {
             command_id: self.command_id.clone(),
             title: self.title.clone(),
-            category: "Editor".to_owned(),
-            context: self.scope.context_name().map(str::to_owned),
+            group: "Editor".to_owned(),
             sequence: Some(self.sequence.clone()),
             phase: self.phase,
-            is_overridden: false,
-            is_unbound: false,
+            context: self.scope.context_name().map(str::to_owned),
+            overridden: false,
+            source: CommandSource::Host,
         }
     }
 }
