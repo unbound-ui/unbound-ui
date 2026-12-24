@@ -127,7 +127,13 @@ pub(super) fn render_content_pane(
                     config.max_content_width,
                     0.0,
                     |col| {
-                        if registry.search_enabled() && config.show_search_bar {
+                        let sidebar_hosts_search = config.show_sidebar
+                            && col.viewport_rect().size.x
+                                >= typography::geometry::SETTINGS_NAV_COLLAPSE_BREAKPOINT;
+                        if registry.search_enabled()
+                            && config.show_search_bar
+                            && !sidebar_hosts_search
+                        {
                             render_centered_search_bar(
                                 col,
                                 root_key,
@@ -1242,7 +1248,7 @@ fn render_centered_search_bar(
 }
 
 #[expect(clippy::too_many_arguments)]
-fn render_settings_search_bar_with_strings(
+pub(super) fn render_settings_search_bar_with_strings(
     parent: &mut ViewBuilder<'_>,
     container_key: u64,
     config: &SettingsViewConfig<'_>,
@@ -1353,6 +1359,7 @@ fn render_settings_search_bar_with_strings(
 
                 let mut dropdown_desc = InputDropdownDesc::new(effective_anchor, viewport_rect)
                     .with_density(InputDropdownDensity::Comfortable)
+                    .with_min_panel_width(360.0)
                     .with_items(dropdown_items)
                     .with_show_leading_icons(!hits.is_empty())
                     .with_selected_index(selected_index);
@@ -1394,7 +1401,9 @@ fn render_settings_search_bar_with_strings(
     });
 }
 
-/// 计算搜索联想浮层首帧回退锚点（左对齐至内容区左缘，避免首帧居中→靠左跳动，G1 BG-12）。
+/// 计算搜索联想浮层首帧回退锚点：
+/// - 宽屏且启用内置侧栏时锚定至左侧边栏标题下方（`x = viewport.x + SETTINGS_SIDEBAR_PADDING_X`）；
+/// - 窄屏抽屉态或无侧栏时回退左对齐至内容区左缘，消除首帧浮层跨区瞬移闪烁。
 fn compute_search_anchor_fallback(
     viewport_rect: Rect,
     show_sidebar: bool,
@@ -1403,21 +1412,31 @@ fn compute_search_anchor_fallback(
     effective_height: Option<f32>,
 ) -> Rect {
     let narrow = viewport_rect.size.x < typography::geometry::SETTINGS_NAV_COLLAPSE_BREAKPOINT;
+    let h = effective_height.unwrap_or(typography::geometry::INPUT_HEIGHT);
+    if show_sidebar && !narrow {
+        let pad_x = typography::geometry::SETTINGS_SIDEBAR_PADDING_X;
+        let net_w = (sidebar_width - pad_x * 2.0).max(120.0);
+        let w = match effective_max_width {
+            Some(max_w) => net_w.min(max_w.max(120.0)),
+            None => net_w,
+        };
+        // 侧栏顶部内边距 16px + TITLE_LARGE 标题行约 36px + 头部间距 10px = 62px。
+        return Rect::new(
+            viewport_rect.origin.x + pad_x,
+            viewport_rect.origin.y + 62.0,
+            w,
+            h,
+        );
+    }
     let page_pad_x = if narrow {
         typography::geometry::SETTINGS_PAGE_PADDING_NARROW
     } else {
         typography::geometry::SETTINGS_PAGE_PADDING_WIDE
     };
-    let sidebar_offset = if show_sidebar && !narrow {
-        sidebar_width
-    } else {
-        0.0
-    };
     let fallback_max = effective_max_width.unwrap_or(480.0);
-    let available = (viewport_rect.width() - sidebar_offset - page_pad_x * 2.0).max(200.0);
+    let available = (viewport_rect.width() - page_pad_x * 2.0).max(200.0);
     let w = available.clamp(200.0, fallback_max.max(200.0));
-    let x = viewport_rect.origin.x + sidebar_offset + page_pad_x;
-    let h = effective_height.unwrap_or(typography::geometry::INPUT_HEIGHT);
+    let x = viewport_rect.origin.x + page_pad_x;
     Rect::new(x, viewport_rect.origin.y + 24.0, w, h)
 }
 
@@ -1445,13 +1464,25 @@ mod t04_header_tests {
     #[test]
     fn search_anchor_fallback_left_aligns_wide_and_narrow() {
         let wide = Rect::new(0.0, 0.0, 1280.0, 800.0);
-        let anchor_wide = compute_search_anchor_fallback(wide, true, 260.0, Some(480.0), None);
+        // 宽屏侧栏态：锚定至左侧边栏标题行下方，左缘齐平 12px，宽度占满侧栏净宽 (260 - 24 = 236)。
+        let anchor_sidebar = compute_search_anchor_fallback(wide, true, 260.0, None, None);
         assert_eq!(
-            anchor_wide.origin.x,
-            260.0 + typography::geometry::SETTINGS_PAGE_PADDING_WIDE
+            anchor_sidebar.origin.x,
+            typography::geometry::SETTINGS_SIDEBAR_PADDING_X
         );
-        assert_eq!(anchor_wide.width(), 480.0);
+        assert_eq!(anchor_sidebar.width(), 236.0);
+        assert!(anchor_sidebar.origin.y > 24.0);
 
+        // 宽屏无侧栏态：回退至内容区左缘。
+        let anchor_no_sidebar =
+            compute_search_anchor_fallback(wide, false, 260.0, Some(480.0), None);
+        assert_eq!(
+            anchor_no_sidebar.origin.x,
+            typography::geometry::SETTINGS_PAGE_PADDING_WIDE
+        );
+        assert_eq!(anchor_no_sidebar.width(), 480.0);
+
+        // 窄屏抽屉态：回退至内容区左缘（窄屏内边距）。
         let narrow = Rect::new(0.0, 0.0, 400.0, 720.0);
         let anchor_narrow = compute_search_anchor_fallback(narrow, true, 240.0, Some(480.0), None);
         assert_eq!(

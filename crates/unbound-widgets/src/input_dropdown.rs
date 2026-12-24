@@ -468,6 +468,8 @@ pub struct InputDropdownDesc {
     pub row_height: f32,
     /// 可选最大可见行数上限；为 `None` 时按条目数自然展开（仍受视口高度约束）。
     pub max_visible_rows: Option<usize>,
+    /// 可选下拉浮层最小展开宽度（`None` 时默认 `200.0`，用于窄锚点输入框展开更宽浮层且不超出视口）。
+    pub min_panel_width: Option<f32>,
     /// 可选底部 Footer（`None` 或 `visible == false` 时完全隐藏）。
     pub footer: Option<InputDropdownFooter>,
     /// 可选匹配高亮查询串。
@@ -491,6 +493,7 @@ impl InputDropdownDesc {
             hovered_index: None,
             row_height: INPUT_DROPDOWN_DEFAULT_ROW_HEIGHT,
             max_visible_rows: None,
+            min_panel_width: None,
             footer: None,
             highlight_query: None,
             style: InputDropdownStyle::default(),
@@ -544,6 +547,13 @@ impl InputDropdownDesc {
     #[must_use]
     pub const fn with_max_visible_rows(mut self, max_rows: usize) -> Self {
         self.max_visible_rows = Some(max_rows);
+        self
+    }
+
+    /// 设置下拉浮层最小展开宽度（允许窄锚点输入框展开更宽的结果浮层，非正或非有限值自动忽略）。
+    #[must_use]
+    pub const fn with_min_panel_width(mut self, width: f32) -> Self {
+        self.min_panel_width = Some(width);
         self
     }
 
@@ -923,7 +933,12 @@ pub fn compute_input_dropdown_layout(desc: &InputDropdownDesc) -> InputDropdownL
     let natural_list_h = row_count as f32 * row_h;
     let desired_h = natural_list_h + pad * 2.0 + footer_total_h;
     let min_h = (row_h * 3.0 + pad * 2.0 + footer_total_h).min(desired_h);
-    let desired_w = desc.anchor_rect.width().max(200.0);
+    let min_w = desc
+        .min_panel_width
+        .filter(|w| w.is_finite() && *w > 0.0)
+        .unwrap_or(200.0)
+        .max(200.0);
+    let desired_w = desc.anchor_rect.width().max(min_w);
 
     let (popup_rect, chosen_placement) = if desc.viewport_rect.is_empty() {
         (
@@ -2232,5 +2247,64 @@ mod tests {
                 .iter()
                 .any(|(k, n)| *k == footer_action_key && n.role == Role::Button)
         );
+    }
+
+    #[test]
+    fn narrow_anchor_expands_to_min_panel_width_and_clamps_to_viewport() {
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        let sidebar_anchor = Rect::new(12.0, 62.0, 236.0, 32.0);
+        let desc = InputDropdownDesc::new(sidebar_anchor, viewport)
+            .with_min_panel_width(360.0)
+            .with_items(vec![InputDropdownItem::new("item0", "Appearance")]);
+        let layout = compute_input_dropdown_layout(&desc);
+        assert!(
+            (layout.popup_rect.width() - 360.0).abs() <= 0.5,
+            "narrow anchor (236px) with min_panel_width=360 should expand to 360px, got {}",
+            layout.popup_rect.width()
+        );
+        assert!(
+            (layout.popup_rect.origin.x - 12.0).abs() <= 0.5,
+            "left edge should stay aligned with sidebar anchor x=12, got {}",
+            layout.popup_rect.origin.x
+        );
+        assert!(
+            layout.popup_rect.max().x <= viewport.max().x - TOOLTIP_VIEWPORT_MARGIN + 0.5,
+            "expanded popup must stay inside viewport right margin"
+        );
+
+        // 锚点贴近视口右缘时，360px 面板必须向内钳制不越界。
+        let right_edge_anchor = Rect::new(1020.0, 62.0, 236.0, 32.0);
+        let edge_desc = InputDropdownDesc::new(right_edge_anchor, viewport)
+            .with_min_panel_width(360.0)
+            .with_items(vec![InputDropdownItem::new("item0", "Appearance")]);
+        let edge_layout = compute_input_dropdown_layout(&edge_desc);
+        assert!(
+            (edge_layout.popup_rect.width() - 360.0).abs() <= 0.5,
+            "right-edge clamped popup should preserve 360px width when viewport allows, got {}",
+            edge_layout.popup_rect.width()
+        );
+        assert!(
+            edge_layout.popup_rect.max().x <= viewport.max().x - TOOLTIP_VIEWPORT_MARGIN + 0.5,
+            "right-edge popup must not exceed viewport right margin, max_x={}",
+            edge_layout.popup_rect.max().x
+        );
+        assert!(
+            edge_layout.popup_rect.origin.x >= TOOLTIP_VIEWPORT_MARGIN - 0.5,
+            "right-edge popup must not exceed viewport left margin"
+        );
+
+        // 非正或非有限 min_panel_width 回退到 200.0 兜底，不破坏既有行为。
+        for invalid in [0.0, -50.0, f32::NAN, f32::INFINITY] {
+            let fallback_desc =
+                InputDropdownDesc::new(Rect::new(12.0, 62.0, 150.0, 32.0), viewport)
+                    .with_min_panel_width(invalid)
+                    .with_items(vec![InputDropdownItem::new("item0", "Appearance")]);
+            let fallback_layout = compute_input_dropdown_layout(&fallback_desc);
+            assert!(
+                (fallback_layout.popup_rect.width() - 200.0).abs() <= 0.5,
+                "invalid min_panel_width={invalid} should fall back to 200px, got {}",
+                fallback_layout.popup_rect.width()
+            );
+        }
     }
 }
