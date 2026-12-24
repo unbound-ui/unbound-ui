@@ -74,6 +74,9 @@ pub mod app {
     pub use unbound_app::{command_palette_input_key, tour_widget_key};
 }
 
+/// 顶层统一崩溃运行时与诊断工具箱公开面（`unbound_app::crash`）。
+pub use unbound_app::crash;
+
 /// 按域导出的组件库公开面（`unbound-widgets`）。
 pub mod widgets {
     pub use unbound_widgets::overlay::{
@@ -177,8 +180,8 @@ pub mod prelude {
 #[cfg(test)]
 mod facade_contract_tests {
     use crate::{
-        abi, app, asset, desktop, gpu, icons, input, math, platform, prelude, theme, widgets,
-        workspace,
+        abi, app, asset, crash, desktop, gpu, icons, input, math, platform, prelude, theme,
+        widgets, workspace,
     };
 
     #[test]
@@ -200,6 +203,7 @@ mod facade_contract_tests {
         let _drag = workspace::ActiveDragKind::None;
         let _chevron = widgets::ChevronVisibility::Always;
         let _mat = platform::WindowBackdropMaterial::Mica;
+        let _preset = crash::CrashPreset::DesktopApp;
 
         // 确认类型签名可在域模块之间一致对齐。
         fn _assert_types<A: app::Application, U: desktop::UnboundApp>(
@@ -208,6 +212,7 @@ mod facade_contract_tests {
             _cfg: Option<desktop::AppConfig>,
             _adapter: Option<desktop::FacadeAppAdapter<U>>,
             _present: Option<gpu::PresentSyncMode>,
+            _crash_rt: Option<crash::CrashRuntime>,
         ) {
         }
     }

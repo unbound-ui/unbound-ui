@@ -19,6 +19,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use unbound_platform::{ClipboardProvider, SystemClipboard, show_native_crash_dialog};
 
+pub use unbound_platform::crash_guard::{
+    CrashContextSnapshot, CrashDiagnosticSummaryFn, CrashGuardConfig, CrashGuardStatus,
+    CrashNotifyFn, CrashReentrancyGate, CrashSignalSource, DEFAULT_DUMP_THREAD_STACK_BYTES,
+    DEFAULT_THREAD_STACK_GUARANTEE_BYTES, crash_guard_status,
+    ensure_default_thread_stack_guarantee, ensure_thread_stack_guarantee, install_crash_guard,
+    last_crash_snapshot, posix_signal_name, set_crash_diagnostic_writer,
+};
+
 /// 纯内存崩溃面包屑环形缓冲区的最大条目数。
 pub const MAX_CRASH_BREADCRUMBS: usize = 32;
 
@@ -2244,6 +2252,467 @@ impl MainThreadWatchdog {
     }
 }
 
+// ============================================================================
+// 统一崩溃运行时门面（CrashRuntime / CrashPreset）与零分配黑匣子桥接
+// ============================================================================
+
+/// 桌面交互应用默认主线程看门狗卡死阈值（秒）。
+pub const DEFAULT_DESKTOP_WATCHDOG_SECS: u64 = 10;
+
+/// 调试器宿主默认主线程看门狗卡死阈值（秒，给重型帧抓取留出裕量）。
+pub const DEFAULT_DEBUGGER_WATCHDOG_SECS: u64 = 15;
+
+struct FixedBufWriter<'a> {
+    buf: &'a mut [u8],
+    pos: usize,
+}
+
+impl<'a> FixedBufWriter<'a> {
+    fn new(buf: &'a mut [u8]) -> Self {
+        Self { buf, pos: 0 }
+    }
+
+    fn written(&self) -> usize {
+        self.pos
+    }
+}
+
+impl core::fmt::Write for FixedBufWriter<'_> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let mut remaining = self.buf.len().saturating_sub(self.pos);
+        if remaining == 0 {
+            return Ok(());
+        }
+        let mut bytes_to_copy = 0usize;
+        for ch in s.chars() {
+            let len = ch.len_utf8();
+            if len > remaining {
+                break;
+            }
+            bytes_to_copy += len;
+            remaining -= len;
+        }
+        if bytes_to_copy > 0 {
+            let src = &s.as_bytes()[..bytes_to_copy];
+            self.buf[self.pos..self.pos + bytes_to_copy].copy_from_slice(src);
+            self.pos += bytes_to_copy;
+        }
+        Ok(())
+    }
+}
+
+/// 零堆分配地将当前帧飞行记录仪快照格式化为单行 UTF-8 诊断摘要。
+///
+/// 该函数严格无堆分配、无互斥锁，可直接注册到
+/// [`set_crash_diagnostic_writer`] 供 Linux POSIX 信号处理器与 Windows 崩溃转储链路使用。
+pub fn write_flight_snapshot_summary_zero_alloc(buf: &mut [u8]) -> usize {
+    let snap = capture_flight_snapshot();
+    let mut writer = FixedBufWriter::new(buf);
+    let _ = writeln!(writer, "flight: {snap}");
+    writer.written()
+}
+
+/// 面向不同类型宿主应用的崩溃处理预设档位。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum CrashPreset {
+    /// 常规桌面 GUI 应用：开启原生崩溃弹窗、剪贴板复制、原生硬件崩溃守卫与 10s 看门狗。
+    DesktopApp,
+    /// 静默工具 / CLI / 无头渲染或后台服务：关闭弹窗与剪贴板，保留原生硬件崩溃守卫，不启用看门狗。
+    SilentTool,
+    /// 调试器 / 诊断宿主：开启弹窗、剪贴板、全内存转储（FullMemoryDump）与 15s 看门狗。
+    DebuggerHost,
+}
+
+/// 统一崩溃运行时构建器（显式 Opt-in，遵守 ADR-0062）。
+pub struct CrashRuntimeBuilder {
+    app_name: String,
+    app_version: String,
+    crash_dir: Option<std::path::PathBuf>,
+    preset: CrashPreset,
+    file_prefix: Option<String>,
+    issue_url: Option<String>,
+    interactive_dialog: Option<bool>,
+    copy_to_clipboard: Option<bool>,
+    include_full_memory_dump: Option<bool>,
+    native_guard: Option<bool>,
+    watchdog_threshold: Option<Option<Duration>>,
+    max_records: usize,
+    external_providers: Vec<Arc<dyn ExternalCrashProvider>>,
+    on_panic: Option<CrashReportCallback>,
+    on_runtime_fault: Option<RuntimeFaultCallback>,
+    on_fatal_crash: Option<CrashNotifyFn>,
+}
+
+impl std::fmt::Debug for CrashRuntimeBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CrashRuntimeBuilder")
+            .field("app_name", &self.app_name)
+            .field("app_version", &self.app_version)
+            .field("crash_dir", &self.crash_dir)
+            .field("preset", &self.preset)
+            .field("file_prefix", &self.file_prefix)
+            .field("issue_url", &self.issue_url)
+            .field("max_records", &self.max_records)
+            .field("external_providers", &self.external_providers.len())
+            .finish()
+    }
+}
+
+impl CrashRuntimeBuilder {
+    fn new(app_name: impl Into<String>, crash_dir: Option<std::path::PathBuf>) -> Self {
+        Self {
+            app_name: app_name.into(),
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            crash_dir,
+            preset: CrashPreset::DesktopApp,
+            file_prefix: None,
+            issue_url: None,
+            interactive_dialog: None,
+            copy_to_clipboard: None,
+            include_full_memory_dump: None,
+            native_guard: None,
+            watchdog_threshold: None,
+            max_records: 64,
+            external_providers: Vec::new(),
+            on_panic: None,
+            on_runtime_fault: None,
+            on_fatal_crash: None,
+        }
+    }
+
+    /// 设置宿主应用版本号。
+    #[must_use]
+    pub fn app_version(mut self, version: impl Into<String>) -> Self {
+        self.app_version = version.into();
+        self
+    }
+
+    /// 设置崩溃处理预设档位。
+    #[must_use]
+    pub fn preset(mut self, preset: CrashPreset) -> Self {
+        self.preset = preset;
+        self
+    }
+
+    /// 设置崩溃转储 / 报告文件前缀（默认使用 `app_name`）。
+    #[must_use]
+    pub fn file_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.file_prefix = Some(prefix.into());
+        self
+    }
+
+    /// 设置问题反馈页面地址。
+    #[must_use]
+    pub fn issue_url(mut self, url: impl Into<String>) -> Self {
+        self.issue_url = Some(url.into());
+        self
+    }
+
+    /// 显式覆盖是否允许交互原生崩溃对话框。
+    #[must_use]
+    pub fn interactive_dialog(mut self, enabled: bool) -> Self {
+        self.interactive_dialog = Some(enabled);
+        self
+    }
+
+    /// 显式覆盖确认后是否复制到剪贴板。
+    #[must_use]
+    pub fn copy_to_clipboard(mut self, enabled: bool) -> Self {
+        self.copy_to_clipboard = Some(enabled);
+        self
+    }
+
+    /// 显式覆盖原生崩溃转储是否包含全内存（Windows Minidump）。
+    #[must_use]
+    pub fn include_full_memory_dump(mut self, enabled: bool) -> Self {
+        self.include_full_memory_dump = Some(enabled);
+        self
+    }
+
+    /// 显式覆盖是否安装平台原生崩溃守卫（Windows VEH+CRT / Linux POSIX 信号+sigaltstack）。
+    #[must_use]
+    pub fn native_guard(mut self, enabled: bool) -> Self {
+        self.native_guard = Some(enabled);
+        self
+    }
+
+    /// 显式设置主线程卡死看门狗阈值。
+    #[must_use]
+    pub fn watchdog_threshold(mut self, threshold: Duration) -> Self {
+        self.watchdog_threshold = Some(Some(threshold));
+        self
+    }
+
+    /// 显式禁用主线程看门狗。
+    #[must_use]
+    pub fn disable_watchdog(mut self) -> Self {
+        self.watchdog_threshold = Some(None);
+        self
+    }
+
+    /// 设置持久化崩溃记录最大保留条数。
+    #[must_use]
+    pub fn max_records(mut self, max_records: usize) -> Self {
+        self.max_records = max_records.max(1);
+        self
+    }
+
+    /// 注册一个外置只读崩溃记录提供者（例如注入式 DLL 的独立崩溃目录）。
+    #[must_use]
+    pub fn external_provider(mut self, provider: Arc<dyn ExternalCrashProvider>) -> Self {
+        self.external_providers.push(provider);
+        self
+    }
+
+    /// 注册额外的 Rust Panic 报告回调。
+    #[must_use]
+    pub fn on_panic(mut self, callback: CrashReportCallback) -> Self {
+        self.on_panic = Some(callback);
+        self
+    }
+
+    /// 注册额外的非 Panic 运行期故障回调。
+    #[must_use]
+    pub fn on_runtime_fault(mut self, callback: RuntimeFaultCallback) -> Self {
+        self.on_runtime_fault = Some(callback);
+        self
+    }
+
+    /// 注册致命硬件异常 / POSIX 信号零堆分配通知回调。
+    #[must_use]
+    pub fn on_fatal_crash(mut self, callback: CrashNotifyFn) -> Self {
+        self.on_fatal_crash = Some(callback);
+        self
+    }
+
+    /// 一键安装统一崩溃运行时（Panic Hook + Runtime Fault Hook + FFI Flight Observer +
+    /// 平台原生崩溃守卫 + 可选记录存储与看门狗）。
+    #[must_use]
+    pub fn install(self) -> CrashRuntime {
+        let (default_dialog, default_clip, default_full_dump, default_guard, default_watchdog) =
+            match self.preset {
+                CrashPreset::DesktopApp => (
+                    true,
+                    true,
+                    false,
+                    true,
+                    Some(Duration::from_secs(DEFAULT_DESKTOP_WATCHDOG_SECS)),
+                ),
+                CrashPreset::SilentTool => (false, false, false, true, None),
+                CrashPreset::DebuggerHost => (
+                    true,
+                    true,
+                    true,
+                    true,
+                    Some(Duration::from_secs(DEFAULT_DEBUGGER_WATCHDOG_SECS)),
+                ),
+            };
+
+        let interactive_dialog = self.interactive_dialog.unwrap_or(default_dialog);
+        let copy_to_clipboard = self.copy_to_clipboard.unwrap_or(default_clip);
+        let include_full_memory_dump = self.include_full_memory_dump.unwrap_or(default_full_dump);
+        let enable_native_guard = self.native_guard.unwrap_or(default_guard);
+        let watchdog_duration = self.watchdog_threshold.unwrap_or(default_watchdog);
+
+        let store = self
+            .crash_dir
+            .as_ref()
+            .map(|dir| CrashRecordStore::new(dir).with_max_records(self.max_records));
+
+        install_ffi_panic_flight_observer();
+        set_crash_diagnostic_writer(Some(write_flight_snapshot_summary_zero_alloc));
+
+        // 1. 安装 Rust Panic 钩子（若有显式目录则自动持久化 CrashRecord）
+        let mut panic_cfg = CrashReportConfig::new(&self.app_name, &self.app_version)
+            .with_interactive_dialog(interactive_dialog)
+            .with_copy_to_clipboard(copy_to_clipboard);
+        if let Some(ref url) = self.issue_url {
+            panic_cfg = panic_cfg.with_issue_url(url.clone());
+        }
+        let panic_store = store.clone();
+        let user_on_panic = self.on_panic;
+        if panic_store.is_some() || user_on_panic.is_some() {
+            panic_cfg = panic_cfg.with_on_report(Arc::new(move |report| {
+                if let Some(ref s) = panic_store {
+                    let record = CrashRecord {
+                        id: format!(
+                            "panic-{}-{}",
+                            report.timestamp_unix_secs,
+                            std::process::id()
+                        ),
+                        timestamp_unix_secs: report.timestamp_unix_secs,
+                        app_name: report.app_name.clone(),
+                        app_version: report.app_version.clone(),
+                        source: CrashSource::Panic,
+                        summary: format!("{}: {}", report.location, report.message),
+                        detail: report.to_markdown(),
+                        attachment_paths: Vec::new(),
+                        silent: !interactive_dialog,
+                    };
+                    let _ = s.append(record);
+                }
+                if let Some(ref cb) = user_on_panic {
+                    cb(report);
+                }
+            }));
+        }
+        install_panic_hook(panic_cfg);
+
+        // 2. 安装非 Panic 运行期故障钩子
+        let mut fault_cfg = RuntimeFaultConfig::new(&self.app_name, &self.app_version)
+            .with_interactive_dialog(interactive_dialog)
+            .with_copy_to_clipboard(copy_to_clipboard);
+        if let Some(ref url) = self.issue_url {
+            fault_cfg = fault_cfg.with_issue_url(url.clone());
+        }
+        let fault_store = store.clone();
+        let user_on_fault = self.on_runtime_fault;
+        if fault_store.is_some() || user_on_fault.is_some() {
+            fault_cfg = fault_cfg.with_on_fault(Arc::new(move |report| {
+                if let Some(ref s) = fault_store {
+                    let record = CrashRecord {
+                        id: format!(
+                            "fault-{}-{}-{}",
+                            report.fault_kind.label(),
+                            report.timestamp_unix_secs,
+                            std::process::id()
+                        ),
+                        timestamp_unix_secs: report.timestamp_unix_secs,
+                        app_name: report.app_name.clone(),
+                        app_version: report.app_version.clone(),
+                        source: CrashSource::RuntimeFault,
+                        summary: format!("{}: {}", report.fault_kind.label(), report.summary),
+                        detail: report.to_markdown(),
+                        attachment_paths: Vec::new(),
+                        silent: !interactive_dialog,
+                    };
+                    let _ = s.append(record);
+                }
+                if let Some(ref cb) = user_on_fault {
+                    cb(report);
+                }
+            }));
+        }
+        install_runtime_fault_handler(fault_cfg);
+
+        // 3. 按需安装平台原生崩溃守卫（仅在显式提供 crash_dir 时落盘，memory_only 保持零磁盘 I/O）
+        let guard_status = if enable_native_guard {
+            let prefix = self.file_prefix.unwrap_or(self.app_name);
+            let guard_cfg = CrashGuardConfig {
+                dump_dir: self.crash_dir,
+                file_prefix: prefix,
+                include_full_memory: include_full_memory_dump,
+                on_fatal_crash: self.on_fatal_crash,
+                ..CrashGuardConfig::default()
+            };
+            install_crash_guard(guard_cfg)
+        } else {
+            crash_guard_status()
+        };
+
+        let watchdog = watchdog_duration.map(|d| Arc::new(MainThreadWatchdog::new(d)));
+
+        CrashRuntime {
+            preset: self.preset,
+            guard_status,
+            store,
+            watchdog,
+            external_providers: self.external_providers,
+        }
+    }
+}
+
+/// 统一崩溃运行时句柄，由 [`CrashRuntime::builder`] 或 [`CrashRuntime::memory_only`] 安装返回。
+pub struct CrashRuntime {
+    preset: CrashPreset,
+    guard_status: CrashGuardStatus,
+    store: Option<CrashRecordStore>,
+    watchdog: Option<Arc<MainThreadWatchdog>>,
+    external_providers: Vec<Arc<dyn ExternalCrashProvider>>,
+}
+
+impl std::fmt::Debug for CrashRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CrashRuntime")
+            .field("preset", &self.preset)
+            .field("guard_status", &self.guard_status)
+            .field("has_store", &self.store.is_some())
+            .field("has_watchdog", &self.watchdog.is_some())
+            .field("external_providers", &self.external_providers.len())
+            .finish()
+    }
+}
+
+impl CrashRuntime {
+    /// 创建带显式崩溃目录（持久化 JSON 记录 + 原生转储目录）的崩溃运行时构建器。
+    #[must_use]
+    pub fn builder(
+        app_name: impl Into<String>,
+        crash_dir: impl Into<std::path::PathBuf>,
+    ) -> CrashRuntimeBuilder {
+        CrashRuntimeBuilder::new(app_name, Some(crash_dir.into()))
+    }
+
+    /// 创建纯内存模式崩溃运行时构建器（不创建目录、不写入任何磁盘文件，严格遵守 ADR-0062）。
+    #[must_use]
+    pub fn memory_only(app_name: impl Into<String>) -> CrashRuntimeBuilder {
+        CrashRuntimeBuilder::new(app_name, None)
+    }
+
+    /// 返回当前生效的崩溃预设档位。
+    #[must_use]
+    pub const fn preset(&self) -> CrashPreset {
+        self.preset
+    }
+
+    /// 返回安装完成时的平台原生崩溃守卫状态快照。
+    #[must_use]
+    pub const fn guard_status(&self) -> CrashGuardStatus {
+        self.guard_status
+    }
+
+    /// 返回持久化崩溃记录存储引用（`memory_only` 模式下为 `None`）。
+    #[must_use]
+    pub const fn store(&self) -> Option<&CrashRecordStore> {
+        self.store.as_ref()
+    }
+
+    /// 返回主线程卡死看门狗引用（禁用或 `SilentTool` 预设下为 `None`）。
+    #[must_use]
+    pub const fn watchdog(&self) -> Option<&Arc<MainThreadWatchdog>> {
+        self.watchdog.as_ref()
+    }
+
+    /// 零锁刷新主线程心跳（未启用看门狗时为空操作）。
+    pub fn beat_watchdog(&self) {
+        if let Some(ref wd) = self.watchdog {
+            wd.beat();
+        }
+    }
+
+    /// 判断主线程是否已超过看门狗卡死判定阈值（未启用时恒为 `false`）。
+    #[must_use]
+    pub fn is_main_thread_hung(&self) -> bool {
+        self.watchdog.as_ref().is_some_and(|wd| wd.is_hung())
+    }
+
+    /// 读取本地持久化记录与所有已注册外置提供者记录的合并视图（按时间戳降序）。
+    #[must_use]
+    pub fn load_all_records(&self) -> Vec<CrashRecord> {
+        if let Some(ref store) = self.store {
+            let refs: Vec<&dyn ExternalCrashProvider> =
+                self.external_providers.iter().map(Arc::as_ref).collect();
+            return store.load_merged(&refs);
+        }
+        let mut all = Vec::new();
+        for provider in &self.external_providers {
+            all.extend(provider.load_records());
+        }
+        all.sort_by_key(|a| std::cmp::Reverse(a.timestamp_unix_secs));
+        all
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2597,5 +3066,78 @@ mod tests {
         assert!(CrashRecordStore::export_record_markdown(&record, &link).is_err());
         assert_eq!(std::fs::read(&victim).expect("victim intact"), b"safe");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flight_snapshot_summary_zero_alloc_writes_structured_line() {
+        let mut buf = [0u8; 512];
+        let written = write_flight_snapshot_summary_zero_alloc(&mut buf);
+        assert!(written > 0);
+        let text = std::str::from_utf8(&buf[..written]).expect("valid utf8 summary");
+        assert!(text.starts_with("flight: "));
+        assert!(text.contains("frame="));
+
+        // 极小缓冲区截断时仍应保持有效 UTF-8 且不越界。
+        let mut tiny = [0u8; 12];
+        let tiny_written = write_flight_snapshot_summary_zero_alloc(&mut tiny);
+        assert!(tiny_written <= tiny.len());
+        assert!(std::str::from_utf8(&tiny[..tiny_written]).is_ok());
+    }
+
+    #[test]
+    fn crash_runtime_memory_only_and_presets_work_without_disk_io() {
+        struct MockExternalProvider;
+        impl ExternalCrashProvider for MockExternalProvider {
+            fn provider_name(&self) -> &str {
+                "mock-ext"
+            }
+
+            fn load_records(&self) -> Vec<CrashRecord> {
+                vec![CrashRecord {
+                    id: "mock-ext-1".to_owned(),
+                    timestamp_unix_secs: 42,
+                    app_name: "MockHost".to_owned(),
+                    app_version: "1.0.0".to_owned(),
+                    source: CrashSource::External {
+                        provider: "mock-ext".to_owned(),
+                    },
+                    summary: "external record".to_owned(),
+                    detail: "details".to_owned(),
+                    attachment_paths: Vec::new(),
+                    silent: true,
+                }]
+            }
+        }
+
+        let silent_rt = CrashRuntime::memory_only("test-silent")
+            .preset(CrashPreset::SilentTool)
+            .native_guard(false)
+            .external_provider(Arc::new(MockExternalProvider))
+            .install();
+        assert_eq!(silent_rt.preset(), CrashPreset::SilentTool);
+        assert!(silent_rt.store().is_none());
+        assert!(silent_rt.watchdog().is_none());
+        assert!(!silent_rt.is_main_thread_hung());
+        silent_rt.beat_watchdog();
+        let records = silent_rt.load_all_records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].id, "mock-ext-1");
+
+        let desktop_rt = CrashRuntime::memory_only("test-desktop")
+            .preset(CrashPreset::DesktopApp)
+            .native_guard(false)
+            .install();
+        assert_eq!(desktop_rt.preset(), CrashPreset::DesktopApp);
+        assert!(desktop_rt.watchdog().is_some());
+        desktop_rt.beat_watchdog();
+        assert!(!desktop_rt.is_main_thread_hung());
+
+        let debugger_rt = CrashRuntime::memory_only("test-debugger")
+            .preset(CrashPreset::DebuggerHost)
+            .native_guard(false)
+            .disable_watchdog()
+            .install();
+        assert_eq!(debugger_rt.preset(), CrashPreset::DebuggerHost);
+        assert!(debugger_rt.watchdog().is_none());
     }
 }

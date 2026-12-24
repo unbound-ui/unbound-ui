@@ -13,7 +13,7 @@ use unbound_platform::crash_guard::{
     ensure_default_thread_stack_guarantee, exception_code_name, extract_panic_message,
     format_dump_filename_utf16, guard_ffi_callback, has_pending_ffi_panic, install_crash_guard,
     is_fatal_hardware_exception, last_crash_snapshot, propagate_pending_ffi_panic,
-    take_pending_ffi_panic,
+    set_crash_diagnostic_writer, take_pending_ffi_panic,
 };
 
 #[test]
@@ -142,16 +142,118 @@ fn install_crash_guard_respects_platform_contract() {
         assert!(status.dump_thread_ready);
         assert!(status.stack_guarantee_applied);
         assert!(status.dbghelp_loaded);
+        assert!(status.is_active());
         // 幂等二次调用应返回一致状态。
         assert_eq!(install_crash_guard(CrashGuardConfig::default()), status);
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        assert!(!status.veh_installed);
+        assert!(!status.crt_hooks_installed);
+        assert!(!status.dump_thread_ready);
+        assert!(!status.dbghelp_loaded);
+        assert!(status.signal_handlers_installed);
+        assert!(status.alt_stack_installed);
+        assert!(status.stack_guarantee_applied);
+        assert!(status.is_active());
+        // 幂等二次调用应返回一致状态。
+        assert_eq!(install_crash_guard(CrashGuardConfig::default()), status);
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         assert!(!status.veh_installed);
         assert!(!status.crt_hooks_installed);
         assert!(!status.dump_thread_ready);
         assert!(!status.stack_guarantee_applied);
         assert!(!status.dbghelp_loaded);
+        assert!(!status.signal_handlers_installed);
+        assert!(!status.alt_stack_installed);
+        assert!(!status.is_active());
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_fatal_signal_handler_writes_crash_report_and_reraises_signal() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    const CHILD_DIR_ENV: &str = "UNBOUND_TEST_LINUX_SIGNAL_CHILD_DIR";
+
+    fn write_test_diagnostic_summary(buf: &mut [u8]) -> usize {
+        const PAYLOAD: &[u8] = b"flight_frame=4242 phase=paint\n";
+        let n = PAYLOAD.len().min(buf.len());
+        buf[..n].copy_from_slice(&PAYLOAD[..n]);
+        n
+    }
+
+    if let Ok(child_dir) = std::env::var(CHILD_DIR_ENV) {
+        set_crash_diagnostic_writer(Some(write_test_diagnostic_summary));
+        let status = install_crash_guard(CrashGuardConfig {
+            dump_dir: Some(std::path::PathBuf::from(child_dir)),
+            file_prefix: "linux-sig-test".to_owned(),
+            ..CrashGuardConfig::default()
+        });
+        assert!(status.signal_handlers_installed);
+        assert!(status.alt_stack_installed);
+        assert!(status.is_active());
+        std::process::abort();
+    }
+
+    let dump_dir = std::env::temp_dir().join(format!(
+        "unbound_linux_signal_contract_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let _ = std::fs::remove_dir_all(&dump_dir);
+    std::fs::create_dir_all(&dump_dir).expect("create temp crash dir");
+
+    let exe = std::env::current_exe().expect("current test binary");
+    let output = std::process::Command::new(exe)
+        .arg("--exact")
+        .arg("crash_guard_contract::linux_fatal_signal_handler_writes_crash_report_and_reraises_signal")
+        .arg("--nocapture")
+        .env(CHILD_DIR_ENV, &dump_dir)
+        .output()
+        .expect("spawn child signal test");
+
+    assert_eq!(
+        output.status.signal(),
+        Some(6),
+        "child should terminate by SIGABRT (6), status={:?}, stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let mut reports = Vec::new();
+    for entry in std::fs::read_dir(&dump_dir).expect("read dump_dir") {
+        let path = entry.expect("dir entry").path();
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("linux-sig-test-") && n.ends_with("-SIGABRT.crash.txt"))
+        {
+            reports.push(path);
+        }
+    }
+    assert_eq!(
+        reports.len(),
+        1,
+        "expected exactly one SIGABRT crash report in {}",
+        dump_dir.display()
+    );
+    let content = std::fs::read_to_string(&reports[0]).expect("read linux crash report");
+    assert!(
+        content.contains("SIGABRT"),
+        "crash report missing SIGABRT: {content}"
+    );
+    assert!(
+        content.contains("flight_frame=4242 phase=paint"),
+        "crash report missing diagnostic writer payload: {content}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dump_dir);
 }
