@@ -1,6 +1,6 @@
 //! 可扩展 `ToolProvider` 接口与动态 `McpToolRegistry` 工具注册表。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::{Arc, RwLock};
 
@@ -159,37 +159,11 @@ impl std::error::Error for RegistryError {}
 struct RegisteredProvider {
     id: String,
     provider: Arc<dyn ToolProvider>,
-    cached_tools: Vec<McpToolSpec>,
-}
-
-#[derive(Clone, Copy)]
-struct ToolIndexEntry {
-    provider_idx: usize,
-    tool_idx: usize,
 }
 
 #[derive(Default)]
 struct RegistryInner {
     providers: Vec<RegisteredProvider>,
-    /// 工具名到 `(provider_idx, tool_idx)` 的 O(1) 索引，用于高频 `resolve_tool` 与冲突检查。
-    tool_index: HashMap<String, ToolIndexEntry>,
-}
-
-impl RegistryInner {
-    fn rebuild_tool_index(&mut self) {
-        self.tool_index.clear();
-        for (provider_idx, entry) in self.providers.iter().enumerate() {
-            for (tool_idx, spec) in entry.cached_tools.iter().enumerate() {
-                self.tool_index.insert(
-                    spec.name.clone(),
-                    ToolIndexEntry {
-                        provider_idx,
-                        tool_idx,
-                    },
-                );
-            }
-        }
-    }
 }
 
 /// 线程安全的 MCP 工具注册表，支持动态注册、注销、按命名空间/分组自省与策略过滤。
@@ -214,14 +188,14 @@ impl McpToolRegistry {
         Self::default()
     }
 
-    /// 动态注册一个工具提供者，校验提供者 ID 与静态声明工具名的唯一性。
+    /// 动态注册一个工具提供者，校验提供者 ID 与当前声明工具名的唯一性。
     pub fn register_provider(&self, provider: Arc<dyn ToolProvider>) -> Result<(), RegistryError> {
         let provider_id = provider.provider_id().trim().to_owned();
         if provider_id.is_empty() {
             return Err(RegistryError::EmptyProviderId);
         }
 
-        let new_tools = normalize_provider_tools(provider.as_ref());
+        let new_tools = provider.list_tools();
         let mut seen_in_new: HashSet<&str> = HashSet::with_capacity(new_tools.len());
         for tool in &new_tools {
             if tool.name.trim().is_empty() {
@@ -243,30 +217,20 @@ impl McpToolRegistry {
             return Err(RegistryError::DuplicateProvider(provider_id));
         }
 
-        for tool in &new_tools {
-            if let Some(existing_entry) = guard.tool_index.get(tool.name.as_str()) {
-                let existing_provider = guard.providers[existing_entry.provider_idx].id.clone();
-                return Err(RegistryError::DuplicateTool {
-                    tool_name: tool.name.clone(),
-                    existing_provider,
-                });
+        for existing in &guard.providers {
+            for tool in existing.provider.list_tools() {
+                if seen_in_new.contains(tool.name.as_str()) {
+                    return Err(RegistryError::DuplicateTool {
+                        tool_name: tool.name,
+                        existing_provider: existing.id.clone(),
+                    });
+                }
             }
         }
 
-        let provider_idx = guard.providers.len();
-        for (tool_idx, tool) in new_tools.iter().enumerate() {
-            guard.tool_index.insert(
-                tool.name.clone(),
-                ToolIndexEntry {
-                    provider_idx,
-                    tool_idx,
-                },
-            );
-        }
         guard.providers.push(RegisteredProvider {
             id: provider_id,
             provider,
-            cached_tools: new_tools,
         });
         Ok(())
     }
@@ -279,11 +243,7 @@ impl McpToolRegistry {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = guard.providers.len();
         guard.providers.retain(|entry| entry.id != provider_id);
-        let removed = guard.providers.len() != before;
-        if removed {
-            guard.rebuild_tool_index();
-        }
-        removed
+        guard.providers.len() != before
     }
 
     /// 返回当前已注册的所有提供者 ID 列表。
@@ -300,16 +260,13 @@ impl McpToolRegistry {
             .collect()
     }
 
-    /// 列举所有已注册工具（未经过权限策略过滤，供内部自省使用）。
+    /// 列举所有已注册工具（动态查询各提供者，未经过权限策略过滤，供内部自省使用）。
     #[must_use]
     pub fn list_all_tools(&self) -> Vec<McpToolSpec> {
-        let guard = self
-            .inner
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut all = Vec::with_capacity(guard.tool_index.len());
-        for entry in &guard.providers {
-            all.extend(entry.cached_tools.iter().cloned());
+        let providers = self.providers_snapshot();
+        let mut all = Vec::new();
+        for provider in providers {
+            all.extend(normalize_provider_tools(provider.as_ref()));
         }
         all
     }
@@ -317,84 +274,106 @@ impl McpToolRegistry {
     /// 按指定命名空间筛选工具规格。
     #[must_use]
     pub fn list_tools_by_namespace(&self, namespace: &str) -> Vec<McpToolSpec> {
-        let guard = self
-            .inner
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .providers
-            .iter()
-            .flat_map(|entry| entry.cached_tools.iter())
-            .filter(|tool| tool.namespace.as_deref() == Some(namespace))
-            .cloned()
-            .collect()
-    }
-
-    /// 按指定分组名筛选工具规格。
-    #[must_use]
-    pub fn list_tools_by_group(&self, group: &str) -> Vec<McpToolSpec> {
-        let guard = self
-            .inner
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .providers
-            .iter()
-            .flat_map(|entry| entry.cached_tools.iter())
-            .filter(|tool| tool.group.as_deref() == Some(group))
-            .cloned()
-            .collect()
-    }
-
-    /// 按运行时权限策略过滤并返回对客户端可见的工具规格列表。
-    #[must_use]
-    pub fn list_authorized_tools(&self, policy: &McpPolicy) -> Vec<McpToolSpec> {
-        let guard = self
-            .inner
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .providers
-            .iter()
-            .flat_map(|entry| entry.cached_tools.iter())
-            .filter(|tool| policy.is_tool_visible(tool))
-            .cloned()
-            .collect()
-    }
-
-    /// 按运行时权限策略直接构造 `tools/list` 线格式 JSON 列表，跳过中间 `Vec<McpToolSpec>` 克隆。
-    #[must_use]
-    pub(crate) fn list_authorized_wire_values(&self, policy: &McpPolicy) -> Vec<Value> {
-        let guard = self
-            .inner
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut out = Vec::with_capacity(guard.tool_index.len());
-        for entry in &guard.providers {
-            for tool in &entry.cached_tools {
-                if policy.is_tool_visible(tool) {
-                    out.push(tool.to_wire_value());
+        let providers = self.providers_snapshot();
+        let mut out = Vec::new();
+        for provider in providers {
+            for mut spec in provider.list_tools() {
+                apply_provider_defaults(&mut spec, provider.as_ref());
+                if spec.namespace.as_deref() == Some(namespace) {
+                    out.push(spec);
                 }
             }
         }
         out
     }
 
-    /// 根据工具名 O(1) 解析对应的工具规格与所属提供者。
+    /// 按指定分组名筛选工具规格。
+    #[must_use]
+    pub fn list_tools_by_group(&self, group: &str) -> Vec<McpToolSpec> {
+        let providers = self.providers_snapshot();
+        let mut out = Vec::new();
+        for provider in providers {
+            for mut spec in provider.list_tools() {
+                apply_provider_defaults(&mut spec, provider.as_ref());
+                if spec.group.as_deref() == Some(group) {
+                    out.push(spec);
+                }
+            }
+        }
+        out
+    }
+
+    /// 按运行时权限策略过滤并返回对客户端可见的工具规格列表。
+    #[must_use]
+    pub fn list_authorized_tools(&self, policy: &McpPolicy) -> Vec<McpToolSpec> {
+        let providers = self.providers_snapshot();
+        let mut out = Vec::new();
+        for provider in providers {
+            for mut spec in provider.list_tools() {
+                apply_provider_defaults(&mut spec, provider.as_ref());
+                if policy.is_tool_visible(&spec) {
+                    out.push(spec);
+                }
+            }
+        }
+        out
+    }
+
+    /// 按运行时权限策略直接构造 `tools/list` 线格式 JSON 列表，跳过中间 `Vec<McpToolSpec>` 收集。
+    #[must_use]
+    pub(crate) fn list_authorized_wire_values(&self, policy: &McpPolicy) -> Vec<Value> {
+        let providers = self.providers_snapshot();
+        let mut out = Vec::new();
+        for provider in providers {
+            for mut spec in provider.list_tools() {
+                apply_provider_defaults(&mut spec, provider.as_ref());
+                if policy.is_tool_visible(&spec) {
+                    out.push(spec.to_wire_value());
+                }
+            }
+        }
+        out
+    }
+
+    /// 根据工具名动态解析对应的工具规格与所属提供者。
     #[must_use]
     pub fn resolve_tool(&self, name: &str) -> Option<(McpToolSpec, Arc<dyn ToolProvider>)> {
+        let providers = self.providers_snapshot();
+        for provider in providers {
+            for mut spec in provider.list_tools() {
+                if spec.name == name {
+                    apply_provider_defaults(&mut spec, provider.as_ref());
+                    return Some((spec, provider));
+                }
+            }
+        }
+        None
+    }
+
+    fn providers_snapshot(&self) -> Vec<Arc<dyn ToolProvider>> {
         let guard = self
             .inner
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(&idx) = guard.tool_index.get(name) {
-            let entry = &guard.providers[idx.provider_idx];
-            return Some((
-                entry.cached_tools[idx.tool_idx].clone(),
-                Arc::clone(&entry.provider),
-            ));
-        }
-        None
+        guard
+            .providers
+            .iter()
+            .map(|entry| Arc::clone(&entry.provider))
+            .collect()
+    }
+}
+
+#[inline]
+fn apply_provider_defaults(spec: &mut McpToolSpec, provider: &dyn ToolProvider) {
+    if spec.namespace.is_none()
+        && let Some(ns) = provider.namespace()
+    {
+        spec.namespace = Some(ns.to_owned());
+    }
+    if spec.group.is_none()
+        && let Some(grp) = provider.group()
+    {
+        spec.group = Some(grp.to_owned());
     }
 }
 
