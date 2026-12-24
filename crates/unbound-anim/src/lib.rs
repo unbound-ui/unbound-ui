@@ -137,10 +137,15 @@ impl Spring {
     /// 临界阻尼弹簧：无过冲地到达目标。
     #[must_use]
     pub fn critically_damped(stiffness: f32, initial: f32) -> Self {
+        let clean_stiffness = if stiffness.is_finite() && stiffness > 0.0 {
+            stiffness
+        } else {
+            0.0
+        };
         Self {
-            stiffness,
+            stiffness: clean_stiffness,
             // 单位质量的临界阻尼：c = 2·sqrt(k)。
-            damping: 2.0 * stiffness.sqrt(),
+            damping: 2.0 * clean_stiffness.sqrt(),
             value: initial,
             target: initial,
             ..Default::default()
@@ -158,17 +163,47 @@ impl Spring {
         self.velocity = 0.0;
     }
 
+    #[inline]
+    fn has_valid_physics(&self) -> bool {
+        self.stiffness.is_finite()
+            && self.stiffness > 0.0
+            && self.damping.is_finite()
+            && self.damping >= 0.0
+            && self.mass.is_finite()
+            && self.mass > 0.0
+    }
+
+    #[inline]
+    fn sanitized_rest_threshold(&self) -> f32 {
+        if self.rest_threshold.is_finite() {
+            self.rest_threshold.max(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    #[inline]
+    fn sanitized_rest_velocity(&self) -> f32 {
+        if self.rest_velocity.is_finite() {
+            self.rest_velocity.max(0.0)
+        } else {
+            0.0
+        }
+    }
+
     #[must_use]
     pub fn is_settled(&self) -> bool {
-        // 非有限状态永远无法满足下方比较（与 NaN 的任何比较均为 false），
-        // 会导致弹簧永不收敛、帧调度器永不休眠。损坏的弹簧直接视为已静止。
-        //
-        //
-        if !self.value.is_finite() || !self.target.is_finite() || !self.velocity.is_finite() {
+        // 非有限状态或非法物理参数（非正刚度/质量、负阻尼）永远无法可靠收敛，
+        // 若返回 false 会导致帧调度器永不休眠。损坏的弹簧直接视为已静止。
+        if !self.value.is_finite()
+            || !self.target.is_finite()
+            || !self.velocity.is_finite()
+            || !self.has_valid_physics()
+        {
             return true;
         }
-        (self.target - self.value).abs() <= self.rest_threshold
-            && self.velocity.abs() <= self.rest_velocity
+        (self.target - self.value).abs() <= self.sanitized_rest_threshold()
+            && self.velocity.abs() <= self.sanitized_rest_velocity()
     }
 
     /// 内部裸积分原语：推进 `dt` 秒。若仍在运动则返回 `true`。
@@ -176,11 +211,14 @@ impl Spring {
         // 非有限目标（如布局输出的 NaN 或调用方除零）会永久污染状态：
         // `is_settled` 中的比较对 NaN 均为 false，导致弹簧永不收敛、
         // 动画器永不移除它、帧调度器无限空转。此处直接将异常弹簧归零静止。
-        //
-        //
         if !self.target.is_finite() {
             self.value = 0.0;
             self.target = 0.0;
+            self.velocity = 0.0;
+            return false;
+        }
+        if !self.value.is_finite() || !self.velocity.is_finite() || !self.has_valid_physics() {
+            self.value = self.target;
             self.velocity = 0.0;
             return false;
         }
@@ -202,6 +240,9 @@ impl Spring {
             let accel = force * inv_mass;
             vel += accel * h;
             val += vel * h;
+            if !val.is_finite() || !vel.is_finite() {
+                break;
+            }
             remaining -= h;
         }
         self.value = val as f32;
@@ -212,8 +253,9 @@ impl Spring {
             self.velocity = 0.0;
             return false;
         }
-        let stalled_within_threshold =
-            (self.target - self.value).abs() <= self.rest_threshold && self.value == prev_value;
+        let stalled_within_threshold = (self.target - self.value).abs()
+            <= self.sanitized_rest_threshold()
+            && self.value == prev_value;
         if self.is_settled() || stalled_within_threshold {
             // 吸附消除残余误差，使最后一帧与静止状态像素完全一致，并防止大坐标下 f32 ULP 下溢导致永不休眠。
             self.value = self.target;
@@ -252,6 +294,9 @@ impl Spring {
     ///
     #[must_use]
     pub fn overshoot(&self, from: f32) -> f32 {
+        if !from.is_finite() || !self.value.is_finite() || !self.target.is_finite() {
+            return 0.0;
+        }
         let travel = self.target - from;
         if travel.abs() < 1e-6 {
             return 0.0;
@@ -353,19 +398,36 @@ impl CubicBezier {
 
     #[must_use]
     pub fn sample(&self, t: f32) -> f32 {
-        // 对 x(t) = u 执行牛顿迭代，随后求值 y(t)。8 次迭代远超视觉精度需求，耗时约 40 ns。
-        //
-        let u = t.clamp(0.0, 1.0);
-        let mut guess = u;
+        if !t.is_finite() || t <= 0.0 {
+            return 0.0;
+        }
+        if t >= 1.0 {
+            return 1.0;
+        }
+        // 非有限控制点或纯线性曲线直接返回归一化时间 u，避免 NaN 污染与无效迭代。
+        if !self.x1.is_finite()
+            || !self.y1.is_finite()
+            || !self.x2.is_finite()
+            || !self.y2.is_finite()
+            || (self.x1 == self.y1 && self.x2 == self.y2)
+        {
+            return t;
+        }
+        // 对 x(t) = u 执行牛顿迭代，随后求值 y(t)。满足精度即早退，上限 8 次迭代。
+        let mut guess = t;
         for _ in 0..8 {
-            let x = Self::bezier(guess, self.x1, self.x2) - u;
+            let x = Self::bezier(guess, self.x1, self.x2) - t;
+            if x.abs() < 1e-6 {
+                break;
+            }
             let dx = Self::bezier_derivative(guess, self.x1, self.x2);
             if dx.abs() < 1e-6 {
                 break;
             }
             guess = (guess - x / dx).clamp(0.0, 1.0);
         }
-        Self::bezier(guess, self.y1, self.y2)
+        let y = Self::bezier(guess, self.y1, self.y2);
+        if y.is_finite() { y } else { t }
     }
 
     fn bezier(t: f32, p1: f32, p2: f32) -> f32 {
@@ -545,19 +607,46 @@ impl Animator {
         from: f32,
         to: f32,
     ) {
-        self.animate(node, channel, category, preset, to);
-        if let Some(a) = self
+        let should_snap = self.policy.should_snap_for(category, false);
+        let (stiffness, damping) = preset.config();
+        let clean_to = if to.is_finite() { to } else { 0.0 };
+        let clean_from = if from.is_finite() { from } else { clean_to };
+        if let Some(existing) = self
             .animations
             .iter_mut()
             .find(|a| a.node == node && a.channel == channel)
         {
-            if self.policy.should_snap_for(category, false) {
-                a.spring.snap_to(if to.is_finite() { to } else { 0.0 });
+            existing.category = category;
+            existing.spring.stiffness = stiffness;
+            existing.spring.damping = damping;
+            if should_snap || !to.is_finite() {
+                existing.spring.snap_to(clean_to);
             } else {
-                a.spring.value = from;
-                a.spring.velocity = 0.0;
+                existing.spring.value = clean_from;
+                existing.spring.target = to;
+                existing.spring.velocity = 0.0;
             }
+            return;
         }
+        let mut spring = Spring {
+            stiffness,
+            damping,
+            ..Default::default()
+        };
+        if should_snap || !to.is_finite() {
+            spring.snap_to(clean_to);
+        } else {
+            spring.value = clean_from;
+            spring.target = to;
+            spring.velocity = 0.0;
+        }
+        self.animations.push(Animation {
+            node,
+            channel,
+            category,
+            spring,
+            generation: 0,
+        });
     }
 
     /// 获取通道当前值（若正在动画中）。
@@ -1183,5 +1272,123 @@ mod tests {
         assert_eq!(animator.value(1, Channel::TranslateX), None);
         let opacity = animator.value(1, Channel::Opacity).unwrap_or(0.0);
         assert!(opacity > 0.0 && opacity < 1.0);
+    }
+
+    #[test]
+    fn spring_extreme_and_non_finite_physics_parameters_settle_cleanly() {
+        // 负刚度/非有限刚度构造临界阻尼弹簧不得产生 NaN
+        let neg_crit = Spring::critically_damped(-250.0, 10.0);
+        assert!(neg_crit.stiffness.is_finite() && neg_crit.damping.is_finite());
+        assert!(neg_crit.is_settled());
+
+        let nan_crit = Spring::critically_damped(f32::NAN, 10.0);
+        assert!(nan_crit.stiffness.is_finite() && nan_crit.damping.is_finite());
+
+        // 零刚度、负阻尼、负/无穷质量、非有限初值/速度均应立即收敛至目标，绝不空转
+        let broken_cases = [
+            Spring {
+                stiffness: 0.0,
+                value: 0.0,
+                target: 10.0,
+                ..Default::default()
+            },
+            Spring {
+                stiffness: -100.0,
+                value: 0.0,
+                target: 10.0,
+                ..Default::default()
+            },
+            Spring {
+                damping: -5.0,
+                value: 0.0,
+                target: 10.0,
+                ..Default::default()
+            },
+            Spring {
+                mass: f32::INFINITY,
+                value: 0.0,
+                target: 10.0,
+                ..Default::default()
+            },
+            Spring {
+                mass: 0.0,
+                value: 0.0,
+                target: 10.0,
+                ..Default::default()
+            },
+            Spring {
+                value: f32::NAN,
+                target: 10.0,
+                ..Default::default()
+            },
+            Spring {
+                velocity: f32::INFINITY,
+                value: 0.0,
+                target: 10.0,
+                ..Default::default()
+            },
+        ];
+        for mut s in broken_cases {
+            assert!(s.is_settled(), "broken spring must report settled: {s:?}");
+            assert!(
+                !s.step(1.0 / 60.0),
+                "broken spring must not keep moving: {s:?}"
+            );
+            assert_eq!(s.value, 10.0);
+            assert_eq!(s.velocity, 0.0);
+        }
+
+        // 负/NaN 静止阈值也不得阻止收敛
+        let mut bad_thresh = Spring {
+            value: 5.0,
+            target: 5.0,
+            velocity: 0.0,
+            rest_threshold: f32::NAN,
+            rest_velocity: -1.0,
+            ..Default::default()
+        };
+        assert!(bad_thresh.is_settled());
+        assert!(!bad_thresh.step(1.0 / 60.0));
+
+        // overshoot 对非有限输入返回 0.0
+        let s = Spring::new(SpringPreset::Gentle, 1.0);
+        assert_eq!(s.overshoot(f32::NAN), 0.0);
+        assert_eq!(s.overshoot(f32::INFINITY), 0.0);
+    }
+
+    #[test]
+    fn cubic_bezier_guards_nan_inf_endpoints_and_bad_control_points() {
+        assert_eq!(CubicBezier::EASE.sample(f32::NAN), 0.0);
+        assert_eq!(CubicBezier::EASE.sample(f32::NEG_INFINITY), 0.0);
+        assert_eq!(CubicBezier::EASE.sample(-0.5), 0.0);
+        assert_eq!(CubicBezier::EASE.sample(0.0), 0.0);
+        assert_eq!(CubicBezier::EASE.sample(1.0), 1.0);
+        assert_eq!(CubicBezier::EASE.sample(1.5), 1.0);
+        assert_eq!(CubicBezier::EASE.sample(f32::INFINITY), 0.0);
+        assert_eq!(CubicBezier::LINEAR.sample(0.375), 0.375);
+
+        let broken = CubicBezier {
+            x1: f32::NAN,
+            y1: 0.0,
+            x2: 1.0,
+            y2: f32::INFINITY,
+        };
+        assert_eq!(broken.sample(0.4), 0.4);
+    }
+
+    #[test]
+    fn animate_from_sanitizes_non_finite_from_and_to() {
+        let mut animator = Animator::new();
+        animator.animate_from(
+            1,
+            Channel::TranslateX,
+            MotionCategory::Movement,
+            SpringPreset::Gentle,
+            f32::NAN,
+            40.0,
+        );
+        assert_eq!(animator.value(1, Channel::TranslateX), Some(40.0));
+        animator.step(1.0 / 60.0);
+        assert!(animator.is_empty());
     }
 }

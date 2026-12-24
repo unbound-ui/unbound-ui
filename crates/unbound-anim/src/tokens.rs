@@ -287,6 +287,9 @@ impl EasingToken {
         if t >= 1.0 {
             return 1.0;
         }
+        if matches!(self, Self::Linear) {
+            return t;
+        }
         self.bezier().sample(t)
     }
 }
@@ -696,7 +699,7 @@ impl Tween {
     /// 原始线性进度（`[0.0, 1.0]`）。
     #[must_use]
     pub fn progress(&self) -> f32 {
-        if self.duration <= 0.0 || !self.duration.is_finite() {
+        if !self.duration.is_finite() || self.duration <= 0.0 || !self.elapsed.is_finite() {
             return 1.0;
         }
         (self.elapsed / self.duration).clamp(0.0, 1.0)
@@ -719,7 +722,7 @@ impl Tween {
     #[must_use]
     pub fn value(&self) -> f32 {
         if self.is_settled() {
-            return self.to;
+            return if self.to.is_finite() { self.to } else { 0.0 };
         }
         let p = self.eased_progress();
         self.from + (self.to - self.from) * p
@@ -728,7 +731,11 @@ impl Tween {
     /// 判断是否已到达终态。
     #[must_use]
     pub fn is_settled(&self) -> bool {
-        if !self.from.is_finite() || !self.to.is_finite() || !self.duration.is_finite() {
+        if !self.from.is_finite()
+            || !self.to.is_finite()
+            || !self.duration.is_finite()
+            || !self.elapsed.is_finite()
+        {
             return true;
         }
         self.duration <= 0.0 || self.elapsed >= self.duration || self.from == self.to
@@ -737,9 +744,15 @@ impl Tween {
     /// 立即瞬切至指定值并标记为已收敛。
     pub fn snap_to(&mut self, value: f32) {
         let clean = if value.is_finite() { value } else { 0.0 };
+        let clean_dur = if self.duration.is_finite() {
+            self.duration.max(0.0)
+        } else {
+            0.0
+        };
         self.from = clean;
         self.to = clean;
-        self.elapsed = self.duration.max(0.0);
+        self.duration = clean_dur;
+        self.elapsed = clean_dur;
     }
 
     /// 中途平滑重设目标值：以当前插值作为新起点并重置时间轴。
@@ -750,15 +763,17 @@ impl Tween {
             self.snap_to(0.0);
             return;
         }
-        if (self.to - target).abs() <= f32::EPSILON {
+        if self.to.is_finite() && (self.to - target).abs() <= f32::EPSILON {
             return;
         }
         let current = self.value();
         self.from = current;
         self.to = target;
-        if self.duration <= 0.0 || (current - target).abs() <= f32::EPSILON {
-            self.from = target;
-            self.elapsed = self.duration.max(0.0);
+        if !self.duration.is_finite()
+            || self.duration <= 0.0
+            || (current - target).abs() <= f32::EPSILON
+        {
+            self.snap_to(target);
         } else {
             self.elapsed = 0.0;
         }
@@ -770,9 +785,12 @@ impl Tween {
             self.snap_to(0.0);
             return false;
         }
+        if !self.duration.is_finite() || !self.elapsed.is_finite() {
+            self.snap_to(self.to);
+            return false;
+        }
         if policy.should_snap_for(self.category, self.essential) || self.duration <= 0.0 {
-            self.from = self.to;
-            self.elapsed = self.duration.max(0.0);
+            self.snap_to(self.to);
             return false;
         }
         if self.is_settled() {
@@ -1301,5 +1319,30 @@ mod tests {
                 .effective_secs_for(MotionPolicy::reduced(), MotionCategory::Decorative),
             0.0
         );
+    }
+
+    #[test]
+    fn tween_guards_corrupted_elapsed_duration_and_invalid_dt() {
+        let mut tween = MotionToken::PanelResize.tween(0.0, 100.0);
+        tween.elapsed = f32::NAN;
+        assert!(tween.is_settled());
+        assert_eq!(tween.progress(), 1.0);
+        assert_eq!(tween.value(), 100.0);
+        assert!(!tween.step(0.016, MotionPolicy::normal()));
+        assert_eq!(tween.value(), 100.0);
+        assert!(tween.elapsed.is_finite());
+
+        let mut bad_dur = MotionToken::PanelResize.tween(0.0, 50.0);
+        bad_dur.duration = f32::NAN;
+        assert!(bad_dur.is_settled());
+        assert!(!bad_dur.step(0.016, MotionPolicy::normal()));
+        assert_eq!(bad_dur.value(), 50.0);
+        assert_eq!(bad_dur.duration, 0.0);
+
+        let mut normal = MotionToken::PanelResize.tween(0.0, 100.0);
+        assert!(normal.step(-0.05, MotionPolicy::normal()));
+        assert!(normal.step(f32::NAN, MotionPolicy::normal()));
+        assert!(normal.step(f32::INFINITY, MotionPolicy::normal()));
+        assert_eq!(normal.elapsed, 0.0);
     }
 }

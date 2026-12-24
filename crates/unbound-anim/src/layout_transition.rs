@@ -313,24 +313,41 @@ struct ScalarChannel {
     start_vel: f32,
 }
 
+#[inline]
+fn is_finite_rect(rect: Rect) -> bool {
+    rect.origin.x.is_finite()
+        && rect.origin.y.is_finite()
+        && rect.size.x.is_finite()
+        && rect.size.y.is_finite()
+}
+
 impl ScalarChannel {
     #[inline]
-    fn sample_and_velocity(self, elapsed: f32, duration: f32, easing: EasingToken) -> (f32, f32) {
-        if duration <= 1e-6 || elapsed >= duration {
+    fn needs_easing_derivative(self) -> bool {
+        self.start.is_finite()
+            && self.start_vel.is_finite()
+            && self.start != 0.0
+            && self.start_vel.abs() <= VELOCITY_EPSILON
+    }
+
+    #[inline]
+    fn sample_with_cached_easing(
+        self,
+        s: f32,
+        duration: f32,
+        eased: f32,
+        de_ds: f32,
+    ) -> (f32, f32) {
+        if !self.start.is_finite()
+            || !self.start_vel.is_finite()
+            || !duration.is_finite()
+            || duration <= 1e-6
+            || (self.start == 0.0 && self.start_vel == 0.0)
+        {
             return (0.0, 0.0);
         }
-        if elapsed <= 0.0 {
-            return (self.start, self.start_vel);
-        }
-        let s = (elapsed / duration).clamp(0.0, 1.0);
         if self.start_vel.abs() <= VELOCITY_EPSILON {
-            let e = easing.sample(s);
-            let value = self.start * (1.0 - e);
-            // 数值导数用于中途重设目标时无缝交接速度。
-            let du = 0.001_f32;
-            let u0 = (s - du).max(0.0);
-            let u1 = (s + du).min(1.0);
-            let de_ds = (easing.sample(u1) - easing.sample(u0)) / (u1 - u0).max(1e-5);
+            let value = self.start * (1.0 - eased);
             let vel =
                 (-self.start * de_ds / duration).clamp(-MAX_CHANNEL_VELOCITY, MAX_CHANNEL_VELOCITY);
             (value, vel)
@@ -445,18 +462,31 @@ impl ActiveItemAnim {
             return;
         }
 
+        // 共享本帧已求值的 eased，并在至少存在一个零初速非零通道时仅计算一次数值导数。
+        let de_ds = if self.dx.needs_easing_derivative()
+            || self.dy.needs_easing_derivative()
+            || self.dsx.needs_easing_derivative()
+            || self.dsy.needs_easing_derivative()
+        {
+            let du = 0.001_f32;
+            let u0 = (u - du).max(0.0);
+            let u1 = (u + du).min(1.0);
+            (self.easing.sample(u1) - self.easing.sample(u0)) / (u1 - u0).max(1e-5)
+        } else {
+            0.0
+        };
         let (ox, vx) = self
             .dx
-            .sample_and_velocity(local_t, self.duration, self.easing);
+            .sample_with_cached_easing(u, self.duration, e, de_ds);
         let (oy, vy) = self
             .dy
-            .sample_and_velocity(local_t, self.duration, self.easing);
+            .sample_with_cached_easing(u, self.duration, e, de_ds);
         let (dsx, vsx) = self
             .dsx
-            .sample_and_velocity(local_t, self.duration, self.easing);
+            .sample_with_cached_easing(u, self.duration, e, de_ds);
         let (dsy, vsy) = self
             .dsy
-            .sample_and_velocity(local_t, self.duration, self.easing);
+            .sample_with_cached_easing(u, self.duration, e, de_ds);
         self.current = LayoutItemTransform {
             offset_x: ox,
             offset_y: oy,
@@ -615,6 +645,7 @@ impl LayoutTransitionState {
         self.active_items.clear();
         self.exiting_items.clear();
         self.baselines.clear();
+        self.baselines.reserve(items.len());
         for item in items {
             self.baselines.insert(
                 item.key,
@@ -664,6 +695,7 @@ impl LayoutTransitionState {
         }
 
         self.seen_scratch.clear();
+        self.seen_scratch.reserve(items.len());
         for (idx, item) in items.iter().enumerate() {
             self.seen_scratch.insert(item.key, idx);
         }
@@ -673,7 +705,15 @@ impl LayoutTransitionState {
 
         // 1. 检视本帧在场条目：位移/尺寸变更、新增或从视口外滑入。
         for item in items {
+            if !is_finite_rect(item.rect) {
+                any_reconcile_change = true;
+                continue;
+            }
             if let Some(&prev) = self.baselines.get(&item.key) {
+                if !is_finite_rect(prev.rect) {
+                    any_reconcile_change = true;
+                    continue;
+                }
                 let dx_base = prev.rect.origin.x - item.rect.origin.x;
                 let dy_base = prev.rect.origin.y - item.rect.origin.y;
                 let dw_base = (prev.rect.size.x - item.rect.size.x).abs();
@@ -946,9 +986,11 @@ impl LayoutTransitionState {
             .sort_by_key(|c| if c.visible { 0u8 } else { 1u8 });
 
         // 移除与新候选重复键的旧活跃动画，避免重复占用预算。
-        for cand in &self.candidates_scratch {
-            if let Some(pos) = self.active_items.iter().position(|a| a.key == cand.key) {
-                self.active_items.swap_remove(pos);
+        if !self.active_items.is_empty() {
+            for cand in &self.candidates_scratch {
+                if let Some(pos) = self.active_items.iter().position(|a| a.key == cand.key) {
+                    self.active_items.swap_remove(pos);
+                }
             }
         }
 
@@ -1503,5 +1545,44 @@ mod tests {
         assert!(!st.is_animating());
         assert_eq!(st.active_item_count(), 0);
         assert_eq!(st.exiting_item_count(), 0);
+    }
+
+    #[test]
+    fn non_finite_rects_and_invalid_dt_do_not_corrupt_layout_transition() {
+        let mut st = LayoutTransitionState::new();
+        let opts = LayoutTransitionOptions::default();
+        let policy = MotionPolicy::normal();
+
+        st.reconcile(
+            &[LayoutItemSnapshot::new(
+                1,
+                rect(0.0, 0.0, 100.0, 40.0),
+                true,
+            )],
+            opts,
+            policy,
+        );
+        // 含 NaN/Inf 的矩形不得产生非有限过渡状态
+        st.reconcile(
+            &[
+                LayoutItemSnapshot::new(1, rect(0.0, 80.0, 100.0, 40.0), true),
+                LayoutItemSnapshot::new(2, rect(f32::NAN, 0.0, 100.0, 40.0), true),
+                LayoutItemSnapshot::new(3, rect(0.0, f32::INFINITY, 100.0, 40.0), true),
+            ],
+            opts,
+            policy,
+        );
+        assert!(st.item_transform(1).is_some());
+        assert!(st.item_transform(2).is_none());
+        assert!(st.item_transform(3).is_none());
+
+        // 非法 dt（负值/NaN/Inf）不得破坏或推进活跃动画
+        for bad_dt in [-0.016_f32, 0.0, f32::NAN, f32::INFINITY] {
+            let res = st.step(bad_dt, policy);
+            assert!(res.active);
+            assert!(!res.any_changed);
+        }
+        let tf = st.item_transform(1).expect("item 1 still active");
+        assert!(tf.offset_x.is_finite() && tf.offset_y.is_finite());
     }
 }
