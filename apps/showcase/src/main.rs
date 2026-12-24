@@ -2328,15 +2328,17 @@ fn main() {
         }
     };
 
-    unbound_app::crash::install_panic_hook(
-        unbound_app::crash::CrashReportConfig::new(
-            "unbound-showcase",
-            env!("SHOWCASE_APP_VERSION"),
-        )
-        .with_interactive_dialog(matches!(&command, Command::Gallery(_)))
-        .with_copy_to_clipboard(true)
-        .with_issue_url("https://github.com/unbound-ui/unbound-ui/issues/new"),
-    );
+    let crash_preset = if matches!(&command, Command::Gallery(_)) {
+        unbound_app::crash::CrashPreset::DesktopApp
+    } else {
+        unbound_app::crash::CrashPreset::SilentTool
+    };
+    let _crash_runtime = unbound_app::crash::CrashRuntime::memory_only("unbound-showcase")
+        .app_version(env!("SHOWCASE_APP_VERSION"))
+        .preset(crash_preset)
+        .copy_to_clipboard(true)
+        .issue_url("https://github.com/unbound-ui/unbound-ui/issues/new")
+        .install();
 
     match command {
         Command::Gallery(options) => run_gallery(options),

@@ -124,16 +124,18 @@ pub use content_shield::{
     set_window_dwm_cloaked, set_window_iconic_representation,
 };
 pub use crash_guard::{
-    CrashContextSnapshot, CrashGuardConfig, CrashGuardStatus, CrashNotifyFn, CrashReentrancyGate,
-    CrashSignalSource, DEFAULT_DUMP_THREAD_STACK_BYTES, DEFAULT_THREAD_STACK_GUARANTEE_BYTES,
-    EXCEPTION_ACCESS_VIOLATION, EXCEPTION_HEAP_CORRUPTION, EXCEPTION_ILLEGAL_INSTRUCTION,
-    EXCEPTION_INT_DIVIDE_BY_ZERO, EXCEPTION_STACK_OVERFLOW, FatalExceptionKind, FfiPanicObserver,
-    FfiPanicReport, PendingFfiPanic, STATUS_STACK_BUFFER_OVERRUN, classify_fatal_exception,
-    crash_guard_status, ensure_default_thread_stack_guarantee, ensure_thread_stack_guarantee,
-    exception_code_name, extract_panic_message, ffi_panic_count, format_dump_filename_utf16,
-    guard_ffi_callback, has_pending_ffi_panic, install_crash_guard, is_fatal_hardware_exception,
-    last_crash_snapshot, propagate_pending_ffi_panic, set_ffi_panic_observer,
-    take_pending_ffi_panic,
+    CrashContextSnapshot, CrashDiagnosticSummaryFn, CrashGuardConfig, CrashGuardStatus,
+    CrashNotifyFn, CrashReentrancyGate, CrashSignalSource, DEFAULT_DUMP_THREAD_STACK_BYTES,
+    DEFAULT_THREAD_STACK_GUARANTEE_BYTES, EXCEPTION_ACCESS_VIOLATION, EXCEPTION_HEAP_CORRUPTION,
+    EXCEPTION_ILLEGAL_INSTRUCTION, EXCEPTION_INT_DIVIDE_BY_ZERO, EXCEPTION_STACK_OVERFLOW,
+    FatalExceptionKind, FfiPanicObserver, FfiPanicReport, PendingFfiPanic,
+    STATUS_STACK_BUFFER_OVERRUN, classify_fatal_exception, crash_guard_status,
+    ensure_default_thread_stack_guarantee, ensure_thread_stack_guarantee, exception_code_name,
+    extract_panic_message, ffi_panic_count, format_dump_filename_utf16,
+    format_linux_crash_filename_utf8, format_linux_crash_report_utf8, guard_ffi_callback,
+    has_pending_ffi_panic, install_crash_guard, is_fatal_hardware_exception, last_crash_snapshot,
+    posix_signal_name, propagate_pending_ffi_panic, set_crash_diagnostic_writer,
+    set_ffi_panic_observer, take_pending_ffi_panic,
 };
 pub use custom_cursor::{
     CustomCursorBitmap, CustomCursorRegistry, DEFAULT_ROTATED_CURSOR_LOGICAL_SIZE,
