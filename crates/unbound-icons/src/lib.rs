@@ -552,4 +552,104 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn fluent_name_and_extension_lookup_reject_malformed_and_control_inputs() {
+        for &icon in FluentIcon::ALL {
+            assert_eq!(FluentIcon::from_name(icon.name()), Some(icon));
+        }
+        assert_eq!(FluentIcon::from_name("  Home  "), Some(FluentIcon::Home));
+        for bad in [
+            "",
+            "   ",
+            "Home\0",
+            "Ho\x07me",
+            "\x1b[31mHome",
+            "Home/../../etc",
+            "\u{4E3B}\u{9875}",
+            &"A".repeat(64),
+        ] {
+            assert_eq!(FluentIcon::from_name(bad), None, "bad name={bad:?}");
+        }
+
+        assert_eq!(FluentIcon::from_extension(".PNG"), FluentIcon::Image);
+        assert_eq!(FluentIcon::from_extension("  ..rs  "), FluentIcon::FileCode);
+        assert_eq!(FluentIcon::from_extension("DOCX"), FluentIcon::FileText);
+        for bad_ext in [
+            "",
+            "   ",
+            "png\0",
+            ".rs\x01",
+            "p/ng",
+            "\u{56FE}\u{7247}",
+            &"x".repeat(64),
+        ] {
+            assert_eq!(
+                FluentIcon::from_extension(bad_ext),
+                FluentIcon::File,
+                "bad ext={bad_ext:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn raster_and_svg_parsers_harden_malformed_inputs_and_overflow_bounds() {
+        // Malformed tags with stray `/` must not trigger an infinite loop in attribute parsing.
+        let stray_slash_svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path / d="M2 2H18V18H2Z" /=1 fill="currentColor" / /></svg>"#;
+        let split = split_semantic_svg_layers(stray_slash_svg);
+        assert!(split.primary.contains("M2 2H18V18H2Z"));
+        assert!(split.secondary.is_none());
+
+        // SVGs with NUL bytes or out-of-range dimensions safely return None.
+        assert!(rasterize_svg_r8("<svg>\0</svg>", 20, 20).is_none());
+        assert!(rasterize_svg_r8(r#"<svg viewBox="0 0 20 20"/>"#, 0, 20).is_none());
+        assert!(
+            rasterize_svg_r8(r#"<svg viewBox="0 0 20 20"/>"#, MAX_ICON_ATLAS_DIM + 1, 20).is_none()
+        );
+
+        // PathIconSource sanitizes non-finite viewBox, non-finite stroke width, and control/XML-unsafe chars.
+        let bad_path = PathIconSource {
+            data: std::borrow::Cow::Borrowed("M0 0\"<script>\x01Z"),
+            view_box: unbound_math::Rect::new(f32::NAN, f32::INFINITY, f32::NAN, -5.0),
+            paint: PathPaint::Stroke {
+                width: f32::NAN,
+                cap: LineCap::Round,
+                join: LineJoin::Round,
+            },
+        };
+        let svg = path_source_to_svg(&bad_path);
+        assert!(!svg.contains("NaN") && !svg.contains("inf"));
+        assert!(!svg.contains("<script>") && !svg.contains('\x01'));
+        assert!(svg.contains(r#"viewBox="0 0 1 1""#));
+
+        // Extreme dimensions and truncated pixel buffers return empty without panicking.
+        assert!(pack_r8_with_padding(&[], u32::MAX, 1).is_empty());
+        assert!(pack_rgba_alpha_mask_padded(&[], u32::MAX, 1).is_empty());
+        assert!(pack_rgba_straight_padded_bleed(&[], u32::MAX, 1).is_empty());
+        let mut empty_buf = [0u8; 4];
+        apply_alpha_bleeding_1pass(&mut empty_buf, u32::MAX, 4);
+        assert!(resize_rgba8_bilinear(&[255u8; 4], 4, 4, 2, 2).is_empty());
+        assert!(resize_rgba8_bilinear(&[255u8; 4], 4, 4, 4, 4).is_empty());
+
+        // Opacity and animation progress guard against NaN propagation.
+        let opts = IconRenderOptions::default().with_opacity(f32::NAN);
+        assert_eq!(opts.opacity, 1.0);
+        let layer = IconLayer::new(
+            IconLayerSource::Fluent {
+                icon: FluentIcon::Home,
+                variant: IconVariant::Regular,
+            },
+            IconLayerColor::Foreground,
+        )
+        .with_opacity(f32::NAN);
+        assert_eq!(layer.opacity, 1.0);
+        let anim = AnimatedIconSource::new(
+            AnimatedIconPreset::EyeBlink {
+                slash_progress: f32::NAN,
+            },
+            f32::NAN,
+        );
+        assert_eq!(anim.effective_progress(false), 0.0);
+        assert_eq!(anim.preset.effective_slash_progress(false), Some(0.0));
+    }
 }

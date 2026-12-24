@@ -60,12 +60,27 @@ impl Vec2 {
     #[inline]
     #[must_use]
     pub fn normalized(self) -> Self {
-        let len = self.length();
-        if len > f32::EPSILON {
-            self / len
-        } else {
-            Self::ZERO
+        let len_sq = self.length_squared();
+        if len_sq.is_finite() {
+            let len = len_sq.sqrt();
+            if len > f32::EPSILON {
+                return self * (1.0 / len);
+            }
+            return Self::ZERO;
         }
+        if !self.is_finite() {
+            return Self::ZERO;
+        }
+        // 大幅值有限向量（如 1e30）平方溢出时先按最大绝对分量归一化再求单位向量。
+        let max_abs = self.x.abs().max(self.y.abs());
+        if max_abs > 0.0 && max_abs.is_finite() {
+            let scaled = self / max_abs;
+            let len = scaled.length();
+            if len > f32::EPSILON && len.is_finite() {
+                return scaled * (1.0 / len);
+            }
+        }
+        Self::ZERO
     }
 
     #[inline]
@@ -237,5 +252,27 @@ mod tests {
     #[test]
     fn layout_of_vec2_is_two_floats() {
         assert_eq!(core::mem::size_of::<Vec2>(), 8);
+    }
+
+    #[test]
+    fn normalized_handles_non_finite_subnormal_and_overflow_vectors() {
+        for bad in [
+            Vec2::new(f32::NAN, 1.0),
+            Vec2::new(1.0, f32::NAN),
+            Vec2::new(f32::INFINITY, 1.0),
+            Vec2::new(f32::INFINITY, f32::NEG_INFINITY),
+            Vec2::new(1e-30, -1e-30),
+        ] {
+            let n = bad.normalized();
+            assert!(n.is_finite(), "normalized({bad:?}) must be finite");
+            assert_eq!(n, Vec2::ZERO);
+        }
+
+        // 大幅值有限向量平方超过 f32::MAX，但归一化结果仍应为单位向量。
+        let huge = Vec2::new(3.0e30, 4.0e30);
+        let n = huge.normalized();
+        assert!(n.is_finite());
+        assert!((n.x - 0.6).abs() < 1e-5);
+        assert!((n.y - 0.8).abs() < 1e-5);
     }
 }

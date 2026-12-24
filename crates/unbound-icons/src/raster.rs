@@ -5,6 +5,8 @@
 //! - 多色 SVG 与彩色位图执行精确整数反预乘（Straight Alpha）与单趟 8-邻域 Alpha Bleeding，
 //!   在深色背景动画 `BILINEAR` 采样下严格保证零黑边。
 
+use std::borrow::Cow;
+use std::fmt::Write as _;
 use std::io::Cursor;
 
 use resvg::tiny_skia;
@@ -71,10 +73,29 @@ pub fn unpremultiply_rgba8(pm: &[u8], out: &mut [u8]) {
 pub fn apply_alpha_bleeding_1pass(rgba: &mut [u8], width: u32, height: u32) {
     let w = width as usize;
     let h = height as usize;
-    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+    let Some(total_bytes) = w.checked_mul(h).and_then(|n| n.checked_mul(4)) else {
+        return;
+    };
+    if w == 0 || h == 0 || rgba.len() < total_bytes {
         return;
     }
-    let snapshot = rgba.to_vec();
+    // 快路径：全不透明或全透明图像无需拷贝快照与边缘扩散。
+    let mut has_transparent = false;
+    let mut has_opaque = false;
+    for px in rgba[..total_bytes].chunks_exact(4) {
+        if px[3] == 0 {
+            has_transparent = true;
+        } else {
+            has_opaque = true;
+        }
+        if has_transparent && has_opaque {
+            break;
+        }
+    }
+    if !has_transparent || !has_opaque {
+        return;
+    }
+    let snapshot = rgba[..total_bytes].to_vec();
     for y in 0..h {
         for x in 0..w {
             let idx = (y * w + x) * 4;
@@ -117,15 +138,27 @@ pub fn apply_alpha_bleeding_1pass(rgba: &mut [u8], width: u32, height: u32) {
 /// 将内部紧凑 R8 覆盖率图打包为四周带 `1px` 透明边界（`0x00`）的上传缓冲。
 #[must_use]
 pub fn pack_r8_with_padding(alpha: &[u8], phys_w: u32, phys_h: u32) -> Vec<u8> {
-    let pw = (phys_w + 2) as usize;
-    let ph = (phys_h + 2) as usize;
+    let Some(pw_u32) = phys_w.checked_add(2) else {
+        return Vec::new();
+    };
+    let Some(ph_u32) = phys_h.checked_add(2) else {
+        return Vec::new();
+    };
+    let pw = pw_u32 as usize;
+    let ph = ph_u32 as usize;
+    let Some(total) = pw.checked_mul(ph) else {
+        return Vec::new();
+    };
     let w = phys_w as usize;
     let h = phys_h as usize;
-    let mut padded = vec![0u8; pw * ph];
+    let mut padded = vec![0u8; total];
     for y in 0..h {
         let src_start = y * w;
         let dst_start = (y + 1) * pw + 1;
-        if src_start + w <= alpha.len() {
+        if src_start
+            .checked_add(w)
+            .is_some_and(|end| end <= alpha.len())
+        {
             padded[dst_start..dst_start + w].copy_from_slice(&alpha[src_start..src_start + w]);
         }
     }
@@ -135,11 +168,20 @@ pub fn pack_r8_with_padding(alpha: &[u8], phys_w: u32, phys_h: u32) -> Vec<u8> {
 /// 从直通或预乘 RGBA8 像素中提取 Alpha 通道，并打包为带 `1px` 透明边界的 R8 上传缓冲。
 #[must_use]
 pub fn pack_rgba_alpha_mask_padded(rgba: &[u8], phys_w: u32, phys_h: u32) -> Vec<u8> {
-    let pw = (phys_w + 2) as usize;
-    let ph = (phys_h + 2) as usize;
+    let Some(pw_u32) = phys_w.checked_add(2) else {
+        return Vec::new();
+    };
+    let Some(ph_u32) = phys_h.checked_add(2) else {
+        return Vec::new();
+    };
+    let pw = pw_u32 as usize;
+    let ph = ph_u32 as usize;
+    let Some(total) = pw.checked_mul(ph) else {
+        return Vec::new();
+    };
     let w = phys_w as usize;
     let h = phys_h as usize;
-    let mut padded = vec![0u8; pw * ph];
+    let mut padded = vec![0u8; total];
     for y in 0..h {
         let dst_row = (y + 1) * pw + 1;
         for x in 0..w {
@@ -155,16 +197,29 @@ pub fn pack_rgba_alpha_mask_padded(rgba: &[u8], phys_w: u32, phys_h: u32) -> Vec
 /// 将直通 RGBA8 像素打包为四周带 `1px` 边界的上传缓冲并执行单趟 Alpha Bleeding。
 #[must_use]
 pub fn pack_rgba_straight_padded_bleed(straight_rgba: &[u8], phys_w: u32, phys_h: u32) -> Vec<u8> {
-    let pw = phys_w + 2;
-    let ph = phys_h + 2;
+    let Some(pw) = phys_w.checked_add(2) else {
+        return Vec::new();
+    };
+    let Some(ph) = phys_h.checked_add(2) else {
+        return Vec::new();
+    };
+    let Some(total_bytes) = (pw as usize)
+        .checked_mul(ph as usize)
+        .and_then(|n| n.checked_mul(4))
+    else {
+        return Vec::new();
+    };
     let w = phys_w as usize;
     let h = phys_h as usize;
-    let mut padded = vec![0u8; (pw as usize) * (ph as usize) * 4];
+    let row_bytes = w * 4;
+    let mut padded = vec![0u8; total_bytes];
     for y in 0..h {
-        let src_start = y * w * 4;
+        let src_start = y * row_bytes;
         let dst_start = ((y + 1) * (pw as usize) + 1) * 4;
-        let row_bytes = w * 4;
-        if src_start + row_bytes <= straight_rgba.len() {
+        if src_start
+            .checked_add(row_bytes)
+            .is_some_and(|end| end <= straight_rgba.len())
+        {
             padded[dst_start..dst_start + row_bytes]
                 .copy_from_slice(&straight_rgba[src_start..src_start + row_bytes]);
         }
@@ -175,19 +230,31 @@ pub fn pack_rgba_straight_padded_bleed(straight_rgba: &[u8], phys_w: u32, phys_h
 
 /// 将 SVG 文本光栅化到物理像素 `tiny-skia::Pixmap`（等比居中适应 `phys_w × phys_h`）。
 fn rasterize_svg_pixmap(svg: &str, phys_w: u32, phys_h: u32) -> Option<tiny_skia::Pixmap> {
-    if phys_w == 0 || phys_h == 0 || phys_w > MAX_ICON_ATLAS_DIM || phys_h > MAX_ICON_ATLAS_DIM {
+    if phys_w == 0
+        || phys_h == 0
+        || phys_w > MAX_ICON_ATLAS_DIM
+        || phys_h > MAX_ICON_ATLAS_DIM
+        || svg.as_bytes().contains(&0)
+    {
         return None;
     }
     let opts = usvg::Options::default();
     let tree = usvg::Tree::from_str(svg, &opts).ok()?;
     let tree_size = tree.size();
-    if tree_size.width() <= 0.0 || tree_size.height() <= 0.0 {
+    if !tree_size.width().is_finite()
+        || !tree_size.height().is_finite()
+        || tree_size.width() <= 0.0
+        || tree_size.height() <= 0.0
+    {
         return None;
     }
 
     let scale_x = phys_w as f32 / tree_size.width();
     let scale_y = phys_h as f32 / tree_size.height();
     let scale = scale_x.min(scale_y);
+    if !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
     let tx = (phys_w as f32 - tree_size.width() * scale) * 0.5;
     let ty = (phys_h as f32 - tree_size.height() * scale) * 0.5;
     let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(tx, ty);
@@ -200,6 +267,14 @@ fn rasterize_svg_pixmap(svg: &str, phys_w: u32, phys_h: u32) -> Option<tiny_skia
 /// 将单色 SVG 光栅化为带 `1px` 透明边界的 R8 覆盖率掩码（尺寸 `(phys_w+2) × (phys_h+2)`）。
 #[must_use]
 pub fn rasterize_svg_r8(svg: &str, phys_w: u32, phys_h: u32) -> Option<Vec<u8>> {
+    if phys_w == 0
+        || phys_h == 0
+        || phys_w > MAX_ICON_ATLAS_DIM
+        || phys_h > MAX_ICON_ATLAS_DIM
+        || svg.as_bytes().contains(&0)
+    {
+        return None;
+    }
     // 将 currentColor 统一替换为纯白，确保 resvg 产出完整不透明覆盖率。
     let normalized;
     let svg_src = if svg.contains("currentColor") {
@@ -216,9 +291,24 @@ pub fn rasterize_svg_r8(svg: &str, phys_w: u32, phys_h: u32) -> Option<Vec<u8>> 
 #[must_use]
 pub fn rasterize_svg_rgba8(svg: &str, phys_w: u32, phys_h: u32) -> Option<Vec<u8>> {
     let pixmap = rasterize_svg_pixmap(svg, phys_w, phys_h)?;
-    let mut straight = vec![0u8; (phys_w as usize) * (phys_h as usize) * 4];
-    unpremultiply_rgba8(pixmap.data(), &mut straight);
-    Some(pack_rgba_straight_padded_bleed(&straight, phys_w, phys_h))
+    let pw = phys_w + 2;
+    let ph = phys_h + 2;
+    let w = phys_w as usize;
+    let h = phys_h as usize;
+    let row_bytes = w * 4;
+    // 直接按行反预乘写入带 1px padding 的目标缓冲，省去中间 straight RGBA8 整图分配。
+    let mut padded = vec![0u8; (pw as usize) * (ph as usize) * 4];
+    let pm = pixmap.data();
+    for y in 0..h {
+        let src_start = y * row_bytes;
+        let dst_start = ((y + 1) * (pw as usize) + 1) * 4;
+        unpremultiply_rgba8(
+            &pm[src_start..src_start + row_bytes],
+            &mut padded[dst_start..dst_start + row_bytes],
+        );
+    }
+    apply_alpha_bleeding_1pass(&mut padded, pw, ph);
+    Some(padded)
 }
 
 /// 将 `PathIconSource` 组装为标准最小 SVG 并光栅化为带 `1px` 边界的 R8 覆盖率掩码。
@@ -232,8 +322,26 @@ pub fn rasterize_path_r8(path: &PathIconSource, phys_w: u32, phys_h: u32) -> Opt
 #[must_use]
 pub fn path_source_to_svg(path: &PathIconSource) -> String {
     let vb = path.view_box;
-    let vb_w = vb.size.x.max(1.0);
-    let vb_h = vb.size.y.max(1.0);
+    let vb_x = if vb.origin.x.is_finite() {
+        vb.origin.x
+    } else {
+        0.0
+    };
+    let vb_y = if vb.origin.y.is_finite() {
+        vb.origin.y
+    } else {
+        0.0
+    };
+    let vb_w = if vb.size.x.is_finite() {
+        vb.size.x.max(1.0)
+    } else {
+        1.0
+    };
+    let vb_h = if vb.size.y.is_finite() {
+        vb.size.y.max(1.0)
+    } else {
+        1.0
+    };
     let fill_rule_str = |r: FillRule| match r {
         FillRule::NonZero => "nonzero",
         FillRule::EvenOdd => "evenodd",
@@ -249,19 +357,51 @@ pub fn path_source_to_svg(path: &PathIconSource) -> String {
         LineJoin::Bevel => "bevel",
     };
 
-    let attrs = match path.paint {
+    let mut out = String::with_capacity(path.data.len() + 192);
+    let _ = write!(
+        out,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vb_x} {vb_y} {vb_w} {vb_h}"><path d=""#
+    );
+    // 快路径：标准路径不含控制字符或 XML 转义敏感字符时直接追加。
+    let needs_sanitize = path
+        .data
+        .bytes()
+        .any(|b| b < 0x20 || matches!(b, b'"' | b'<' | b'>' | b'&'));
+    if !needs_sanitize {
+        out.push_str(&path.data);
+    } else {
+        for ch in path.data.chars() {
+            match ch {
+                '"' => out.push_str("&quot;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                '&' => out.push_str("&amp;"),
+                c if c.is_ascii_control() && !matches!(c, '\t' | '\n' | '\r') => {}
+                c => out.push(c),
+            }
+        }
+    }
+    out.push_str("\" ");
+    match path.paint {
         PathPaint::Fill { fill_rule } => {
-            format!(
+            let _ = write!(
+                out,
                 r##"fill="#ffffff" fill-rule="{}" stroke="none""##,
                 fill_rule_str(fill_rule)
-            )
+            );
         }
         PathPaint::Stroke { width, cap, join } => {
-            format!(
-                r##"fill="none" stroke="#ffffff" stroke-width="{width}" stroke-linecap="{}" stroke-linejoin="{}""##,
+            let w = if width.is_finite() {
+                width.max(0.0)
+            } else {
+                0.0
+            };
+            let _ = write!(
+                out,
+                r##"fill="none" stroke="#ffffff" stroke-width="{w}" stroke-linecap="{}" stroke-linejoin="{}""##,
                 cap_str(cap),
                 join_str(join)
-            )
+            );
         }
         PathPaint::FillAndStroke {
             fill_rule,
@@ -269,19 +409,22 @@ pub fn path_source_to_svg(path: &PathIconSource) -> String {
             cap,
             join,
         } => {
-            format!(
-                r##"fill="#ffffff" fill-rule="{}" stroke="#ffffff" stroke-width="{stroke_width}" stroke-linecap="{}" stroke-linejoin="{}""##,
+            let w = if stroke_width.is_finite() {
+                stroke_width.max(0.0)
+            } else {
+                0.0
+            };
+            let _ = write!(
+                out,
+                r##"fill="#ffffff" fill-rule="{}" stroke="#ffffff" stroke-width="{w}" stroke-linecap="{}" stroke-linejoin="{}""##,
                 fill_rule_str(fill_rule),
                 cap_str(cap),
                 join_str(join)
-            )
+            );
         }
-    };
-
-    format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}"><path d="{}" {attrs}/></svg>"#,
-        vb.origin.x, vb.origin.y, vb_w, vb_h, path.data
-    )
+    }
+    out.push_str("/></svg>");
+    out
 }
 
 /// 多语义 SVG 拆层结果（最多 3 个语义槽，分别对应 `IconRasterMode::DuotoneLayer(0..=2)`）。
@@ -317,33 +460,40 @@ struct InheritedPaint {
     stroke: PaintKind,
 }
 
+#[inline]
+fn starts_with_ignore_ascii_case(haystack: &str, prefix: &str) -> bool {
+    haystack
+        .as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+}
+
 fn classify_paint_value(raw: &str) -> PaintKind {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return PaintKind::Inherit;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower == "inherit" {
+    if trimmed.eq_ignore_ascii_case("inherit") {
         return PaintKind::Inherit;
     }
-    if lower == "none" || lower == "transparent" {
+    if trimmed.eq_ignore_ascii_case("none") || trimmed.eq_ignore_ascii_case("transparent") {
         return PaintKind::None;
     }
-    if lower == "currentcolor"
-        || lower.starts_with("var(--icon-primary")
-        || lower.starts_with("var(--primary-color")
+    if trimmed.eq_ignore_ascii_case("currentcolor")
+        || starts_with_ignore_ascii_case(trimmed, "var(--icon-primary")
+        || starts_with_ignore_ascii_case(trimmed, "var(--primary-color")
     {
         return PaintKind::Slot(SemanticSlot::Primary);
     }
-    if lower == "accentcolor"
-        || lower.starts_with("var(--accent-color")
-        || lower.starts_with("var(--icon-accent")
+    if trimmed.eq_ignore_ascii_case("accentcolor")
+        || starts_with_ignore_ascii_case(trimmed, "var(--accent-color")
+        || starts_with_ignore_ascii_case(trimmed, "var(--icon-accent")
     {
         return PaintKind::Slot(SemanticSlot::Accent);
     }
-    if lower == "secondarycolor"
-        || lower.starts_with("var(--secondary-color")
-        || lower.starts_with("var(--icon-secondary")
+    if trimmed.eq_ignore_ascii_case("secondarycolor")
+        || starts_with_ignore_ascii_case(trimmed, "var(--secondary-color")
+        || starts_with_ignore_ascii_case(trimmed, "var(--icon-secondary")
     {
         return PaintKind::Slot(SemanticSlot::Secondary);
     }
@@ -366,14 +516,14 @@ fn is_passthrough_defs_tag(tag: &str) -> bool {
     clippy::string_slice,
     reason = "XML attribute parser only slices at verified ASCII whitespace, '=', '/', and quote byte offsets"
 )]
-fn parse_xml_attributes(attr_str: &str) -> Vec<(&str, char, &str)> {
-    let mut attrs = Vec::new();
+fn parse_xml_attributes_into<'a>(attr_str: &'a str, attrs: &mut Vec<(&'a str, char, &'a str)>) {
+    attrs.clear();
     let bytes = attr_str.as_bytes();
     let len = bytes.len();
     let mut i = 0;
 
     while i < len {
-        while i < len && bytes[i].is_ascii_whitespace() {
+        while i < len && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
             i += 1;
         }
         if i >= len {
@@ -388,6 +538,9 @@ fn parse_xml_attributes(attr_str: &str) -> Vec<(&str, char, &str)> {
             i += 1;
         }
         if i >= len || bytes[i] != b'=' {
+            if i == name_start {
+                i += 1;
+            }
             continue;
         }
         i += 1; // skip '='
@@ -408,16 +561,19 @@ fn parse_xml_attributes(attr_str: &str) -> Vec<(&str, char, &str)> {
             if i < len {
                 i += 1;
             }
-            attrs.push((name, quote, val));
+            if !name.is_empty() {
+                attrs.push((name, quote, val));
+            }
         } else {
             let val_start = i;
-            while i < len && !bytes[i].is_ascii_whitespace() {
+            while i < len && !bytes[i].is_ascii_whitespace() && bytes[i] != b'/' {
                 i += 1;
             }
-            attrs.push((name, '"', &attr_str[val_start..i]));
+            if !name.is_empty() {
+                attrs.push((name, '"', &attr_str[val_start..i]));
+            }
         }
     }
-    attrs
 }
 
 /// 解析内联 `style="..."`，抽取 `fill`/`stroke` 并返回剔除这两项后的剩余样式字符串。
@@ -470,6 +626,8 @@ fn paint_matches_slot(paint: PaintKind, target: SemanticSlot) -> bool {
 fn build_semantic_layer_svg(svg: &str, target: SemanticSlot) -> (String, bool) {
     let mut out = String::with_capacity(svg.len() + 64);
     let mut stack: Vec<InheritedPaint> = Vec::new();
+    let mut attrs_buf: Vec<(&str, char, &str)> = Vec::new();
+    let mut filtered_attrs: Vec<(&str, char, Cow<'_, str>)> = Vec::new();
     let mut passthrough_depth: usize = 0;
     let mut matched_any = false;
 
@@ -582,14 +740,14 @@ fn build_semantic_layer_svg(svg: &str, target: SemanticSlot) -> (String, bool) {
             stroke: PaintKind::None,
         });
 
-        let attrs = parse_xml_attributes(attr_part);
+        parse_xml_attributes_into(attr_part, &mut attrs_buf);
         let mut attr_fill = PaintKind::Inherit;
         let mut attr_stroke = PaintKind::Inherit;
         let mut style_fill = PaintKind::Inherit;
         let mut style_stroke = PaintKind::Inherit;
-        let mut filtered_attrs: Vec<(&str, char, String)> = Vec::with_capacity(attrs.len());
+        filtered_attrs.clear();
 
-        for (name, quote, val) in attrs {
+        for &(name, quote, val) in &attrs_buf {
             if name.eq_ignore_ascii_case("fill") {
                 attr_fill = classify_paint_value(val);
             } else if name.eq_ignore_ascii_case("stroke") {
@@ -599,10 +757,10 @@ fn build_semantic_layer_svg(svg: &str, target: SemanticSlot) -> (String, bool) {
                 style_fill = sf;
                 style_stroke = ss;
                 if !kept_style.is_empty() {
-                    filtered_attrs.push((name, quote, kept_style));
+                    filtered_attrs.push((name, quote, Cow::Owned(kept_style)));
                 }
             } else {
-                filtered_attrs.push((name, quote, val.to_owned()));
+                filtered_attrs.push((name, quote, Cow::Borrowed(val)));
             }
         }
 
@@ -628,12 +786,12 @@ fn build_semantic_layer_svg(svg: &str, target: SemanticSlot) -> (String, bool) {
             let out_stroke = if stroke_hit { "#ffffff" } else { "none" };
             out.push('<');
             out.push_str(tag);
-            for (name, quote, val) in filtered_attrs {
+            for &(name, quote, ref val) in &filtered_attrs {
                 out.push(' ');
                 out.push_str(name);
                 out.push('=');
                 out.push(quote);
-                out.push_str(&val);
+                out.push_str(val);
                 out.push(quote);
             }
             out.push_str(r#" fill=""#);
@@ -650,12 +808,12 @@ fn build_semantic_layer_svg(svg: &str, target: SemanticSlot) -> (String, bool) {
             // 容器节点（如 <svg>/<g>）剥离颜色属性避免误屏蔽子元素，保留其余所有布局/变换/线宽属性。
             out.push('<');
             out.push_str(tag);
-            for (name, quote, val) in filtered_attrs {
+            for &(name, quote, ref val) in &filtered_attrs {
                 out.push(' ');
                 out.push_str(name);
                 out.push('=');
                 out.push(quote);
-                out.push_str(&val);
+                out.push_str(val);
                 out.push(quote);
             }
             if self_closing {
@@ -695,26 +853,33 @@ pub fn decode_png_rgba8(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let w = info.width;
     let h = info.height;
     let pixels = (w as usize).checked_mul(h as usize)?;
-    let src = &raw[..info.buffer_size()];
+    let out_bytes = pixels.checked_mul(4)?;
+    let frame_len = info.buffer_size();
 
     let rgba = match info.color_type {
-        png::ColorType::Rgba => src.to_vec(),
+        png::ColorType::Rgba => {
+            raw.truncate(frame_len);
+            raw
+        }
         png::ColorType::Rgb => {
-            let mut out = Vec::with_capacity(pixels * 4);
+            let src = &raw[..frame_len];
+            let mut out = Vec::with_capacity(out_bytes);
             for chunk in src.chunks_exact(3) {
                 out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
             }
             out
         }
         png::ColorType::GrayscaleAlpha => {
-            let mut out = Vec::with_capacity(pixels * 4);
+            let src = &raw[..frame_len];
+            let mut out = Vec::with_capacity(out_bytes);
             for chunk in src.chunks_exact(2) {
                 out.extend_from_slice(&[chunk[0], chunk[0], chunk[0], chunk[1]]);
             }
             out
         }
         png::ColorType::Grayscale => {
-            let mut out = Vec::with_capacity(pixels * 4);
+            let src = &raw[..frame_len];
+            let mut out = Vec::with_capacity(out_bytes);
             for &g in src {
                 out.extend_from_slice(&[g, g, g, 255]);
             }
@@ -734,9 +899,6 @@ pub fn resize_rgba8_bilinear(
     dst_w: u32,
     dst_h: u32,
 ) -> Vec<u8> {
-    if src_w == dst_w && src_h == dst_h {
-        return src.to_vec();
-    }
     if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
         return Vec::new();
     }
@@ -744,25 +906,41 @@ pub fn resize_rgba8_bilinear(
     let sh = src_h as usize;
     let dw = dst_w as usize;
     let dh = dst_h as usize;
-    let mut out = vec![0u8; dw * dh * 4];
+    let Some(expected_src) = sw.checked_mul(sh).and_then(|n| n.checked_mul(4)) else {
+        return Vec::new();
+    };
+    if src.len() < expected_src {
+        return Vec::new();
+    }
+    if src_w == dst_w && src_h == dst_h {
+        return src[..expected_src].to_vec();
+    }
+    let Some(dst_len) = dw.checked_mul(dh).and_then(|n| n.checked_mul(4)) else {
+        return Vec::new();
+    };
+    let mut out = vec![0u8; dst_len];
+
+    let scale_x = src_w as f32 / dst_w as f32;
+    let scale_y = src_h as f32 / dst_h as f32;
+    let max_x = (src_w - 1) as f32;
+    let max_y = (src_h - 1) as f32;
+    const INV_255: f32 = 1.0 / 255.0;
 
     for y in 0..dh {
-        let fy =
-            ((y as f32 + 0.5) * (src_h as f32 / dst_h as f32) - 0.5).clamp(0.0, (src_h - 1) as f32);
+        let fy = ((y as f32 + 0.5) * scale_y - 0.5).clamp(0.0, max_y);
         let y0 = fy.floor() as usize;
         let y1 = (y0 + 1).min(sh - 1);
         let wy = fy - y0 as f32;
 
         for x in 0..dw {
-            let fx = ((x as f32 + 0.5) * (src_w as f32 / dst_w as f32) - 0.5)
-                .clamp(0.0, (src_w - 1) as f32);
+            let fx = ((x as f32 + 0.5) * scale_x - 0.5).clamp(0.0, max_x);
             let x0 = fx.floor() as usize;
             let x1 = (x0 + 1).min(sw - 1);
             let wx = fx - x0 as f32;
 
             let sample = |sx: usize, sy: usize| -> [f32; 4] {
                 let i = (sy * sw + sx) * 4;
-                let a = f32::from(src[i + 3]) / 255.0;
+                let a = f32::from(src[i + 3]) * INV_255;
                 // 在预乘空间插值，防止透明边缘混入脏色。
                 [
                     f32::from(src[i]) * a,

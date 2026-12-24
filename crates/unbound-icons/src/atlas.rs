@@ -450,11 +450,19 @@ impl AtlasPage {
         let mut best_idx: Option<usize> = None;
         let mut best_waste = u32::MAX;
         for (i, shelf) in self.shelves.iter().enumerate() {
-            if h <= shelf.height && shelf.cursor_x + w <= self.page_size {
+            if h <= shelf.height
+                && shelf
+                    .cursor_x
+                    .checked_add(w)
+                    .is_some_and(|end| end <= self.page_size)
+            {
                 let waste = shelf.height - h;
                 if waste <= 16 && waste < best_waste {
                     best_waste = waste;
                     best_idx = Some(i);
+                    if waste == 0 {
+                        break;
+                    }
                 }
             }
         }
@@ -469,7 +477,12 @@ impl AtlasPage {
         }
 
         // 3. 开新 Shelf。
-        if self.cursor_y + h <= self.page_size && w <= self.page_size {
+        if w <= self.page_size
+            && self
+                .cursor_y
+                .checked_add(h)
+                .is_some_and(|end| end <= self.page_size)
+        {
             let y = self.cursor_y;
             self.cursor_y += h;
             self.shelves.push(Shelf {
@@ -605,6 +618,15 @@ impl AtlasBank {
         Some(entry.slot)
     }
 
+    fn is_valid_key(key: IconCacheKey) -> bool {
+        if key.phys_w == 0 || key.phys_h == 0 {
+            return false;
+        }
+        let alloc_w = u32::from(key.phys_w) + 2;
+        let alloc_h = u32::from(key.phys_h) + 2;
+        alloc_w <= ICON_ATLAS_MAX_PAGE_SIZE && alloc_h <= ICON_ATLAS_MAX_PAGE_SIZE
+    }
+
     fn insert(
         &mut self,
         key: IconCacheKey,
@@ -612,13 +634,19 @@ impl AtlasBank {
         frame: u64,
         uploads: &mut Vec<IconAtlasUpload>,
     ) -> Option<InsertOutcome> {
+        if !Self::is_valid_key(key) {
+            return None;
+        }
         let alloc_w = u32::from(key.phys_w) + 2;
         let alloc_h = u32::from(key.phys_h) + 2;
         let bpp = match self.format {
             IconAtlasFormat::R8 => 1usize,
             IconAtlasFormat::Rgba8 => 4usize,
         };
-        if padded_bytes.len() != (alloc_w as usize) * (alloc_h as usize) * bpp {
+        let expected_len = (alloc_w as usize)
+            .checked_mul(alloc_h as usize)
+            .and_then(|n| n.checked_mul(bpp))?;
+        if padded_bytes.len() != expected_len {
             return None;
         }
 
@@ -723,7 +751,16 @@ impl AtlasBank {
             .retain(|_, ck| self.content_slots.contains_key(ck));
         self.pages[coldest_idx].reset(frame, self.initial_page_size);
         self.page_resets += 1;
-        let (x, y) = self.pages[coldest_idx].alloc(alloc_w, alloc_h, frame)?;
+        let mut placed = self.pages[coldest_idx].alloc(alloc_w, alloc_h, frame);
+        while placed.is_none() {
+            let Some(next_size) = next_icon_page_size_tier(self.pages[coldest_idx].page_size)
+            else {
+                break;
+            };
+            self.pages[coldest_idx].page_size = next_size;
+            placed = self.pages[coldest_idx].alloc(alloc_w, alloc_h, frame);
+        }
+        let (x, y) = placed?;
         let slot = self.commit_slot(
             key,
             content_key,
@@ -946,6 +983,9 @@ impl IconAtlas {
     where
         F: FnOnce() -> Option<Vec<u8>>,
     {
+        if !AtlasBank::is_valid_key(key) {
+            return None;
+        }
         if let Some(slot) = self.r8.get(key, self.current_frame) {
             self.cache_hits += 1;
             return Some(slot);
@@ -976,6 +1016,9 @@ impl IconAtlas {
     where
         F: FnOnce() -> Option<Vec<u8>>,
     {
+        if !AtlasBank::is_valid_key(key) {
+            return None;
+        }
         if let Some(slot) = self.rgba8.get(key, self.current_frame) {
             self.cache_hits += 1;
             return Some(slot);
@@ -1422,5 +1465,100 @@ mod tests {
             remapped.uv_rect,
             icon_uv_rect_for_page_size(1, 1, 16, 16, 1024)
         );
+    }
+
+    #[test]
+    fn atlas_rejects_zero_and_oversized_keys_without_evicting_or_rasterizing() {
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+
+        let valid_key = IconCacheKey {
+            source_hash: 7,
+            phys_w: 16,
+            phys_h: 16,
+            mode: IconRasterMode::Monochrome,
+        };
+        assert!(
+            atlas
+                .get_or_insert_r8(valid_key, || Some(vec![0xFF; 18 * 18]))
+                .is_some()
+        );
+
+        for bad_key in [
+            IconCacheKey {
+                source_hash: 10,
+                phys_w: 0,
+                phys_h: 16,
+                mode: IconRasterMode::Monochrome,
+            },
+            IconCacheKey {
+                source_hash: 11,
+                phys_w: 16,
+                phys_h: 0,
+                mode: IconRasterMode::Monochrome,
+            },
+            IconCacheKey {
+                source_hash: 12,
+                phys_w: 2048,
+                phys_h: 2048,
+                mode: IconRasterMode::Monochrome,
+            },
+        ] {
+            assert!(
+                atlas
+                    .get_or_insert_r8(bad_key, || panic!("invalid key must not invoke rasterize"))
+                    .is_none()
+            );
+        }
+
+        // 既有缓存槽位不受非法键干扰，且未发生页重置。
+        assert_eq!(atlas.stats().r8_entries, 1);
+        assert_eq!(atlas.stats().page_resets, 0);
+        assert!(
+            atlas
+                .get_or_insert_r8(valid_key, || panic!("valid key must still be cached"))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn atlas_lru_reset_upgrades_page_tier_for_512px_icon() {
+        let mut atlas = IconAtlas::new();
+        // 填满全部 8 个 2048x2048 R8 页（每页放 9 个 512x512 = 514x514 槽位：3x3=9）。
+        let mut next_hash = 1u64;
+        for frame in 1..=8u64 {
+            atlas.begin_frame(frame);
+            for _ in 0..9 {
+                let k = IconCacheKey {
+                    source_hash: next_hash,
+                    phys_w: 512,
+                    phys_h: 512,
+                    mode: IconRasterMode::Monochrome,
+                };
+                let mut px = vec![0u8; 514 * 514];
+                px[0] = (next_hash & 0xFF) as u8;
+                px[1] = ((next_hash >> 8) & 0xFF) as u8;
+                assert!(atlas.get_or_insert_r8(k, || Some(px)).is_some());
+                next_hash += 1;
+            }
+        }
+        assert_eq!(atlas.stats().r8_pages, ICON_R8_MAX_PAGES as usize);
+        assert_eq!(atlas.stats().page_resets, 0);
+
+        // 第 73 个 512x512 图标触发最冷页重置，重置后页必须从 512 自动升档至 1024 并成功分配。
+        atlas.begin_frame(9);
+        let overflow_key = IconCacheKey {
+            source_hash: next_hash,
+            phys_w: 512,
+            phys_h: 512,
+            mode: IconRasterMode::Monochrome,
+        };
+        let mut px = vec![0x77u8; 514 * 514];
+        px[0] = 0xFE;
+        let slot = atlas
+            .get_or_insert_r8(overflow_key, || Some(px))
+            .expect("512px icon must succeed after LRU page reset tier upgrade");
+        assert_eq!(atlas.stats().page_resets, 1);
+        assert_eq!(atlas.page_size_r8(slot.layer), Some(1024));
     }
 }

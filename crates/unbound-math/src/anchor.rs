@@ -68,9 +68,15 @@ impl RectAnchor {
     #[must_use]
     pub fn point_in(&self, container: Rect) -> Vec2 {
         let n = self.normalized();
+        let ox = sanitize_origin(container.origin.x);
+        let oy = sanitize_origin(container.origin.y);
+        let sx = sanitize_origin(container.size.x);
+        let sy = sanitize_origin(container.size.y);
+        let x = ox + sx * n.x;
+        let y = oy + sy * n.y;
         Vec2::new(
-            container.origin.x + container.size.x * n.x,
-            container.origin.y + container.size.y * n.y,
+            if x.is_finite() { x } else { ox },
+            if y.is_finite() { y } else { oy },
         )
     }
 
@@ -104,16 +110,26 @@ fn sanitize_origin(v: f32) -> f32 {
 /// 单轴向锚点定位与窄容器防越界钳制。
 #[inline]
 fn place_axis(origin: f32, container_len: f32, item_len: f32, margin: f32, t: f32) -> (f32, f32) {
-    let origin = sanitize_origin(origin);
-    let container_len = sanitize_non_negative(container_len);
-    let item_len = sanitize_non_negative(item_len).min(container_len);
-    let margin = sanitize_non_negative(margin);
+    let origin = f64::from(sanitize_origin(origin));
+    let container_len = f64::from(sanitize_non_negative(container_len));
+    let item_len = f64::from(sanitize_non_negative(item_len)).min(container_len);
+    let margin = f64::from(sanitize_non_negative(margin));
     let max_margin = (container_len - item_len) * 0.5;
     let effective_margin = margin.min(max_margin);
     let min_pos = origin + effective_margin;
     let max_pos = (origin + container_len - effective_margin - item_len).max(min_pos);
-    let pos = min_pos + (max_pos - min_pos) * t;
-    (pos.clamp(min_pos, max_pos), item_len)
+    let pos = crate::clamp_safe_f64(
+        min_pos + (max_pos - min_pos) * f64::from(t),
+        min_pos,
+        max_pos,
+    );
+    let pos_f32 = pos as f32;
+    let safe_pos = if pos_f32.is_finite() {
+        pos_f32
+    } else {
+        origin as f32
+    };
+    (safe_pos, item_len as f32)
 }
 
 #[cfg(test)]
@@ -227,6 +243,21 @@ mod tests {
         );
         assert!(placed_nan.is_finite());
         assert_eq!(placed_nan, Rect::new(100.0, 0.0, 0.0, 0.0));
+
+        // 极大有限坐标（f32::MAX）下不得因中间加法溢出产生 NaN 或 panic。
+        let extreme = Rect::new(f32::MAX, f32::MAX, f32::MAX, f32::MAX);
+        for anchor in RectAnchor::ALL {
+            let placed = anchor.place_in(extreme, Vec2::new(100.0, 50.0), 16.0);
+            assert!(
+                placed.is_finite(),
+                "extreme place_in must be finite for {anchor:?}"
+            );
+            let pt = anchor.point_in(Rect::new(0.0, 0.0, f32::INFINITY, f32::NAN));
+            assert!(
+                pt.is_finite(),
+                "non-finite point_in must be finite for {anchor:?}"
+            );
+        }
     }
 
     #[test]

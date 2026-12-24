@@ -85,18 +85,23 @@ impl Affine2 {
     /// 绕枢轴缩放，再绕同一枢轴旋转，最后平移。
     /// 这正是动画通道为原地缩放/旋转卡片生成的复合变换。
     ///
+    #[inline]
     #[must_use]
     pub fn around(pivot: Vec2, scale: Vec2, radians: f32, translate: Vec2) -> Self {
-        let r = Self::rotation(radians);
-        let s = Self::scale(scale);
-        // T(pivot) * R * S * T(-pivot) * T(translate)
-        let rs = r.then(&s);
-        let mut m = rs;
-        m.tx = pivot.x - (rs.m00 * pivot.x + rs.m01 * pivot.y);
-        m.ty = pivot.y - (rs.m10 * pivot.x + rs.m11 * pivot.y);
-        m.tx += translate.x;
-        m.ty += translate.y;
-        m
+        let (sin, cos) = radians.sin_cos();
+        // 直接展开 R * S（对角缩放矩阵），避免构造两个临时矩阵并做完整 2x3 乘法。
+        let m00 = cos * scale.x;
+        let m10 = sin * scale.x;
+        let m01 = -sin * scale.y;
+        let m11 = cos * scale.y;
+        Self {
+            m00,
+            m10,
+            m01,
+            m11,
+            tx: pivot.x - (m00 * pivot.x + m01 * pivot.y) + translate.x,
+            ty: pivot.y - (m10 * pivot.x + m11 * pivot.y) + translate.y,
+        }
     }
 
     /// `self * rhs`——先应用 `rhs`，再应用 `self`。
@@ -122,23 +127,33 @@ impl Affine2 {
     /// 而非产生 `NaN`。
     #[must_use]
     pub fn inverse(&self) -> Option<Self> {
-        let det = self.determinant();
+        if !self.is_finite() {
+            return None;
+        }
+        // 使用 f64 计算行列式，避免高缩放或病态矩阵下的中间溢出与相消误差。
+        let det =
+            f64::from(self.m00) * f64::from(self.m11) - f64::from(self.m01) * f64::from(self.m10);
         if det.abs() < 1e-12 || !det.is_finite() {
             return None;
         }
         let inv_det = 1.0 / det;
-        let m00 = self.m11 * inv_det;
-        let m11 = self.m00 * inv_det;
-        let m01 = -self.m01 * inv_det;
-        let m10 = -self.m10 * inv_det;
-        Some(Self {
+        let m00 = (f64::from(self.m11) * inv_det) as f32;
+        let m11 = (f64::from(self.m00) * inv_det) as f32;
+        let m01 = (-f64::from(self.m01) * inv_det) as f32;
+        let m10 = (-f64::from(self.m10) * inv_det) as f32;
+        let tx =
+            -(f64::from(m00) * f64::from(self.tx) + f64::from(m01) * f64::from(self.ty)) as f32;
+        let ty =
+            -(f64::from(m10) * f64::from(self.tx) + f64::from(m11) * f64::from(self.ty)) as f32;
+        let inv = Self {
             m00,
             m10,
             m01,
             m11,
-            tx: -(m00 * self.tx + m01 * self.ty),
-            ty: -(m10 * self.tx + m11 * self.ty),
-        })
+            tx,
+            ty,
+        };
+        inv.is_finite().then_some(inv)
     }
 
     #[inline]
@@ -161,11 +176,24 @@ impl Affine2 {
 
     /// 近似均匀缩放（两轴缩放的几何平均值）——用于判断亚像素动画
     /// 何时必须绕过像素对齐。
+    #[inline]
     #[must_use]
     pub fn max_scale(&self) -> f32 {
-        let sx = Vec2::new(self.m00, self.m10).length();
-        let sy = Vec2::new(self.m01, self.m11).length();
-        sx.max(sy)
+        if !self.m00.is_finite()
+            || !self.m10.is_finite()
+            || !self.m01.is_finite()
+            || !self.m11.is_finite()
+        {
+            return 0.0;
+        }
+        let sx_sq = self.m00 * self.m00 + self.m10 * self.m10;
+        let sy_sq = self.m01 * self.m01 + self.m11 * self.m11;
+        let max_sq = sx_sq.max(sy_sq);
+        if max_sq.is_finite() {
+            max_sq.sqrt()
+        } else {
+            self.m00.hypot(self.m10).max(self.m01.hypot(self.m11))
+        }
     }
 
     #[must_use]
@@ -184,21 +212,28 @@ impl Affine2 {
     }
 
     /// `rect` 变换后的轴对齐包围盒。
+    #[inline]
     #[must_use]
     pub fn transform_rect_bounds(&self, rect: &Rect) -> Rect {
-        let corners = [
-            self.apply(rect.min()),
-            self.apply(Vec2::new(rect.max().x, rect.min().y)),
-            self.apply(rect.max()),
-            self.apply(Vec2::new(rect.min().x, rect.max().y)),
-        ];
-        let mut min = corners[0];
-        let mut max = corners[0];
-        for c in &corners[1..] {
-            min = min.min(*c);
-            max = max.max(*c);
+        if !self.is_finite() || !rect.is_finite() {
+            return Rect::ZERO;
         }
-        Rect::from_min_max(min, max)
+        // 仿射包围盒闭式公式：仅需 1 次原点变换 + 2 条边向量，避免 4 角重复乘加。
+        let p0 = self.apply(rect.origin);
+        let ex_x = self.m00 * rect.size.x;
+        let ex_y = self.m10 * rect.size.x;
+        let ey_x = self.m01 * rect.size.y;
+        let ey_y = self.m11 * rect.size.y;
+        let min = Vec2::new(
+            p0.x + ex_x.min(0.0) + ey_x.min(0.0),
+            p0.y + ex_y.min(0.0) + ey_y.min(0.0),
+        );
+        let max = Vec2::new(
+            p0.x + ex_x.max(0.0) + ey_x.max(0.0),
+            p0.y + ex_y.max(0.0) + ey_y.max(0.0),
+        );
+        let out = Rect::from_min_max(min, max);
+        if out.is_finite() { out } else { Rect::ZERO }
     }
 }
 
@@ -258,5 +293,37 @@ mod tests {
         assert!((Affine2::scale(Vec2::new(3.0, 3.0)).max_scale() - 3.0).abs() < 1e-6);
         assert!(Affine2::IDENTITY.is_identity());
         assert!(Affine2::IDENTITY.is_finite());
+    }
+
+    #[test]
+    fn non_finite_and_overflow_transforms_fail_safely() {
+        // 平移分量非有限时 inverse 必须返回 None，而非带 NaN/Inf 的 Some。
+        let bad_tx = Affine2::translation(Vec2::new(f32::NAN, 0.0));
+        assert!(bad_tx.inverse().is_none());
+        let inf_ty = Affine2::translation(Vec2::new(0.0, f32::INFINITY));
+        assert!(inf_ty.inverse().is_none());
+
+        // 极小行列式叠加极大平移导致逆平移溢出时必须返回 None。
+        let overflow_inv = Affine2 {
+            m00: 1e-5,
+            m10: 0.0,
+            m01: 0.0,
+            m11: 1e-5,
+            tx: 1e35,
+            ty: 0.0,
+        };
+        assert!(overflow_inv.inverse().is_none());
+
+        // 超大缩放的 max_scale 不应因平方溢出返回 Inf。
+        let huge_scale = Affine2::scale(Vec2::new(3.0e30, 4.0e30));
+        assert!((huge_scale.max_scale() - 4.0e30).abs() < 1e25);
+
+        // 非有限矩阵或矩形求包围盒回退为 Rect::ZERO。
+        let valid_rect = Rect::new(0.0, 0.0, 10.0, 10.0);
+        assert_eq!(bad_tx.transform_rect_bounds(&valid_rect), Rect::ZERO);
+        assert_eq!(
+            Affine2::IDENTITY.transform_rect_bounds(&Rect::new(f32::NAN, 0.0, 10.0, 10.0)),
+            Rect::ZERO
+        );
     }
 }

@@ -95,10 +95,14 @@ impl IconRenderOptions {
         self
     }
 
-    /// 设置不透明度（钳制到 `0.0..=1.0`）。
+    /// 设置不透明度（钳制到 `0.0..=1.0`，`NaN` 安全回退为 `1.0`）。
     #[must_use]
     pub fn with_opacity(mut self, opacity: f32) -> Self {
-        self.opacity = opacity.clamp(0.0, 1.0);
+        self.opacity = if opacity.is_nan() {
+            1.0
+        } else {
+            opacity.clamp(0.0, 1.0)
+        };
         self
     }
 
@@ -951,10 +955,14 @@ impl IconLayer {
         }
     }
 
-    /// 设置图层独立不透明度。
+    /// 设置图层独立不透明度（`NaN` 安全回退为 `1.0`）。
     #[must_use]
     pub fn with_opacity(mut self, opacity: f32) -> Self {
-        self.opacity = opacity.clamp(0.0, 1.0);
+        self.opacity = if opacity.is_nan() {
+            1.0
+        } else {
+            opacity.clamp(0.0, 1.0)
+        };
         self
     }
 
@@ -1203,7 +1211,11 @@ impl AnimatedIconPreset {
     pub fn effective_slash_progress(self, reduced_motion: bool) -> Option<f32> {
         match self {
             Self::EyeBlink { slash_progress } => {
-                let s = slash_progress.clamp(0.0, 1.0);
+                let s = if slash_progress.is_nan() {
+                    0.0
+                } else {
+                    slash_progress.clamp(0.0, 1.0)
+                };
                 if reduced_motion {
                     Some(if s >= 0.5 { 1.0 } else { 0.0 })
                 } else {
@@ -1232,7 +1244,11 @@ impl AnimatedIconSource {
     pub fn new(preset: AnimatedIconPreset, progress: f32) -> Self {
         Self {
             preset,
-            progress: progress.clamp(0.0, 1.0),
+            progress: if progress.is_nan() {
+                0.0
+            } else {
+                progress.clamp(0.0, 1.0)
+            },
             reduced_motion: false,
         }
     }
@@ -1247,7 +1263,11 @@ impl AnimatedIconSource {
     /// 解析考虑 `reduced_motion` 降级后的实际渲染进度。
     #[must_use]
     pub fn effective_progress(self, parent_reduced_motion: bool) -> f32 {
-        let p = self.progress.clamp(0.0, 1.0);
+        let p = if self.progress.is_nan() {
+            0.0
+        } else {
+            self.progress.clamp(0.0, 1.0)
+        };
         if self.reduced_motion || parent_reduced_motion {
             match self.preset {
                 AnimatedIconPreset::RefreshSpin

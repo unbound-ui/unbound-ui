@@ -3,6 +3,11 @@
 //! 所有图标均采用规范 `20×20` 视口与统一 `1.5px` 光学线宽（或实心填充轮廓），
 //! 由 `resvg` + `tiny-skia` 按精确物理像素光栅化至 `u_atlas_r8[56..64]`，彻底根除旧版硬编码固定像素偏移畸变。
 
+use std::fmt::Write as _;
+use std::sync::OnceLock;
+
+use rustc_hash::FxHashMap;
+
 use crate::types::IconVariant;
 
 /// 内置语义图标分类（供 Showcase 图标浏览器筛选）。
@@ -103,21 +108,38 @@ impl FluentGlyphSpec {
                 None => (self.regular_d, self.regular_stroke),
             },
         };
-        let vb = self.view_box;
-        if is_stroke {
-            let sw = if variant == IconVariant::Filled {
-                2.0
-            } else {
-                1.5
-            };
-            format!(
-                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {vb} {vb}"><path d="{d}" fill="none" stroke="#ffffff" stroke-width="{sw}" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
-            )
+        let vb = if self.view_box.is_finite() && self.view_box > 0.0 {
+            self.view_box
         } else {
-            format!(
-                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {vb} {vb}"><path d="{d}" fill="#ffffff" stroke="none"/></svg>"##
-            )
+            20.0
+        };
+        let suffix = if is_stroke {
+            if variant == IconVariant::Filled {
+                r##"" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
+            } else {
+                r##"" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
+            }
+        } else {
+            r##"" fill="#ffffff" stroke="none"/></svg>"##
+        };
+        // 标准 20x20 视口快路径：零浮点格式化开销，仅一次精确预分配拼接。
+        if (vb - 20.0).abs() <= f32::EPSILON {
+            const PREFIX_20: &str =
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d=""#;
+            let mut out = String::with_capacity(PREFIX_20.len() + d.len() + suffix.len());
+            out.push_str(PREFIX_20);
+            out.push_str(d);
+            out.push_str(suffix);
+            return out;
         }
+        let mut out = String::with_capacity(72 + d.len() + suffix.len());
+        let _ = write!(
+            out,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {vb} {vb}"><path d=""#
+        );
+        out.push_str(d);
+        out.push_str(suffix);
+        out
     }
 }
 
@@ -697,10 +719,22 @@ impl FluentIcon {
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         let trimmed = name.trim();
-        Self::ALL
-            .iter()
-            .copied()
-            .find(|icon| icon.name() == trimmed)
+        // 快速拦截空串、超长名与含控制字符/非 ASCII 字母数字的畸形输入。
+        if trimmed.is_empty()
+            || trimmed.len() > 32
+            || !trimmed.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            return None;
+        }
+        static NAME_INDEX: OnceLock<FxHashMap<&'static str, FluentIcon>> = OnceLock::new();
+        let index = NAME_INDEX.get_or_init(|| {
+            let mut map = FxHashMap::with_capacity_and_hasher(Self::ALL.len(), Default::default());
+            for &icon in Self::ALL {
+                map.insert(icon.name(), icon);
+            }
+            map
+        });
+        index.get(trimmed).copied()
     }
 
     /// 返回所属分类。
@@ -900,20 +934,30 @@ impl FluentIcon {
     /// 根据文件扩展名返回确定性内置语义图标（供 `SystemIconSource` 跨平台回退）。
     #[must_use]
     pub fn from_extension(ext: &str) -> Self {
-        let e = ext.trim_start_matches('.').to_ascii_lowercase();
-        match e.as_str() {
-            "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ico" | "avif" | "tiff" => {
-                Self::Image
+        let trimmed = ext.trim().trim_start_matches('.');
+        let bytes = trimmed.as_bytes();
+        // 全部已知扩展名均 <= 4 字节且仅含 ASCII 字母数字；栈上小写化，零堆分配。
+        if bytes.is_empty() || bytes.len() > 8 {
+            return Self::File;
+        }
+        let mut lower = [0u8; 8];
+        for (dst, &b) in lower.iter_mut().zip(bytes.iter()) {
+            if !b.is_ascii_alphanumeric() {
+                return Self::File;
             }
-            "mp4" | "mkv" | "mov" | "avi" | "webm" | "wmv" => Self::Video,
-            "mp3" | "wav" | "flac" | "ogg" | "aac" | "m4a" => Self::Music,
-            "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "c" | "cpp" | "h" | "hpp" | "go"
-            | "java" | "cs" | "toml" | "json" | "yaml" | "yml" | "html" | "css" | "glsl" => {
-                Self::FileCode
-            }
-            "zip" | "7z" | "rar" | "tar" | "gz" | "xz" | "zst" => Self::Archive,
-            "txt" | "md" | "pdf" | "doc" | "docx" | "rtf" | "csv" => Self::FileText,
-            "sh" | "ps1" | "bat" | "cmd" => Self::Terminal,
+            *dst = b.to_ascii_lowercase();
+        }
+        match &lower[..bytes.len()] {
+            b"png" | b"jpg" | b"jpeg" | b"webp" | b"gif" | b"bmp" | b"svg" | b"ico" | b"avif"
+            | b"tiff" => Self::Image,
+            b"mp4" | b"mkv" | b"mov" | b"avi" | b"webm" | b"wmv" => Self::Video,
+            b"mp3" | b"wav" | b"flac" | b"ogg" | b"aac" | b"m4a" => Self::Music,
+            b"rs" | b"ts" | b"tsx" | b"js" | b"jsx" | b"py" | b"c" | b"cpp" | b"h" | b"hpp"
+            | b"go" | b"java" | b"cs" | b"toml" | b"json" | b"yaml" | b"yml" | b"html" | b"css"
+            | b"glsl" => Self::FileCode,
+            b"zip" | b"7z" | b"rar" | b"tar" | b"gz" | b"xz" | b"zst" => Self::Archive,
+            b"txt" | b"md" | b"pdf" | b"doc" | b"docx" | b"rtf" | b"csv" => Self::FileText,
+            b"sh" | b"ps1" | b"bat" | b"cmd" => Self::Terminal,
             _ => Self::File,
         }
     }
