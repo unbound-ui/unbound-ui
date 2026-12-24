@@ -16,6 +16,7 @@
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+use smallvec::SmallVec;
 use unbound_math::{
     Affine2, CORNER_N_ROUND, Rect, Vec2, canonicalize_corner_n, sd_superellipse_box,
 };
@@ -574,7 +575,7 @@ impl HitRegion {
 
     /// 排序键：数值越大越优先。同 `(layer, z)` 下按显式 `order` 与切片注册次序 `index` 后发先至，
     /// 绝不比较 64 位哈希 `node` ID。
-    pub(crate) fn rank(&self, index: usize) -> (HitLayer, u32, u32, usize) {
+    pub(crate) fn rank(&self, index: usize) -> HitRank {
         (self.layer, self.z, self.order, index)
     }
 }
@@ -667,26 +668,64 @@ pub fn point_in_polygon(points: &[Vec2], point: Vec2) -> bool {
     inside
 }
 
+/// 命中区域的全序排序键：`(layer, z, order, registration_index)`。
+pub(crate) type HitRank = (HitLayer, u32, u32, usize);
+
+/// 按排序键逆序早停剪枝拾取最顶层命中区域：在调用几何 `hit(point)` 前先比较 `(layer, z, order, index)`，
+/// 跳过被已命中高层遮挡的候选区域以减少无效 SDF / OBB / 多边形精测。
+#[inline]
+pub(crate) fn pick_entry_filtered<F>(
+    regions: &[HitRegion],
+    point: Vec2,
+    mut predicate: F,
+) -> Option<(usize, &HitRegion)>
+where
+    F: FnMut(&HitRegion) -> bool,
+{
+    let mut best: Option<(HitRank, &HitRegion)> = None;
+    for (index, region) in regions.iter().enumerate().rev() {
+        let rank = region.rank(index);
+        if best.is_some_and(|(cur_rank, _)| rank <= cur_rank) {
+            continue;
+        }
+        if predicate(region) && region.hit(point) {
+            best = Some((rank, region));
+        }
+    }
+    best.map(|(rank, region)| (rank.3, region))
+}
+
+/// 在栈上小缓冲中收集并排序满足过滤条件的全部命中区域，消除中间 `Vec<(usize, &HitRegion)>` 堆分配。
+pub(crate) fn pick_stack_filtered<F>(
+    regions: &[HitRegion],
+    point: Vec2,
+    mut predicate: F,
+) -> Vec<&HitRegion>
+where
+    F: FnMut(&HitRegion) -> bool,
+{
+    let mut hits: SmallVec<[(usize, &HitRegion); 16]> = regions
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| predicate(r) && r.hit(point))
+        .collect();
+    if hits.is_empty() {
+        return Vec::new();
+    }
+    hits.sort_by_key(|&(index, r)| core::cmp::Reverse(r.rank(index)));
+    hits.into_iter().map(|(_, r)| r).collect()
+}
+
 /// 返回 `point` 下方最顶层的命中区域，若无则返回 `None`。
 #[must_use]
 pub fn pick(regions: &[HitRegion], point: Vec2) -> Option<&HitRegion> {
-    regions
-        .iter()
-        .enumerate()
-        .filter(|(_, region)| region.hit(point))
-        .max_by_key(|&(index, region)| region.rank(index))
-        .map(|(_, region)| region)
+    pick_entry_filtered(regions, point, |_| true).map(|(_, region)| region)
 }
 
 /// 返回 `point` 下方最顶层命中区域的索引。
 #[must_use]
 pub fn pick_index(regions: &[HitRegion], point: Vec2) -> Option<usize> {
-    regions
-        .iter()
-        .enumerate()
-        .filter(|(_, region)| region.hit(point))
-        .max_by_key(|&(index, region)| region.rank(index))
-        .map(|(index, _)| index)
+    pick_entry_filtered(regions, point, |_| true).map(|(index, _)| index)
 }
 
 /// 返回 `point` 下方的所有命中区域，按从顶层到底层排序。
@@ -696,13 +735,7 @@ pub fn pick_index(regions: &[HitRegion], point: Vec2) -> Option<usize> {
 ///
 #[must_use]
 pub fn pick_stack(regions: &[HitRegion], point: Vec2) -> Vec<&HitRegion> {
-    let mut hits: Vec<(usize, &HitRegion)> = regions
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| r.hit(point))
-        .collect();
-    hits.sort_by_key(|&(index, r)| core::cmp::Reverse(r.rank(index)));
-    hits.into_iter().map(|(_, r)| r).collect()
+    pick_stack_filtered(regions, point, |_| true)
 }
 
 /// 触发原生窗口缩放拖拽的窗口边缘或角点。
@@ -1190,5 +1223,37 @@ mod tests {
         assert!(!cleared.consumes_wheel());
         assert!(!cleared.suppresses_middle_auto_scroll());
         assert!(cleared.pre_dispatches_wheel());
+    }
+    #[test]
+    fn pick_and_pick_index_match_pick_stack_top_across_mixed_layers_and_orders() {
+        let regions = vec![
+            HitRegion::new(1, HitLayer::Flow, 10, rect(0.0, 0.0, 100.0, 100.0)).with_order(5),
+            HitRegion::new(
+                2,
+                HitLayer::TransientPopup,
+                1,
+                rect(200.0, 200.0, 50.0, 50.0),
+            ),
+            HitRegion::new(3, HitLayer::Flow, 10, rect(0.0, 0.0, 100.0, 100.0)).with_order(2),
+            HitRegion::new(4, HitLayer::Flow, 10, rect(0.0, 0.0, 100.0, 100.0)).with_order(5),
+            HitRegion::new(5, HitLayer::Debug, 0, rect(20.0, 20.0, 30.0, 30.0)),
+            HitRegion::new(6, HitLayer::Canvas, 99, rect(0.0, 0.0, 100.0, 100.0)),
+        ];
+
+        for pt in [
+            Vec2::new(10.0, 10.0),
+            Vec2::new(25.0, 25.0),
+            Vec2::new(210.0, 210.0),
+            Vec2::new(400.0, 400.0),
+        ] {
+            let stack = pick_stack(&regions, pt);
+            let picked = pick(&regions, pt);
+            let picked_idx = pick_index(&regions, pt);
+            assert_eq!(picked.map(|r| r.node), stack.first().map(|r| r.node));
+            assert_eq!(
+                picked_idx.map(|idx| regions[idx].node),
+                stack.first().map(|r| r.node)
+            );
+        }
     }
 }

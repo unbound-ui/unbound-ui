@@ -20,7 +20,9 @@ use unbound_math::Vec2;
 
 use crate::cursor::{CursorKind, CursorSource, CursorStack};
 use crate::exploded::{ExplodedLayerIndex, ExplodedRaycastResolver, ExplodedRegionHit};
-use crate::hit::{DEBUG_LAYER, HitLayer, HitRegion, pick, pick_stack};
+use crate::hit::{
+    DEBUG_LAYER, HitLayer, HitRegion, pick, pick_entry_filtered, pick_stack, pick_stack_filtered,
+};
 use crate::pointer::{Buttons, PointerButton, PointerConfig, PointerEvent, PointerState};
 
 /// 将指针输入路由到各命中区域。
@@ -181,16 +183,18 @@ impl Router {
     pub fn refresh_exploded_at(&mut self, screen_pos: Vec2, resolver: &ExplodedRaycastResolver) {
         self.last_position = Some(screen_pos);
         if self.pointer.capture().is_none() {
-            let (hover, ancestors) = resolve_exploded_hover_parts(
+            let res = resolve_exploded_pointer_parts(
                 &self.regions,
                 self.exploded_layer_index.as_ref(),
                 resolver,
                 screen_pos,
             );
-            self.hover = hover;
-            self.hovered_ancestors = ancestors;
+            self.hover = res.hover;
+            self.hovered_ancestors = res.ancestors;
+            self.apply_cursor_from_top_hit(res.top_cursor_hit);
+        } else {
+            self.refresh_cursor_exploded_at(screen_pos, resolver);
         }
-        self.refresh_cursor_exploded_at(screen_pos, resolver);
     }
 
     /// 当前已注册的可拾取区域列表。
@@ -297,9 +301,10 @@ impl Router {
     #[must_use]
     pub fn pick_resolved(&self, host_point: Vec2) -> Option<&HitRegion> {
         if let Some(resolver) = self.exploded_resolver.as_ref() {
-            pick_stack(&self.regions, host_point)
-                .into_iter()
-                .find(|r| resolver.is_layer_visible(r.exploded_layer))
+            pick_entry_filtered(&self.regions, host_point, |r| {
+                resolver.is_layer_visible(r.exploded_layer)
+            })
+            .map(|(_, region)| region)
         } else {
             pick(&self.regions, host_point)
         }
@@ -342,10 +347,9 @@ impl Router {
         self.exploded_last_host_position = Some(host_point);
         self.pointer.on_move(host_point);
         if let Some(resolver) = self.exploded_resolver.as_ref() {
-            pick_stack(&self.regions, host_point)
-                .into_iter()
-                .filter(|r| resolver.is_layer_visible(r.exploded_layer))
-                .collect()
+            pick_stack_filtered(&self.regions, host_point, |r| {
+                resolver.is_layer_visible(r.exploded_layer)
+            })
         } else {
             self.pick_all(host_point)
         }
@@ -398,13 +402,13 @@ impl Router {
             } else if next_capture != prev_capture {
                 self.exploded_capture_layer = res.hit_layer;
             }
-            self.refresh_cursor();
+            self.apply_cursor_from_top_hit(res.top_cursor_hit);
             return event;
         }
-        self.resolve_hover_at(position);
+        let top_hit = self.resolve_hover_at(position);
         let target = self.hover;
         let event = self.pointer.on_down(target, position, button, now);
-        self.refresh_cursor();
+        self.apply_cursor_from_top_hit(top_hit);
         event
     }
 
@@ -422,7 +426,7 @@ impl Router {
         now: f64,
     ) -> Option<PointerEvent> {
         self.last_position = Some(screen_pos);
-        self.resolve_hover_at(screen_pos);
+        let top_hit = self.resolve_hover_at(screen_pos);
         let prev_capture = self.pointer.capture();
         let target = self.hover;
         let event = self.pointer.on_down(target, resolved_host_pos, button, now);
@@ -435,7 +439,7 @@ impl Router {
                 self.exploded_capture_layer = locked_layer;
             }
         }
-        self.refresh_cursor();
+        self.apply_cursor_from_top_hit(top_hit);
         event
     }
 
@@ -448,8 +452,8 @@ impl Router {
     pub fn pointer_move(&mut self, position: Vec2) -> Option<PointerEvent> {
         self.last_position = Some(position);
         if let Some(resolver) = self.exploded_resolver.as_ref() {
-            let event_pos = if self.pointer.capture().is_some() {
-                if let Some(locked_layer) = self.exploded_capture_layer {
+            let (event_pos, top_hit) = if self.pointer.capture().is_some() {
+                let pos = if let Some(locked_layer) = self.exploded_capture_layer {
                     resolver
                         .intersect_locked_plane(
                             position,
@@ -461,7 +465,8 @@ impl Router {
                         })
                 } else {
                     position
-                }
+                };
+                (pos, None)
             } else {
                 let res = resolve_exploded_pointer_parts(
                     &self.regions,
@@ -471,7 +476,7 @@ impl Router {
                 );
                 self.hover = res.hover;
                 self.hovered_ancestors = res.ancestors;
-                res.event_pos
+                (res.event_pos, Some(res.top_cursor_hit))
             };
             self.exploded_last_host_position = Some(event_pos);
             let mut event = self.pointer.on_move(event_pos);
@@ -482,19 +487,24 @@ impl Router {
                     }
                 }
             }
-            self.refresh_cursor();
+            match top_hit {
+                Some(hit) => self.apply_cursor_from_top_hit(hit),
+                None => self.refresh_cursor(),
+            }
             return event;
         }
         let mut event = self.pointer.on_move(position);
         if self.pointer.capture().is_none() {
-            self.resolve_hover_at(position);
+            let top_hit = self.resolve_hover_at(position);
             if let Some(PointerEvent::Move { target, .. }) = event.as_mut() {
                 if target.is_none() {
                     *target = self.hover;
                 }
             }
+            self.apply_cursor_from_top_hit(top_hit);
+        } else {
+            self.refresh_cursor();
         }
-        self.refresh_cursor();
         event
     }
 
@@ -510,14 +520,16 @@ impl Router {
         }
         let mut event = self.pointer.on_move(resolved_host_pos);
         if self.pointer.capture().is_none() {
-            self.resolve_hover_at(screen_pos);
+            let top_hit = self.resolve_hover_at(screen_pos);
             if let Some(PointerEvent::Move { target, .. }) = event.as_mut() {
                 if target.is_none() {
                     *target = self.hover;
                 }
             }
+            self.apply_cursor_from_top_hit(top_hit);
+        } else {
+            self.refresh_cursor();
         }
-        self.refresh_cursor();
         event
     }
 
@@ -566,7 +578,10 @@ impl Router {
                         resolver,
                         position,
                     );
-                    (res.event_pos, Some((res.hover, res.ancestors)))
+                    (
+                        res.event_pos,
+                        Some((res.hover, res.ancestors, res.top_cursor_hit)),
+                    )
                 }
             } else {
                 (position, None)
@@ -575,14 +590,15 @@ impl Router {
             self.exploded_last_host_position = Some(event_pos);
         }
         let mut events = self.pointer.on_up(event_pos, button, now);
-        if let Some((hover, ancestors)) = pre_resolved_hover {
+        let top_hit = if let Some((hover, ancestors, top_cursor_hit)) = pre_resolved_hover {
             self.hover = hover;
             self.hovered_ancestors = ancestors;
+            top_cursor_hit
         } else {
-            self.resolve_hover_at(position);
-        }
+            self.resolve_hover_at(position)
+        };
         let released_on = self.hover;
-        self.finalize_pointer_up(button, pressed, released_on, &mut events);
+        self.finalize_pointer_up(button, pressed, released_on, top_hit, &mut events);
         events
     }
 
@@ -603,9 +619,9 @@ impl Router {
         }
         let pressed = self.pointer.pressed();
         let mut events = self.pointer.on_up(resolved_host_pos, button, now);
-        self.resolve_hover_at(screen_pos);
+        let top_hit = self.resolve_hover_at(screen_pos);
         let released_on = self.hover;
-        self.finalize_pointer_up(button, pressed, released_on, &mut events);
+        self.finalize_pointer_up(button, pressed, released_on, top_hit, &mut events);
         events
     }
 
@@ -614,6 +630,7 @@ impl Router {
         button: PointerButton,
         pressed: Option<u64>,
         released_on: Option<u64>,
+        top_hit: Option<TopCursorHit>,
         events: &mut Vec<PointerEvent>,
     ) {
         if pressed.is_some() {
@@ -640,7 +657,7 @@ impl Router {
         if self.pointer.capture().is_none() {
             self.exploded_capture_layer = None;
         }
-        self.refresh_cursor();
+        self.apply_cursor_from_top_hit(top_hit);
     }
 
     /// 受控接管指针捕获至指定节点（委托至 [`PointerState::grab`]）。
@@ -704,65 +721,107 @@ impl Router {
     pub fn refresh_at(&mut self, position: Vec2) {
         self.last_position = Some(position);
         if self.pointer.capture().is_none() {
-            self.resolve_hover_at(position);
+            let top_hit = self.resolve_hover_at(position);
+            self.apply_cursor_from_top_hit(top_hit);
+        } else {
+            self.refresh_cursor_at(position);
         }
-        self.refresh_cursor_at(position);
     }
 
-    /// 在 `position` 处解析顶层直接命中节点与同层同 `LayerTier` 声明式祖先悬停集合。
+    /// 在 `position` 处单趟解析顶层直接命中节点、同层同 `LayerTier` 声明式祖先悬停集合及顶层光标摘要。
     ///
     /// 三重遮挡隔离不变量（详见 ADR-0086）：
     /// 1. 跨 `layer` 绝不穿透：`PORTAL_LAYER` / `DEBUG_LAYER` 浮层命中时立即阻断下层 `UI_LAYER`；
     /// 2. 同 `layer` 跨 `LayerTier` 绝不穿透：`TransientPopup` / `GlobalNotice` / `ModalStack` / `TopMost` / `ImmersiveStage` 绝不穿透至 `Flow`；
     /// 3. 显式 `block_ancestor_hover` 屏障立即截断，防止同层浮岛背板或遮罩穿透。
-    fn resolve_hover_at(&mut self, position: Vec2) {
+    fn resolve_hover_at(&mut self, position: Vec2) -> Option<TopCursorHit> {
         if let Some(resolver) = self.exploded_resolver.as_ref() {
-            let (hover, ancestors) = resolve_exploded_hover_parts(
+            let res = resolve_exploded_pointer_parts(
                 &self.regions,
                 self.exploded_layer_index.as_ref(),
                 resolver,
                 position,
             );
-            self.hover = hover;
-            self.hovered_ancestors = ancestors;
-            return;
+            self.hover = res.hover;
+            self.hovered_ancestors = res.ancestors;
+            return res.top_cursor_hit;
         }
         self.hovered_ancestors.clear();
-        let mut stack: SmallVec<[(usize, &HitRegion); 8]> = self
-            .regions
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.hit(position))
-            .collect();
-        if stack.is_empty() {
-            self.hover = None;
-            return;
+        let mut top_layer: Option<HitLayer> = None;
+        let mut stack: SmallVec<[(usize, &HitRegion); 8]> = SmallVec::new();
+        for (idx, region) in self.regions.iter().enumerate() {
+            // 悬停、祖先悬停冒泡与光标解析均严格限于最高命中 `layer`，
+            // 遇到低层区域时在几何精测前直接剪枝跳过。
+            if top_layer.is_some_and(|cur| region.layer < cur) {
+                continue;
+            }
+            if !region.hit(position) {
+                continue;
+            }
+            if top_layer.is_none_or(|cur| region.layer > cur) {
+                top_layer = Some(region.layer);
+                stack.clear();
+            }
+            stack.push((idx, region));
         }
-        stack.sort_by_key(|&(idx, r)| core::cmp::Reverse((r.layer, r.z, r.order, idx)));
+        let Some(layer) = top_layer else {
+            self.hover = None;
+            return None;
+        };
+        stack.sort_by_key(|&(idx, r)| core::cmp::Reverse((r.z, r.order, idx)));
         let (_, top) = stack[0];
         self.hover = Some(top.node);
-        if top.block_ancestor_hover {
+        if !top.block_ancestor_hover {
+            let top_tier = LayerTier::classify(u16::try_from(top.z).unwrap_or(u16::MAX));
+            for &(_, region) in &stack[1..] {
+                let region_tier = LayerTier::classify(u16::try_from(region.z).unwrap_or(u16::MAX));
+                if region_tier != top_tier {
+                    break;
+                }
+                if region.receive_ancestor_hover
+                    && region.node != top.node
+                    && !self.hovered_ancestors.contains(&region.node)
+                {
+                    self.hovered_ancestors.push(region.node);
+                }
+                if region.block_ancestor_hover {
+                    break;
+                }
+            }
+        }
+        // `stack` 已按最高 `layer` 内的 `(z, order, idx)` 降序排列，首个声明光标的区域即为胜者。
+        let cursor = stack.iter().find_map(|&(_, region)| region.cursor);
+        Some(TopCursorHit { layer, cursor })
+    }
+
+    /// 复用单趟命中测试产出的 [`TopCursorHit`] 更新光标栈，避免二次遍历区域切片。
+    fn apply_cursor_from_top_hit(&mut self, top_hit: Option<TopCursorHit>) {
+        self.cursors.clear();
+        if let Some(kind) = self.resolve_capture_cursor() {
+            // `CursorSource::Capture` 拥有最高优先级，存在捕获时无需再推入低优先级槽位。
+            self.cursors.push(CursorSource::Capture, kind);
             return;
         }
-        let top_layer = top.layer;
-        let top_tier = LayerTier::classify(u16::try_from(top.z).unwrap_or(u16::MAX));
-        for &(_, region) in &stack[1..] {
-            if region.layer != top_layer {
-                break;
+        let top_layer = top_hit.map(|hit| hit.layer);
+        if let Some(hit) = top_hit {
+            if let Some(kind) = hit.cursor {
+                let source = if hit.layer.is_above_flow() {
+                    CursorSource::Overlay
+                } else {
+                    kind.source()
+                };
+                self.cursors.push(source, kind);
+            } else if hit.layer.is_above_flow() {
+                // 浮层或调试层覆盖了指针但未显式声明光标时，压入 Default 阻止工具光标穿透。
+                self.cursors
+                    .push(CursorSource::Overlay, CursorKind::Default);
             }
-            let region_tier = LayerTier::classify(u16::try_from(region.z).unwrap_or(u16::MAX));
-            if region_tier != top_tier {
-                break;
-            }
-            if region.receive_ancestor_hover
-                && region.node != top.node
-                && !self.hovered_ancestors.contains(&region.node)
-            {
-                self.hovered_ancestors.push(region.node);
-            }
-            if region.block_ancestor_hover {
-                break;
-            }
+        }
+        // 仅当工具确实请求了光标且未被浮层/调试层遮挡时才占领工具槽位：
+        // 在此处推入 `Default` 会压过普通悬停控件的光标。
+        if self.tool_cursor != CursorKind::Default && top_layer.is_none_or(|l| !l.is_above_flow()) {
+            self.cursors
+                .push(CursorSource::CanvasTool, self.tool_cursor);
         }
     }
 
@@ -773,12 +832,15 @@ impl Router {
 
     /// 根据 `position` 处的拾取路径重新计算光标栈。
     ///
-    /// 每个来源只遍历一趟，同来源内最顶层区域胜出。这使结果与区域顺序无关，
-    /// 且无需临时向量，因此鼠标移动零分配。
-    ///
+    /// 单趟扫描并按最高命中 `layer` 早停剪枝，零临时堆分配；若当前处于指针捕获态，
+    /// 直接命中最高优先级 `CursorSource::Capture` 槽位并跳过全场景命中测试。
     fn refresh_cursor_at(&mut self, position: Vec2) {
+        if let Some(kind) = self.resolve_capture_cursor() {
+            self.cursors.clear();
+            self.cursors.push(CursorSource::Capture, kind);
+            return;
+        }
         if let Some(resolver) = self.exploded_resolver.as_ref() {
-            let capture_cursor = self.resolve_capture_cursor();
             let overlay_or_host = resolve_exploded_cursor_parts(
                 &self.regions,
                 self.exploded_layer_index.as_ref(),
@@ -787,63 +849,39 @@ impl Router {
                 self.tool_cursor,
             );
             self.cursors.clear();
-            if let Some(kind) = capture_cursor {
-                self.cursors.push(CursorSource::Capture, kind);
-            }
             for (source, kind) in overlay_or_host {
                 self.cursors.push(source, kind);
             }
             return;
         }
-        self.cursors.clear();
-        if let Some(kind) = self.resolve_capture_cursor() {
-            self.cursors.push(CursorSource::Capture, kind);
-        }
-        // 第一遍：找出覆盖 `position` 的所有命中区域中的最高 `layer`。
-        // 高层区域（如浮层或调试层）覆盖指针时，严格阻断低层宿主控件的光标穿透。
+        // 单趟找出最高命中 `layer` 及其内按 `(z, order, index)` 胜出的显式光标，
+        // 遇到低层区域在调用 `hit(position)` 前即跳过，避免二次扫描与无效精测。
         let mut top_layer: Option<HitLayer> = None;
-        for region in &self.regions {
+        let mut best: Option<((u32, u32, usize), CursorKind)> = None;
+        for (idx, region) in self.regions.iter().enumerate() {
+            if top_layer.is_some_and(|cur| region.layer < cur) {
+                continue;
+            }
             if !region.hit(position) {
                 continue;
             }
-            top_layer = Some(top_layer.map_or(region.layer, |cur| cur.max(region.layer)));
-        }
-
-        // 第二遍：仅在最高 `layer` 内按 `(z, order, index)` 挑选声明了 `cursor.is_some()` 的最顶层区域；
-        // 若最高层覆盖了 `position` 但没有任何区域显式声明光标，则解析为 `CursorKind::Default`，
-        // 绝不穿透到低层宿主控件的 `Pointer` / `Text` 光标。
-        if let Some(layer) = top_layer {
-            let mut best: Option<((u32, u32, usize), CursorKind)> = None;
-            for (idx, region) in self.regions.iter().enumerate() {
-                if region.layer != layer || !region.hit(position) {
-                    continue;
-                }
-                let Some(kind) = region.cursor else { continue };
+            if top_layer.is_none_or(|cur| region.layer > cur) {
+                top_layer = Some(region.layer);
+                best = region
+                    .cursor
+                    .map(|kind| ((region.z, region.order, idx), kind));
+            } else if let Some(kind) = region.cursor {
                 let rank = (region.z, region.order, idx);
                 if best.is_none_or(|(current, _)| rank > current) {
                     best = Some((rank, kind));
                 }
             }
-            if let Some((_, kind)) = best {
-                let source = if layer.is_above_flow() {
-                    CursorSource::Overlay
-                } else {
-                    kind.source()
-                };
-                self.cursors.push(source, kind);
-            } else if layer.is_above_flow() {
-                // 浮层或调试层覆盖了指针但未显式声明光标时，压入 Default 阻止工具光标穿透。
-                self.cursors
-                    .push(CursorSource::Overlay, CursorKind::Default);
-            }
         }
-
-        // 仅当工具确实请求了光标且未被浮层/调试层遮挡时才占领工具槽位：
-        // 在此处推入 `Default` 会压过普通悬停控件的光标。
-        if self.tool_cursor != CursorKind::Default && top_layer.is_none_or(|l| !l.is_above_flow()) {
-            self.cursors
-                .push(CursorSource::CanvasTool, self.tool_cursor);
-        }
+        let top_hit = top_layer.map(|layer| TopCursorHit {
+            layer,
+            cursor: best.map(|(_, kind)| kind),
+        });
+        self.apply_cursor_from_top_hit(top_hit);
     }
 
     /// 解析当前指针捕获槽位的光标形状。
@@ -868,7 +906,11 @@ impl Router {
     }
 
     fn refresh_cursor_exploded_at(&mut self, screen_pos: Vec2, resolver: &ExplodedRaycastResolver) {
-        let capture_cursor = self.resolve_capture_cursor();
+        self.cursors.clear();
+        if let Some(kind) = self.resolve_capture_cursor() {
+            self.cursors.push(CursorSource::Capture, kind);
+            return;
+        }
         let entries = resolve_exploded_cursor_parts(
             &self.regions,
             self.exploded_layer_index.as_ref(),
@@ -876,14 +918,17 @@ impl Router {
             screen_pos,
             self.tool_cursor,
         );
-        self.cursors.clear();
-        if let Some(kind) = capture_cursor {
-            self.cursors.push(CursorSource::Capture, kind);
-        }
         for (source, kind) in entries {
             self.cursors.push(source, kind);
         }
     }
+}
+
+/// 单次命中测试提取的顶层光标摘要，供悬停与光标栈刷新共享以消除重复遍历。
+#[derive(Copy, Clone, Debug)]
+struct TopCursorHit {
+    layer: HitLayer,
+    cursor: Option<CursorKind>,
 }
 
 struct ExplodedPointerResolution {
@@ -893,6 +938,8 @@ struct ExplodedPointerResolution {
     event_pos: Vec2,
     /// 命中宿主区域时对应的逻辑层号（命中 `DEBUG_LAYER` 或空白区时为 `None`）。
     hit_layer: Option<u16>,
+    /// 本次射线求交同步解析出的顶层光标摘要，避免随后再跑一次 3D 射线求交。
+    top_cursor_hit: Option<TopCursorHit>,
 }
 
 fn resolve_exploded_pointer_parts(
@@ -910,11 +957,16 @@ fn resolve_exploded_pointer_parts(
     if !debug_hits.is_empty() {
         debug_hits.sort_by_key(|&(idx, r)| core::cmp::Reverse((r.layer, r.z, r.order, idx)));
         let (_, top) = debug_hits[0];
+        let cursor = debug_hits.iter().find_map(|&(_, r)| r.cursor);
         return ExplodedPointerResolution {
             hover: Some(top.node),
             ancestors: Vec::new(),
             event_pos: screen_pos,
             hit_layer: None,
+            top_cursor_hit: Some(TopCursorHit {
+                layer: DEBUG_LAYER,
+                cursor,
+            }),
         };
     }
 
@@ -925,11 +977,22 @@ fn resolve_exploded_pointer_parts(
             ancestors: Vec::new(),
             event_pos: screen_pos - resolver.host_content_vp.origin,
             hit_layer: None,
+            top_cursor_hit: None,
         };
     };
     let top = first.region;
     let event_pos = first.plane.host_pos;
     let hit_layer = Some(first.plane.layer);
+    let top_exploded_layer = first.plane.layer;
+    let top_layer = top.layer;
+    let cursor = stack
+        .iter()
+        .take_while(|h| h.plane.layer == top_exploded_layer && h.region.layer == top_layer)
+        .find_map(|h| h.region.cursor);
+    let top_cursor_hit = Some(TopCursorHit {
+        layer: top_layer,
+        cursor,
+    });
     let mut ancestors = Vec::new();
     if top.block_ancestor_hover {
         return ExplodedPointerResolution {
@@ -937,10 +1000,9 @@ fn resolve_exploded_pointer_parts(
             ancestors,
             event_pos,
             hit_layer,
+            top_cursor_hit,
         };
     }
-    let top_exploded_layer = first.plane.layer;
-    let top_layer = top.layer;
     let top_tier = LayerTier::classify(u16::try_from(top.z).unwrap_or(u16::MAX));
     for hit in &stack[1..] {
         if hit.plane.layer != top_exploded_layer || hit.region.layer != top_layer {
@@ -965,17 +1027,8 @@ fn resolve_exploded_pointer_parts(
         ancestors,
         event_pos,
         hit_layer,
+        top_cursor_hit,
     }
-}
-
-fn resolve_exploded_hover_parts(
-    regions: &[HitRegion],
-    index: Option<&ExplodedLayerIndex>,
-    resolver: &ExplodedRaycastResolver,
-    screen_pos: Vec2,
-) -> (Option<u64>, Vec<u64>) {
-    let res = resolve_exploded_pointer_parts(regions, index, resolver, screen_pos);
-    (res.hover, res.ancestors)
 }
 
 fn resolve_exploded_cursor_parts(
@@ -1995,5 +2048,35 @@ mod tests {
         assert!(r.is_left_click_in_cooldown(1.070));
         assert_eq!(r.pointer_down(pt, 1.070), None);
         assert!(r.pointer_up(pt, 1.075).is_empty());
+    }
+    #[test]
+    fn fused_hover_and_cursor_resolution_respects_layer_pruning_and_tool_cursor() {
+        let mut r = router();
+        r.set_tool_cursor(CursorKind::Crosshair);
+        r.set_regions(vec![
+            // 高层区域位于切片前部，验证单趟扫描中低层区域被剪枝且不穿透光标与祖先悬停。
+            HitRegion::new(10, HitLayer::TransientPopup, 5, rect(0.0, 0.0, 60.0, 60.0)),
+            HitRegion::new(1, HitLayer::Flow, 10, rect(0.0, 0.0, 100.0, 100.0))
+                .with_cursor(CursorKind::Pointer)
+                .with_ancestor_hover(true),
+            HitRegion::new(2, HitLayer::Flow, 20, rect(60.0, 0.0, 40.0, 100.0))
+                .with_cursor(CursorKind::Text),
+        ]);
+
+        // 命中无显式光标的高层浮层：必须遮断底层 Pointer 光标与工具 Crosshair 光标。
+        r.pointer_move(Vec2::new(30.0, 30.0));
+        assert_eq!(r.hover(), Some(10));
+        assert!(r.hovered_ancestors().is_empty());
+        assert_eq!(r.cursor(), CursorKind::Default);
+
+        // 移至仅常规流覆盖处：顶层为 node 2（Text），祖先冒泡点亮 node 1，工具光标压过 Text。
+        r.pointer_move(Vec2::new(80.0, 30.0));
+        assert_eq!(r.hover(), Some(2));
+        assert_eq!(r.hovered_ancestors(), &[1]);
+        assert_eq!(r.cursor(), CursorKind::Crosshair);
+
+        // 工具光标重置后立即恢复 Text 光标。
+        r.set_tool_cursor(CursorKind::Default);
+        assert_eq!(r.cursor(), CursorKind::Text);
     }
 }
