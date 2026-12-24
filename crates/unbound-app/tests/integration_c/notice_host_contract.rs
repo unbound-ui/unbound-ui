@@ -260,6 +260,7 @@ fn notice_host_six_anchors_non_blocking_and_zero_pill_radius() {
 fn notice_host_registers_exclusion_zones_for_system_stack_and_transient_slots() {
     let mut rt = AppRuntime::new(NoticeHostTestApp, Vec2::new(1024.0, 720.0));
     rt.state_mut().mount_avoidance_huds = true;
+    rt.state_mut().config = NoticeHostConfig::new().with_avoidance(true);
 
     {
         let mut mgr = rt.state().manager.borrow_mut();

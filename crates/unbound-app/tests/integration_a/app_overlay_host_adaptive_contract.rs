@@ -171,9 +171,9 @@ fn workspace_shell_overflow_dropdown_three_tier_viewport_contract() {
         widget.compute_geometry(rows.len())
     };
 
-    // 1. 短内容 + 高窗（1920x1080）：紧贴内容高度（含顶区快捷动作与 OpenTabs 分组头）。
+    // 1. 短内容 + 高窗（1920x1080）：紧贴内容高度（含顶区 3 项快捷动作与 OpenTabs 分组头）。
     let short_geom = check_bounds(5, TALL_VP);
-    assert_eq!(short_geom.action_rects.len(), 2);
+    assert_eq!(short_geom.action_rects.len(), 3);
     assert!(
         short_geom.popup_rect.height() < 380.0,
         "short tab list dropdown must hug content tightly, got height={}",

@@ -1365,3 +1365,85 @@ fn wave40_registry_indexed_resolve_and_unregister_consistency() {
     assert!(registry.resolve_tool("tool.alpha").is_none());
     assert!(registry.resolve_tool("tool.beta").is_some());
 }
+
+#[test]
+fn registry_observes_dynamic_tools_added_or_updated_after_register() {
+    use std::sync::RwLock;
+
+    struct DynamicProvider {
+        tools: RwLock<Vec<McpToolSpec>>,
+    }
+
+    impl ToolProvider for DynamicProvider {
+        fn provider_id(&self) -> &str {
+            "dynamic-prov"
+        }
+
+        fn namespace(&self) -> Option<&str> {
+            Some("dyn")
+        }
+
+        fn group(&self) -> Option<&str> {
+            Some("commands")
+        }
+
+        fn list_tools(&self) -> Vec<McpToolSpec> {
+            self.tools
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        }
+
+        fn call_tool(
+            &self,
+            name: &str,
+            _arguments: Value,
+        ) -> Result<ToolCallResult, unbound_mcp::JsonRpcError> {
+            Ok(ToolCallResult::text(format!("called:{name}")))
+        }
+    }
+
+    let provider = Arc::new(DynamicProvider {
+        tools: RwLock::new(vec![McpToolSpec::new(
+            "dyn.initial",
+            "initial",
+            json!({"type": "object"}),
+            McpCapabilityTier::Public,
+        )]),
+    });
+    let registry = McpToolRegistry::new();
+    registry
+        .register_provider(Arc::clone(&provider) as Arc<dyn ToolProvider>)
+        .expect("register dynamic provider");
+
+    assert_eq!(registry.list_all_tools().len(), 1);
+    assert!(registry.resolve_tool("dyn.late").is_none());
+
+    // Simulate runtime command registration after provider registration.
+    provider
+        .tools
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(McpToolSpec::new(
+            "dyn.late",
+            "late command",
+            json!({"type": "object"}),
+            McpCapabilityTier::ReadOnly,
+        ));
+
+    assert_eq!(registry.list_all_tools().len(), 2);
+    assert_eq!(registry.list_tools_by_namespace("dyn").len(), 2);
+    assert_eq!(registry.list_tools_by_group("commands").len(), 2);
+    assert_eq!(
+        registry
+            .list_authorized_tools(&McpPolicy::allow_all_builtin())
+            .len(),
+        2
+    );
+    let (spec, resolved_provider) = registry
+        .resolve_tool("dyn.late")
+        .expect("dynamically added tool must resolve");
+    assert_eq!(spec.namespace.as_deref(), Some("dyn"));
+    assert_eq!(spec.group.as_deref(), Some("commands"));
+    assert_eq!(resolved_provider.provider_id(), "dynamic-prov");
+}
