@@ -1,3 +1,23 @@
+---
+id: 2026-12-24-unified-crash-runtime-and-linux-signals
+kind: new-system
+crates:
+  - unbound-platform
+  - unbound-app
+  - unbound-ui
+adrs:
+  - ADR-0062
+  - ADR-0068
+  - ADR-0069
+  - ADR-0137
+summary: 统一崩溃运行时门面 CrashRuntime / CrashPreset（顶层导出 unbound_ui::crash）并落地 Linux POSIX 致命信号捕获（sigaltstack + sigaction + 零堆分配黑匣子落盘）。
+verification:
+  - cargo test -p unbound-platform -- crash_guard
+  - cargo test -p unbound-app --lib -- crash::tests
+  - cargo test -p unbound-ui --lib
+  - cargo check -p showcase --bin showcase
+---
+
 # 统一崩溃运行时（`CrashRuntime`）与 Linux 原生致命信号捕获迁移指南
 
 > 生效日期：2026-12-24
