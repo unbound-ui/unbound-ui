@@ -11,8 +11,6 @@
 //! 提前拦截此类问题。
 //!
 
-use std::collections::HashMap;
-
 use crate::pool::TextureDesc;
 
 /// 渲染图中的逻辑纹理句柄。
@@ -255,70 +253,75 @@ impl RenderGraph {
             return Err(GraphError::Empty);
         }
         // 按数据依赖关系对 Pass 排序：每个 Pass 必须在其读取纹理的写入者之后运行。
-        //
         let order = self.topological_order()?;
-        let mut ordered: Vec<Pass> = order
+        let ordered: Vec<Pass> = order
             .iter()
             .map(|index| self.passes[*index].clone())
             .collect();
 
-        // 校验读写配对并计算各纹理的生命周期。
-        let mut written: HashMap<TextureId, String> = HashMap::new();
-        let mut first_use: HashMap<TextureId, usize> = HashMap::new();
-        let mut last_use: HashMap<TextureId, usize> = HashMap::new();
+        // 纹理句柄为 0..textures.len() 的稠密索引，直接用定长数组替代多张哈希表，
+        // 避免编译期哈希分配、冗余 String 克隆以及结果排序开销。
+        let tex_count = self.textures.len();
+        let mut written = vec![false; tex_count];
+        let mut usage: Vec<Option<(usize, usize)>> = vec![None; tex_count];
 
         for (index, pass) in ordered.iter().enumerate() {
-            for texture in &pass.reads {
-                let Some(entry) = self.textures.get(texture.0 as usize) else {
+            for &texture in &pass.reads {
+                let tex_idx = texture.0 as usize;
+                let Some(entry) = self.textures.get(tex_idx) else {
                     return Err(GraphError::UnknownTexture {
-                        texture: *texture,
+                        texture,
                         pass: pass.name.clone(),
                     });
                 };
                 // 外部纹理在渲染图之外生成（由呈现管线提供），因此读取它总是合法的。
                 // 瞬态纹理则必须已被先前的 Pass 写入。
-                //
-                if entry.role == TextureRole::Transient && !written.contains_key(texture) {
+                if entry.role == TextureRole::Transient && !written[tex_idx] {
                     return Err(GraphError::ReadBeforeWrite {
-                        texture: *texture,
+                        texture,
                         pass: pass.name.clone(),
                     });
                 }
-                first_use.entry(*texture).or_insert(index);
-                last_use.insert(*texture, index);
+                match &mut usage[tex_idx] {
+                    Some((_, last)) => *last = index,
+                    slot @ None => *slot = Some((index, index)),
+                }
             }
-            for texture in &pass.writes {
-                let Some(entry) = self.textures.get(texture.0 as usize) else {
+            for &texture in &pass.writes {
+                let tex_idx = texture.0 as usize;
+                let Some(entry) = self.textures.get(tex_idx) else {
                     return Err(GraphError::UnknownTexture {
-                        texture: *texture,
+                        texture,
                         pass: pass.name.clone(),
                     });
                 };
                 // 每张瞬态纹理只能有一个写入者；外部纹理归呈现管线所有，不在此处限制。
-                //
-                if entry.role == TextureRole::Transient && written.contains_key(texture) {
+                if entry.role == TextureRole::Transient && written[tex_idx] {
                     return Err(GraphError::DoubleWrite {
-                        texture: *texture,
+                        texture,
                         pass: pass.name.clone(),
                     });
                 }
-                written.insert(*texture, pass.name.clone());
-                first_use.entry(*texture).or_insert(index);
-                last_use.insert(*texture, index);
+                written[tex_idx] = true;
+                match &mut usage[tex_idx] {
+                    Some((_, last)) => *last = index,
+                    slot @ None => *slot = Some((index, index)),
+                }
             }
         }
 
-        let mut lifetimes: Vec<Lifetime> = first_use
-            .into_iter()
-            .map(|(texture, first)| Lifetime {
-                texture,
-                first_use: first,
-                last_use: last_use.get(&texture).copied().unwrap_or(first),
-                role: self.textures[texture.0 as usize].role,
-            })
-            .collect();
-        lifetimes.sort_by_key(|life| life.texture);
-        ordered.shrink_to_fit();
+        // 按稠密索引顺序收集生命周期，天然按 TextureId 升序排列。
+        let mut lifetimes = Vec::with_capacity(tex_count);
+        for (tex_idx, span) in usage.into_iter().enumerate() {
+            if let Some((first_use, last_use)) = span {
+                lifetimes.push(Lifetime {
+                    texture: TextureId(tex_idx as u32),
+                    first_use,
+                    last_use,
+                    role: self.textures[tex_idx].role,
+                });
+            }
+        }
         Ok(CompiledGraph {
             passes: ordered,
             lifetimes,
@@ -328,29 +331,28 @@ impl RenderGraph {
     /// 根据依赖关系对 Pass 进行拓扑排序。
     fn topological_order(&self) -> Result<Vec<usize>, GraphError> {
         // Pass 依赖于写入其所读取纹理的所有 Pass。
-        let mut writer: HashMap<TextureId, usize> = HashMap::new();
+        let mut writer: Vec<Option<usize>> = vec![None; self.textures.len()];
         for (index, pass) in self.passes.iter().enumerate() {
-            for texture in &pass.writes {
+            for &texture in &pass.writes {
+                let tex_idx = texture.0 as usize;
                 // 仅瞬态纹理会产生依赖：外部纹理由呈现管线生成，而非由 Pass 生成。
-                //
                 if self
                     .textures
-                    .get(texture.0 as usize)
+                    .get(tex_idx)
                     .is_some_and(|entry| entry.role == TextureRole::Transient)
                 {
-                    writer.insert(*texture, index);
+                    writer[tex_idx] = Some(index);
                 }
             }
         }
         let mut visited = vec![0u8; self.passes.len()];
         let mut order = Vec::with_capacity(self.passes.len());
         // 深度优先后序遍历：确保 Pass 在其所有依赖项之后输出。
-        //
         fn visit(
             index: usize,
             passes: &[Pass],
-            writer: &HashMap<TextureId, usize>,
-            visited: &mut Vec<u8>,
+            writer: &[Option<usize>],
+            visited: &mut [u8],
             order: &mut Vec<usize>,
         ) -> Result<(), GraphError> {
             match visited[index] {
@@ -359,8 +361,8 @@ impl RenderGraph {
                 _ => {}
             }
             visited[index] = 1;
-            for texture in &passes[index].reads {
-                if let Some(&producer) = writer.get(texture) {
+            for &texture in &passes[index].reads {
+                if let Some(producer) = writer.get(texture.0 as usize).copied().flatten() {
                     if producer != index {
                         visit(producer, passes, writer, visited, order)?;
                     }
@@ -425,7 +427,6 @@ mod tests {
         let scratch = TextureId(1);
         let blurred = TextureId(2);
         // 临时纹理在模糊 Pass 后结束生命周期，模糊纹理在合成 Pass 后结束生命周期。
-        //
         let expiring = compiled.expiring_after(1);
         assert!(expiring.contains(&scratch));
         let expiring = compiled.expiring_after(2);
@@ -525,5 +526,47 @@ mod tests {
         assert!(compiled.expiring_after(0).is_empty());
         assert_eq!(compiled.expiring_after(1), vec![mesh_rt]);
         assert_eq!(compiled.expiring_after(2), vec![inspected]);
+    }
+
+    #[test]
+    fn duplicate_write_in_same_pass_and_unknown_write_texture_are_rejected() {
+        let mut dup_graph = RenderGraph::new();
+        let a = dup_graph.add_texture(desc(64, 64), TextureRole::Transient);
+        dup_graph.add_pass("dup", PassKind::Blur { radius: 2 }, &[], &[a, a]);
+        assert!(matches!(
+            dup_graph.compile().unwrap_err(),
+            GraphError::DoubleWrite { texture, .. } if texture == a
+        ));
+
+        let mut unknown_write = RenderGraph::new();
+        unknown_write.add_pass("bad_write", PassKind::Composite, &[], &[TextureId(7)]);
+        assert!(matches!(
+            unknown_write.compile().unwrap_err(),
+            GraphError::UnknownTexture { texture, .. } if texture == TextureId(7)
+        ));
+    }
+
+    #[test]
+    fn self_read_write_transient_texture_is_rejected_and_unused_textures_omitted() {
+        let mut self_rw = RenderGraph::new();
+        let a = self_rw.add_texture(desc(64, 64), TextureRole::Transient);
+        self_rw.add_pass("self_rw", PassKind::Blur { radius: 4 }, &[a], &[a]);
+        assert!(matches!(
+            self_rw.compile().unwrap_err(),
+            GraphError::ReadBeforeWrite { texture, .. } if texture == a
+        ));
+
+        let mut graph = RenderGraph::new();
+        let unused = graph.add_texture(desc(32, 32), TextureRole::Transient);
+        let used_a = graph.add_texture(desc(64, 64), TextureRole::Transient);
+        let used_b = graph.add_texture(desc(64, 64), TextureRole::External);
+        graph.add_pass("produce", PassKind::CopyBackdrop, &[used_b], &[used_a]);
+        graph.add_pass("consume", PassKind::Present, &[used_a], &[used_b]);
+
+        let compiled = graph.compile().unwrap();
+        assert!(compiled.lifetime(unused).is_none());
+        let ids: Vec<TextureId> = compiled.lifetimes.iter().map(|l| l.texture).collect();
+        assert_eq!(ids, vec![used_a, used_b]);
+        assert_eq!(compiled.passes_for(used_a), vec![0, 1]);
     }
 }
