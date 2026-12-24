@@ -28,6 +28,16 @@ struct ActiveLane {
 #[derive(Clone, Debug)]
 pub struct DagLayoutEngine {
     lanes: Vec<Option<ActiveLane>>,
+    /// 复用的下行泳道双缓冲，避免 `push_node` 每行重新堆分配 `Vec`。
+    next_lanes_scratch: Vec<Option<ActiveLane>>,
+    /// 复用的命中泳道索引暂存区，避免宽图下每行溢出堆分配。
+    matching_lanes_scratch: Vec<usize>,
+    /// 复用的直通泳道暂存区，避免宽图下每行溢出堆分配。
+    continuing_scratch: Vec<(usize, ActiveLane)>,
+    /// 复用的去重父节点暂存区。
+    unique_parents_scratch: Vec<DagNodeId>,
+    /// 复用的高扇出父节点去重集合（`parents.len() > 8` 时启用）。
+    seen_parents_scratch: FxHashSet<DagNodeId>,
     rows: Vec<DagRowLayout>,
     row_by_id: FxHashMap<DagNodeId, usize>,
     max_lanes: u16,
@@ -55,6 +65,11 @@ impl DagLayoutEngine {
         row_by_id.reserve(capacity);
         Self {
             lanes: Vec::new(),
+            next_lanes_scratch: Vec::new(),
+            matching_lanes_scratch: Vec::new(),
+            continuing_scratch: Vec::new(),
+            unique_parents_scratch: Vec::new(),
+            seen_parents_scratch: FxHashSet::default(),
             rows: Vec::with_capacity(capacity),
             row_by_id,
             max_lanes: 0,
@@ -68,6 +83,11 @@ impl DagLayoutEngine {
     pub fn with_palette_slots(palette_slots: u8) -> Self {
         Self {
             lanes: Vec::new(),
+            next_lanes_scratch: Vec::new(),
+            matching_lanes_scratch: Vec::new(),
+            continuing_scratch: Vec::new(),
+            unique_parents_scratch: Vec::new(),
+            seen_parents_scratch: FxHashSet::default(),
             rows: Vec::new(),
             row_by_id: FxHashMap::default(),
             max_lanes: 0,
@@ -100,73 +120,81 @@ impl DagLayoutEngine {
         let mut segments: SmallVec<[DagEdgeSegment; 8]> = SmallVec::new();
 
         // 1. 扫描所有等待当前节点的活跃泳道：最左命中为主落点，其余为上行汇聚边。
-        let mut matching_lanes: SmallVec<[usize; 4]> = SmallVec::new();
+        self.matching_lanes_scratch.clear();
         for (idx, slot) in self.lanes.iter().enumerate() {
             if let Some(active) = slot
                 && active.expected_node == input.id
             {
-                matching_lanes.push(idx);
+                self.matching_lanes_scratch.push(idx);
             }
         }
 
-        let (node_lane_idx, node_color) = if let Some(&first_idx) = matching_lanes.first() {
-            let primary = self.lanes[first_idx].unwrap_or(ActiveLane {
-                expected_node: input.id,
-                color: LaneColorSlot(0),
-                style: input.edge_style,
-            });
-            segments.push(DagEdgeSegment::IncomingTop {
-                lane: to_lane_index(first_idx),
-                color: primary.color,
-                style: primary.style,
-            });
-            for &extra_idx in matching_lanes.iter().skip(1) {
-                if let Some(extra) = self.lanes[extra_idx] {
-                    segments.push(DagEdgeSegment::MergeIn {
-                        from_lane: to_lane_index(extra_idx),
-                        to_lane: to_lane_index(first_idx),
-                        color: extra.color,
-                        style: extra.style,
-                    });
+        let (node_lane_idx, node_color) =
+            if let Some(&first_idx) = self.matching_lanes_scratch.first() {
+                let primary = self.lanes[first_idx].unwrap_or(ActiveLane {
+                    expected_node: input.id,
+                    color: LaneColorSlot(0),
+                    style: input.edge_style,
+                });
+                segments.push(DagEdgeSegment::IncomingTop {
+                    lane: to_lane_index(first_idx),
+                    color: primary.color,
+                    style: primary.style,
+                });
+                for &extra_idx in self.matching_lanes_scratch.iter().skip(1) {
+                    if let Some(extra) = self.lanes[extra_idx] {
+                        segments.push(DagEdgeSegment::MergeIn {
+                            from_lane: to_lane_index(extra_idx),
+                            to_lane: to_lane_index(first_idx),
+                            color: extra.color,
+                            style: extra.style,
+                        });
+                    }
                 }
-            }
-            for &idx in &matching_lanes {
-                self.lanes[idx] = None;
-            }
-            let color = input.preferred_color.unwrap_or(primary.color);
-            (first_idx, color)
-        } else {
-            // 新起点：优先复用最左空槽，否则追加新泳道。
-            let idx = first_free_slot(&self.lanes).unwrap_or_else(|| {
-                self.lanes.push(None);
-                self.lanes.len() - 1
-            });
-            let color = input.preferred_color.unwrap_or_else(|| self.alloc_color());
-            (idx, color)
-        };
+                for &idx in &self.matching_lanes_scratch {
+                    self.lanes[idx] = None;
+                }
+                let color = input.preferred_color.unwrap_or(primary.color);
+                (first_idx, color)
+            } else {
+                // 新起点：优先复用最左空槽，否则追加新泳道。
+                let idx = first_free_slot(&self.lanes).unwrap_or_else(|| {
+                    self.lanes.push(None);
+                    self.lanes.len() - 1
+                });
+                let color = input.preferred_color.unwrap_or_else(|| self.alloc_color());
+                (idx, color)
+            };
 
         // 2. 收集本行所有与当前节点无关的继续通行泳道（按原列升序）。
-        let mut continuing: SmallVec<[(usize, ActiveLane); 8]> = SmallVec::new();
+        self.continuing_scratch.clear();
         for (idx, slot) in self.lanes.iter().enumerate() {
             if let Some(active) = *slot {
-                continuing.push((idx, active));
+                self.continuing_scratch.push((idx, active));
             }
         }
 
-        // 3. 去重整理父节点列表（保留首次出现顺序，过滤自环）。
-        let unique_parents = deduplicate_parents(input.id, input.parents);
+        // 3. 去重整理父节点列表（保留首次出现顺序，过滤自环），复用暂存缓冲。
+        deduplicate_parents_into(
+            input.id,
+            input.parents,
+            &mut self.unique_parents_scratch,
+            &mut self.seen_parents_scratch,
+        );
 
-        // 4. 构造下行泳道表 next_lanes：
+        // 4. 复用双缓冲构造下行泳道表 next_lanes_scratch：
         //    先为未在 continuing 中出现的首父保留 node_lane_idx（主干继承）。
-        let mut next_lanes: Vec<Option<ActiveLane>> =
-            vec![None; self.lanes.len().max(node_lane_idx + 1)];
+        let next_len = self.lanes.len().max(node_lane_idx + 1);
+        self.next_lanes_scratch.clear();
+        self.next_lanes_scratch.resize(next_len, None);
         let mut first_parent_inherited = false;
-        if let Some(&first_parent) = unique_parents.first() {
-            let already_continuing = continuing
+        if let Some(&first_parent) = self.unique_parents_scratch.first() {
+            let already_continuing = self
+                .continuing_scratch
                 .iter()
                 .any(|(_, active)| active.expected_node == first_parent);
             if !already_continuing {
-                next_lanes[node_lane_idx] = Some(ActiveLane {
+                self.next_lanes_scratch[node_lane_idx] = Some(ActiveLane {
                     expected_node: first_parent,
                     color: node_color,
                     style: input.edge_style,
@@ -180,17 +208,17 @@ impl DagLayoutEngine {
             }
         }
 
-        // 5. 对无关直通泳道执行严格单调的即时左缩：
-        //    按 old_idx 升序寻找最左空位 new_idx <= old_idx，数学上保证零交叉。
-        for (old_idx, active) in continuing {
-            let mut target_idx = old_idx;
-            for (cand_idx, slot) in next_lanes.iter().enumerate().take(old_idx + 1) {
-                if slot.is_none() {
-                    target_idx = cand_idx;
-                    break;
-                }
+        // 5. 对无关直通泳道执行严格单调的 O(W) 即时左缩：
+        //    由于 continuing 按 old_idx 严格升序且槽位只填不删，最左空位游标单调递增，
+        //    新位置严格满足 new_idx <= old_idx，数学上保证零交叉。
+        let mut next_free = 0usize;
+        for &(old_idx, active) in &self.continuing_scratch {
+            while next_free < old_idx && self.next_lanes_scratch[next_free].is_some() {
+                next_free += 1;
             }
-            next_lanes[target_idx] = Some(active);
+            let target_idx = next_free;
+            self.next_lanes_scratch[target_idx] = Some(active);
+            next_free = target_idx + 1;
             if target_idx == old_idx {
                 segments.push(DagEdgeSegment::PassThrough {
                     lane: to_lane_index(old_idx),
@@ -209,14 +237,17 @@ impl DagLayoutEngine {
 
         // 6. 安置其余父节点（包括已存在于 continuing 中的首父，以及全部附加父节点）。
         let start_parent_idx = usize::from(first_parent_inherited);
-        for (offset, &parent_id) in unique_parents.iter().skip(start_parent_idx).enumerate() {
-            let is_primary_parent = !first_parent_inherited && offset == 0;
-            if let Some(existing_idx) = next_lanes
+        let parent_count = self.unique_parents_scratch.len();
+        for p_idx in start_parent_idx..parent_count {
+            let parent_id = self.unique_parents_scratch[p_idx];
+            let is_primary_parent = !first_parent_inherited && p_idx == start_parent_idx;
+            if let Some(existing_idx) = self
+                .next_lanes_scratch
                 .iter()
                 .position(|slot| slot.is_some_and(|active| active.expected_node == parent_id))
             {
                 let existing_color =
-                    next_lanes[existing_idx].map_or(node_color, |active| active.color);
+                    self.next_lanes_scratch[existing_idx].map_or(node_color, |active| active.color);
                 let edge_color = if is_primary_parent {
                     node_color
                 } else {
@@ -237,17 +268,25 @@ impl DagLayoutEngine {
                     });
                 }
             } else {
-                // 分配最左空槽给新分叉父节点；若全部占用则向右侧追加新列。
-                let target_idx = first_free_slot(&next_lanes).unwrap_or_else(|| {
-                    next_lanes.push(None);
-                    next_lanes.len() - 1
-                });
+                // 延续单调空槽游标为新分叉父节点分配最左空槽；若全部占用则向右侧追加新列。
+                while next_free < self.next_lanes_scratch.len()
+                    && self.next_lanes_scratch[next_free].is_some()
+                {
+                    next_free += 1;
+                }
+                let target_idx = if next_free < self.next_lanes_scratch.len() {
+                    next_free
+                } else {
+                    self.next_lanes_scratch.push(None);
+                    self.next_lanes_scratch.len() - 1
+                };
                 let fork_color = self.alloc_color();
-                next_lanes[target_idx] = Some(ActiveLane {
+                self.next_lanes_scratch[target_idx] = Some(ActiveLane {
                     expected_node: parent_id,
                     color: fork_color,
                     style: input.edge_style,
                 });
+                next_free = target_idx + 1;
                 if target_idx == node_lane_idx {
                     segments.push(DagEdgeSegment::OutgoingBottom {
                         lane: to_lane_index(node_lane_idx),
@@ -265,15 +304,15 @@ impl DagLayoutEngine {
             }
         }
 
-        // 7. 裁剪尾部连续空槽，计算本行覆盖的峰值泳道列数。
-        while matches!(next_lanes.last(), Some(None)) {
-            next_lanes.pop();
+        // 7. 裁剪尾部连续空槽，计算本行覆盖的峰值泳道列数，并与主泳道表交换复用内存。
+        while matches!(self.next_lanes_scratch.last(), Some(None)) {
+            self.next_lanes_scratch.pop();
         }
-        let post_len = next_lanes.len();
+        let post_len = self.next_lanes_scratch.len();
         let active_lanes_usize = pre_len.max(post_len).max(node_lane_idx + 1);
         let active_lanes = u16::try_from(active_lanes_usize).unwrap_or(u16::MAX);
         self.max_lanes = self.max_lanes.max(active_lanes);
-        self.lanes = next_lanes;
+        std::mem::swap(&mut self.lanes, &mut self.next_lanes_scratch);
 
         // 8. 按稳定 z-order 排序，确保渲染层直接顺序发射即可得到正确前后遮挡。
         segments.sort_by_key(|seg| seg.z_order());
@@ -324,7 +363,8 @@ impl DagLayoutEngine {
     /// 返回当前底部尚未闭合的开放尾边快照（按泳道列升序）。
     #[must_use]
     pub fn open_tails(&self) -> Vec<DagOpenTail> {
-        let mut tails = Vec::new();
+        let active_count = self.lanes.iter().filter(|slot| slot.is_some()).count();
+        let mut tails = Vec::with_capacity(active_count);
         for (idx, slot) in self.lanes.iter().enumerate() {
             if let Some(active) = *slot {
                 tails.push(DagOpenTail {
@@ -358,32 +398,49 @@ impl DagLayoutEngine {
     /// 重置布局状态但保留已分配缓冲区，便于重复批量复用。
     pub fn clear(&mut self) {
         self.lanes.clear();
+        self.next_lanes_scratch.clear();
+        self.matching_lanes_scratch.clear();
+        self.continuing_scratch.clear();
+        self.unique_parents_scratch.clear();
+        self.seen_parents_scratch.clear();
         self.rows.clear();
         self.row_by_id.clear();
         self.max_lanes = 0;
         self.next_color = 0;
     }
 
+    #[inline]
     fn alloc_color(&mut self) -> LaneColorSlot {
         let slot = LaneColorSlot(self.next_color);
-        self.next_color = (self.next_color + 1) % self.palette_slots;
+        let next = self.next_color.wrapping_add(1);
+        self.next_color = if next >= self.palette_slots { 0 } else { next };
         slot
     }
 }
 
 /// 返回首个空闲泳道槽位索引。
+#[inline]
 fn first_free_slot(lanes: &[Option<ActiveLane>]) -> Option<usize> {
     lanes.iter().position(Option::is_none)
 }
 
 /// 将 `usize` 安全饱和转换为 [`LaneIndex`]。
+#[inline]
 fn to_lane_index(idx: usize) -> LaneIndex {
     LaneIndex(u16::try_from(idx).unwrap_or(u16::MAX))
 }
 
-/// 保持顺序地对父节点去重并剔除指向自身的自环。
-fn deduplicate_parents(self_id: DagNodeId, parents: &[DagNodeId]) -> SmallVec<[DagNodeId; 4]> {
-    let mut out: SmallVec<[DagNodeId; 4]> = SmallVec::with_capacity(parents.len());
+/// 保持顺序地对父节点去重并剔除指向自身的自环，结果写入可复用缓冲区。
+fn deduplicate_parents_into(
+    self_id: DagNodeId,
+    parents: &[DagNodeId],
+    out: &mut Vec<DagNodeId>,
+    seen: &mut FxHashSet<DagNodeId>,
+) {
+    out.clear();
+    if parents.is_empty() {
+        return;
+    }
     if parents.len() <= 8 {
         for &pid in parents {
             if pid != self_id && !out.contains(&pid) {
@@ -391,16 +448,16 @@ fn deduplicate_parents(self_id: DagNodeId, parents: &[DagNodeId]) -> SmallVec<[D
             }
         }
     } else {
-        let mut seen = FxHashSet::default();
-        seen.reserve(parents.len());
+        seen.clear();
+        seen.reserve(parents.len().saturating_add(1));
         seen.insert(self_id);
+        out.reserve(parents.len());
         for &pid in parents {
             if seen.insert(pid) {
                 out.push(pid);
             }
         }
     }
-    out
 }
 
 #[cfg(test)]
@@ -740,5 +797,100 @@ mod tests {
         assert_eq!(res_a.rows[0], res_b.rows[0]);
         assert_eq!(res_a.rows[COUNT / 2], res_b.rows[COUNT / 2]);
         assert_eq!(res_a.rows[COUNT - 1], res_b.rows[COUNT - 1]);
+    }
+
+    #[test]
+    fn self_loops_cycles_isolated_nodes_and_duplicate_parents_are_guarded() {
+        // 含自环、重复父边、孤立节点以及反向环路 (1 -> 2, 2 -> 1)
+        let p_self_and_dup = [DagNodeId(1), DagNodeId(2), DagNodeId(2), DagNodeId(1)];
+        let p_back_edge = [DagNodeId(1)];
+        let nodes = [
+            DagInputNode::new(DagNodeId(1), &p_self_and_dup),
+            DagInputNode::new(DagNodeId(100), &[]), // 孤立节点
+            DagInputNode::new(DagNodeId(2), &p_back_edge),
+            DagInputNode::new(DagNodeId(200), &[]), // 末尾孤立节点
+        ];
+
+        let result = DagLayoutEngine::layout_all(&nodes);
+        assert_eq!(result.rows.len(), 4);
+        // 孤立节点 100 与 200 落在独立泳道上，仅透传既有泳道 0，不向自身泳道产出冗余入/出边
+        assert_eq!(result.rows[1].lane, LaneIndex(1));
+        assert_eq!(result.rows[1].segments.len(), 1);
+        assert!(matches!(
+            result.rows[1].segments[0],
+            DagEdgeSegment::PassThrough {
+                lane: LaneIndex(0),
+                ..
+            }
+        ));
+        assert_eq!(result.rows[3].lane, LaneIndex(1));
+        assert_eq!(result.rows[3].segments.len(), 1);
+        assert!(matches!(
+            result.rows[3].segments[0],
+            DagEdgeSegment::PassThrough {
+                lane: LaneIndex(0),
+                ..
+            }
+        ));
+
+        // 单个纯孤立节点（无其他活跃泳道）不产出任何边片段
+        let solo = DagLayoutEngine::layout_all(&[DagInputNode::new(DagNodeId(42), &[])]);
+        assert_eq!(solo.rows.len(), 1);
+        assert!(solo.rows[0].segments.is_empty());
+        assert!(solo.open_tails.is_empty());
+        // 环路回边指向已出现的节点 1，安全降级为单条开放尾边而不死循环或崩溃
+        assert_eq!(result.open_tails.len(), 1);
+        assert_eq!(result.open_tails[0].expected_parent, DagNodeId(1));
+    }
+
+    #[test]
+    fn wide_fan_out_and_clear_reuse_preserve_determinism_and_compaction() {
+        // 18 路并行分叉（超出 SmallVec 内联上限与 8 槽小父表阈值），验证高扇出去重、O(W) 左缩与 clear() 复用
+        let fan_out: Vec<DagNodeId> = (2..=19)
+            .map(DagNodeId)
+            .chain([DagNodeId(1), DagNodeId(5), DagNodeId(19)]) // 混入自环与重复父节点
+            .collect();
+        let mut nodes = Vec::with_capacity(19);
+        nodes.push(DagInputNode::new(DagNodeId(1), &fan_out));
+        for id in 2..=19 {
+            nodes.push(DagInputNode::new(DagNodeId(id), &[]));
+        }
+
+        let mut engine = DagLayoutEngine::with_capacity(nodes.len());
+        engine.push_batch(&nodes);
+        let first_rows = engine.rows().to_vec();
+        let first_max_lanes = engine.max_lanes();
+        assert_eq!(first_max_lanes, 18);
+        assert!(!engine.has_open_tails());
+        // 末行左缩回单泳道
+        assert_eq!(first_rows.last().unwrap().lane, LaneIndex(0));
+        assert_eq!(first_rows.last().unwrap().active_lanes, 1);
+
+        // clear() 复用内部分配缓冲区后再次布局，结果必须与首次完全一致
+        engine.clear();
+        assert!(engine.is_empty());
+        assert_eq!(engine.max_lanes(), 0);
+        engine.push_batch(&nodes);
+        assert_eq!(engine.rows(), first_rows.as_slice());
+        assert_eq!(engine.max_lanes(), first_max_lanes);
+    }
+
+    #[test]
+    fn palette_slots_zero_and_u8_max_wrap_without_panic() {
+        // palette_slots = 0 自动钳制为 1，不触发除零
+        let mut zero_pal = DagLayoutEngine::with_palette_slots(0);
+        zero_pal.push_node(&DagInputNode::new(DagNodeId(1), &[]));
+        zero_pal.push_node(&DagInputNode::new(DagNodeId(2), &[]));
+        assert_eq!(zero_pal.rows()[0].color, LaneColorSlot(0));
+        assert_eq!(zero_pal.rows()[1].color, LaneColorSlot(0));
+
+        // palette_slots = u8::MAX (255) 满周期回绕不溢出
+        let mut max_pal = DagLayoutEngine::with_palette_slots(u8::MAX);
+        for i in 0..260u64 {
+            max_pal.push_node(&DagInputNode::new(DagNodeId(i), &[]));
+        }
+        assert_eq!(max_pal.rows()[254].color, LaneColorSlot(254));
+        assert_eq!(max_pal.rows()[255].color, LaneColorSlot(0));
+        assert_eq!(max_pal.rows()[256].color, LaneColorSlot(1));
     }
 }

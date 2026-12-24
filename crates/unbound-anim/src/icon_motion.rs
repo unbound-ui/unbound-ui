@@ -1971,12 +1971,26 @@ impl IconMotionState {
                     if eff_secs <= 0.0 {
                         self.phase = IconMotionPhase::Idle;
                     } else {
-                        let mut next_phase = phase + clean_dt / eff_secs;
-                        let mut next_cycles = completed_cycles;
-                        while next_phase >= 1.0 {
-                            next_phase -= 1.0;
-                            next_cycles = next_cycles.saturating_add(1);
-                        }
+                        let base_phase = if phase.is_finite() && phase >= 0.0 {
+                            phase
+                        } else {
+                            0.0
+                        };
+                        let raw_next = base_phase + clean_dt / eff_secs;
+                        let (next_phase, added_cycles) = if !raw_next.is_finite() {
+                            (0.0, u8::MAX)
+                        } else if raw_next >= 1.0 {
+                            let whole = raw_next.floor();
+                            let cycles = if whole >= f32::from(u8::MAX) {
+                                u8::MAX
+                            } else {
+                                whole as u8
+                            };
+                            ((raw_next - whole).clamp(0.0, 1.0 - f32::EPSILON), cycles)
+                        } else {
+                            (raw_next, 0)
+                        };
+                        let next_cycles = completed_cycles.saturating_add(added_cycles);
                         match kind {
                             AmbientLoopKind::HoverDwellLoop { cap, .. } => {
                                 let elapsed = now.saturating_duration_since(started_at);
@@ -2516,17 +2530,20 @@ impl IconHoverBudgetManager {
     ) -> IconMotionStepOutcome {
         let seq = self.bump_seq();
         let frame = self.current_frame;
-        let outcome = {
+        let (outcome, newly_counted) = {
             let entry = self.ensure_slot_mut(key, spec);
             entry.seen_frame = frame;
             let was_counted = is_counted_hover_active(&entry.state);
             let out = entry.state.handle_event(event, now, policy, category);
-            if !was_counted && is_counted_hover_active(&entry.state) {
+            let newly = !was_counted && is_counted_hover_active(&entry.state);
+            if newly {
                 entry.last_touched_seq = seq;
             }
-            out
+            (out, newly)
         };
-        self.enforce_hover_budget(Some(key));
+        if newly_counted {
+            self.enforce_hover_budget(Some(key));
+        }
         outcome
     }
 
@@ -2540,20 +2557,23 @@ impl IconHoverBudgetManager {
         category: MotionCategory,
     ) -> Option<IconMotionStepOutcome> {
         let seq = self.bump_seq();
-        let outcome = {
+        let (outcome, newly_counted) = {
             let entry = self.slots.get_mut(&key)?;
             let was_counted = is_counted_hover_active(&entry.state);
             let out = entry.state.step(dt, now, policy, category);
-            if !was_counted && is_counted_hover_active(&entry.state) {
+            let newly = !was_counted && is_counted_hover_active(&entry.state);
+            if newly {
                 entry.last_touched_seq = seq;
             }
-            out
+            (out, newly)
         };
-        self.enforce_hover_budget(Some(key));
+        if newly_counted {
+            self.enforce_hover_budget(Some(key));
+        }
         Some(outcome)
     }
 
-    /// 在显式 [`MotionPolicy`] 与 [`MotionCategory`] 下推进管理器中所有槽位一步。
+    /// 在显式 [`MotionPolicy`] 与 [`MotionCategory`] 下推进管理器中所有槽位一步（原地零堆分配）。
     pub fn step_all(
         &mut self,
         dt: f32,
@@ -2561,9 +2581,18 @@ impl IconHoverBudgetManager {
         policy: MotionPolicy,
         category: MotionCategory,
     ) {
-        let keys: Vec<IconMotionSlotKey> = self.slots.keys().copied().collect();
-        for key in keys {
-            let _ = self.step_slot(key, dt, now, policy, category);
+        let mut last_newly_counted: Option<IconMotionSlotKey> = None;
+        for (&key, entry) in &mut self.slots {
+            let was_counted = is_counted_hover_active(&entry.state);
+            let _ = entry.state.step(dt, now, policy, category);
+            if !was_counted && is_counted_hover_active(&entry.state) {
+                self.next_seq = self.next_seq.saturating_add(1);
+                entry.last_touched_seq = self.next_seq;
+                last_newly_counted = Some(key);
+            }
+        }
+        if let Some(protected) = last_newly_counted {
+            self.enforce_hover_budget(Some(protected));
         }
     }
 
@@ -2657,8 +2686,15 @@ fn sanitize_unit(value: f32) -> f32 {
 
 fn advance_one_shot(progress: f32, dt: f32, effective_secs: f32) -> (f32, bool) {
     const EPS: f32 = 1e-5;
-    let next = progress + dt / effective_secs;
-    if next >= 1.0 - EPS {
+    if !progress.is_finite()
+        || !dt.is_finite()
+        || !effective_secs.is_finite()
+        || effective_secs <= 0.0
+    {
+        return (0.0, true);
+    }
+    let next = progress.max(0.0) + dt / effective_secs;
+    if !next.is_finite() || next >= 1.0 - EPS {
         (0.0, true)
     } else {
         (next, false)
@@ -3964,5 +4000,84 @@ mod tests {
         let done = slot.step(0.5, t_fire + Duration::from_millis(700), policy, cat);
         assert!(!done.is_animating);
         assert_eq!(done.progress, 0.0);
+    }
+
+    #[test]
+    fn ambient_loop_huge_dt_advances_in_o1_without_hanging() {
+        let t0 = Instant::now();
+        let policy = MotionPolicy::normal();
+
+        // 1. ActiveStateLoop 在极大 dt（如 f32::MAX / 1e9）下必须 O(1) 完成且保持有限相位 [0.0, 1.0)
+        let mut active = IconMotionState::new(SemanticIconMotion::ActiveSpin.default_spec());
+        let _ = active.handle_event(
+            IconMotionEvent::ActiveStarted,
+            t0,
+            policy,
+            MotionCategory::Decorative,
+        );
+        for huge_dt in [1.0e9_f32, f32::MAX] {
+            let out = active.step(huge_dt, t0, policy, MotionCategory::Decorative);
+            assert!(out.is_animating);
+            assert!(out.progress.is_finite() && out.progress >= 0.0 && out.progress < 1.0);
+        }
+
+        // 2. HoverDwellLoop 在极大 dt 下应直接触发周期上限并进入 CappedRest
+        let mut dwell = IconMotionState::new(SemanticIconMotion::HoverDwellPulse.default_spec());
+        let _ = dwell.handle_event(
+            IconMotionEvent::HoverEnter,
+            t0,
+            policy,
+            MotionCategory::Decorative,
+        );
+        let t1 = t0 + DwellToken::Standard.duration();
+        let _ = dwell.step(0.0, t1, policy, MotionCategory::Decorative);
+        let out = dwell.step(1.0e9_f32, t1, policy, MotionCategory::Decorative);
+        assert!(!out.is_animating);
+        assert_eq!(dwell.phase(), IconMotionPhase::CappedRest);
+    }
+
+    #[test]
+    fn step_all_zero_alloc_enforces_hover_budget_when_multiple_slots_fire_together() {
+        let t0 = Instant::now();
+        let policy = MotionPolicy::normal();
+        let spec = SemanticIconMotion::ButtonLift.default_spec();
+        let mut mgr = IconHoverBudgetManager::new();
+
+        // 6 个槽位同时进入 PendingDelay，在同一帧到期
+        for i in 1..=6u64 {
+            let key = IconMotionSlotKey::new(i, 0);
+            let _ = mgr.handle_event(
+                key,
+                spec,
+                IconMotionEvent::HoverEnter,
+                t0,
+                policy,
+                MotionCategory::Decorative,
+            );
+        }
+        assert_eq!(mgr.active_hover_count(), 0);
+
+        let t_fire = t0 + EnterDelayToken::Micro.duration();
+        mgr.step_all(0.016, t_fire, policy, MotionCategory::Decorative);
+
+        assert_eq!(mgr.active_hover_count(), MAX_CONCURRENT_HOVER_ICONS);
+        assert_eq!(mgr.eviction_count(), 2);
+        // 最早的两个槽位 (1, 2) 被 LRU 淘汰回 Idle，后四个 (3..=6) 保持 Playing
+        for i in 1..=2u64 {
+            assert_eq!(
+                mgr.slot_state(IconMotionSlotKey::new(i, 0))
+                    .unwrap()
+                    .phase(),
+                IconMotionPhase::Idle
+            );
+        }
+        for i in 3..=6u64 {
+            assert!(matches!(
+                mgr.slot_state(IconMotionSlotKey::new(i, 0))
+                    .unwrap()
+                    .phase(),
+                IconMotionPhase::Playing { .. }
+            ));
+        }
     }
 }
