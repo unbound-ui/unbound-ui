@@ -29,6 +29,8 @@ pub struct CatalogConfig {
     pub(crate) cow_override: bool,
     pub(crate) emit_localized_text: bool,
     pub(crate) crate_path: String,
+    pub(crate) allow_nested_tables: bool,
+    pub(crate) reject_raw_key_values: bool,
 }
 
 impl CatalogConfig {
@@ -48,6 +50,8 @@ impl CatalogConfig {
             cow_override: false,
             emit_localized_text: false,
             crate_path: "::unbound_i18n".to_owned(),
+            allow_nested_tables: false,
+            reject_raw_key_values: true,
         }
     }
 
@@ -107,6 +111,26 @@ impl CatalogConfig {
     #[must_use]
     pub fn crate_path(mut self, crate_path: impl Into<String>) -> Self {
         self.crate_path = crate_path.into();
+        self
+    }
+
+    /// 是否允许嵌套 TOML 命名空间表（默认 `false`）。
+    ///
+    /// 开启后支持如 `[toast.clipboard]\ncopy_badge = "..."` 的多级分组写法，
+    /// 自动展平为点分逻辑键 `toast.clipboard.copy_badge` 并映射为强类型 Rust 字段
+    /// `toast_clipboard_copy_badge`，同时继续识别叶子复数表（`zero`/`one`/`other`）。
+    #[must_use]
+    pub fn allow_nested_tables(mut self, enabled: bool) -> Self {
+        self.allow_nested_tables = enabled;
+        self
+    }
+
+    /// 是否在编译期拦截疑似裸露原始点分键名的译文值（默认 `true`）。
+    ///
+    /// 例如译文误填为 `"toast.clipboard.copy_badge"` 时直接以 `[rule 8: raw_key_leak]` 拒绝编译。
+    #[must_use]
+    pub fn reject_raw_key_values(mut self, enabled: bool) -> Self {
+        self.reject_raw_key_values = enabled;
         self
     }
 }
