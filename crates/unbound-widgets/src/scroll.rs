@@ -205,6 +205,12 @@ impl ScrollBarStyle {
 
 /// 轨道上的滑块长度；由绘制与拖拽共用，确保两条路径下的滑块行程计算完全一致。
 fn thumb_length(track_length: f32, viewport: f32, content: f32) -> f32 {
+    if !track_length.is_finite() || track_length <= 0.0 {
+        return 0.0;
+    }
+    if !viewport.is_finite() || !content.is_finite() || content <= 0.0 || viewport <= 0.0 {
+        return track_length;
+    }
     let ratio = (viewport / content).clamp(0.0, 1.0);
     (track_length * ratio).max(MIN_THUMB).min(track_length)
 }
@@ -703,14 +709,26 @@ impl ScrollBarDesc {
     /// 沿当前滚动轴允许的最大滚动偏移量。
     #[must_use]
     pub fn max_offset(&self) -> f32 {
-        (self.content_extent - self.viewport_extent()).max(0.0)
+        let viewport = self.viewport_extent();
+        if !self.content_extent.is_finite() || !viewport.is_finite() {
+            return 0.0;
+        }
+        let max_off = self.content_extent - viewport.max(0.0);
+        if max_off.is_finite() {
+            max_off.max(0.0)
+        } else {
+            0.0
+        }
     }
 
     /// 内容是否溢出视口。
     #[must_use]
     pub fn is_overflowing(&self) -> bool {
         let viewport = self.viewport_extent();
-        viewport > 0.0 && self.content_extent > viewport
+        viewport.is_finite()
+            && self.content_extent.is_finite()
+            && viewport > 0.0
+            && self.content_extent > viewport
     }
 
     /// 在当前可见性策略与溢出状态下，是否应当发射滚动条图元与命中区。
@@ -764,12 +782,12 @@ impl ScrollBarDesc {
         } else {
             track.height()
         };
-        if self.content_extent <= viewport || track_length <= 0.0 {
+        if !self.is_overflowing() || !track_length.is_finite() || track_length <= 0.0 {
             return track;
         }
         let thumb = thumb_length(track_length, viewport, self.content_extent);
-        let max_scroll = (self.content_extent - viewport).max(0.0);
-        let progress = if max_scroll > 0.0 {
+        let max_scroll = self.max_offset();
+        let progress = if max_scroll > 0.0 && self.scroll_offset.is_finite() {
             (self.scroll_offset / max_scroll).clamp(0.0, 1.0)
         } else {
             0.0
@@ -798,14 +816,25 @@ impl ScrollBarDesc {
     #[must_use]
     pub fn offset_for_drag(&self, start_offset: f32, start_pointer: f32, pointer: f32) -> f32 {
         let max_scroll = self.max_offset();
+        let safe_start = if start_offset.is_finite() {
+            start_offset.clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
         let track = self.track_rect();
         let track_length = if self.axis.horizontal() {
             track.width()
         } else {
             track.height()
         };
-        if track_length <= 0.0 || max_scroll <= 0.0 {
-            return start_offset.clamp(0.0, max_scroll);
+        if !self.is_overflowing()
+            || !track_length.is_finite()
+            || track_length <= 0.0
+            || max_scroll <= 0.0
+            || !start_pointer.is_finite()
+            || !pointer.is_finite()
+        {
+            return safe_start;
         }
         // 滑块实际行程仅为 `track_length - thumb_length` 而非整条轨道：
         // 若除以整条轨道长度会导致滑块滞后于指针且无法拉到底部。
@@ -813,7 +842,14 @@ impl ScrollBarDesc {
         let travel = (track_length - thumb_len).max(1.0);
         let ratio = max_scroll / travel;
         let delta = (pointer - start_pointer) * ratio;
-        (start_offset + delta).clamp(0.0, max_scroll)
+        let next = safe_start + delta;
+        if next.is_finite() {
+            next.clamp(0.0, max_scroll)
+        } else if next.is_sign_positive() {
+            max_scroll
+        } else {
+            0.0
+        }
     }
 
     /// 计算沿滚动轴指针位置相对当前滑块起点的抓取偏移量（夹紧至 `[0.0, thumb_len]`）。
@@ -873,7 +909,7 @@ impl ScrollBarDesc {
     /// 若未溢出、点击落在滑块内或轨道外则返回 `None`。
     #[must_use]
     pub fn jump_offset_for_track_click(&self, click_pos: Vec2) -> Option<f32> {
-        if !self.is_overflowing() {
+        if !self.is_overflowing() || !click_pos.x.is_finite() || !click_pos.y.is_finite() {
             return None;
         }
         let track = self.track_rect();
@@ -899,7 +935,7 @@ impl ScrollBarDesc {
     /// 若未溢出、点击落在滑块内或轨道外则返回 `None`。
     #[must_use]
     pub fn page_offset_for_track_click(&self, click_pos: Vec2) -> Option<f32> {
-        if !self.is_overflowing() {
+        if !self.is_overflowing() || !click_pos.x.is_finite() || !click_pos.y.is_finite() {
             return None;
         }
         let track = self.track_rect();
@@ -921,9 +957,13 @@ impl ScrollBarDesc {
         } else {
             1.0
         };
-        Some(
-            (self.scroll_offset + direction * self.viewport_extent()).clamp(0.0, self.max_offset()),
-        )
+        let max_scroll = self.max_offset();
+        let current = if self.scroll_offset.is_finite() {
+            self.scroll_offset
+        } else {
+            0.0
+        };
+        Some((current + direction * self.viewport_extent()).clamp(0.0, max_scroll))
     }
 }
 

@@ -146,9 +146,23 @@ pub fn place_adaptive_popup(
     placement: PopupPlacement,
     margin: f32,
 ) -> PlacedPopup {
-    let m = margin.max(0.0);
-    let vw = viewport.width().max(0.0);
-    let vh = viewport.height().max(0.0);
+    let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+    let non_neg = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+    let anchor = Rect::new(
+        finite(anchor.origin.x),
+        finite(anchor.origin.y),
+        non_neg(anchor.size.x),
+        non_neg(anchor.size.y),
+    );
+    let viewport = Rect::new(
+        finite(viewport.origin.x),
+        finite(viewport.origin.y),
+        non_neg(viewport.size.x),
+        non_neg(viewport.size.y),
+    );
+    let m = non_neg(margin);
+    let vw = viewport.width();
+    let vh = viewport.height();
     let inset_x = m.min(vw * 0.5);
     let inset_y = m.min(vh * 0.5);
     let safe = Rect::new(
@@ -158,8 +172,9 @@ pub fn place_adaptive_popup(
         (vh - inset_y * 2.0).max(0.0),
     );
 
-    let natural_w = natural_size.x.max(0.0);
-    let natural_h = natural_size.y.max(0.0);
+    let natural_w = non_neg(natural_size.x);
+    let natural_h = non_neg(natural_size.y);
+    let min_size = Vec2::new(non_neg(min_size.x), non_neg(min_size.y));
 
     if !placement.vertical() {
         let min_w = min_size.x.max(0.0).min(natural_w);
@@ -329,17 +344,25 @@ pub fn place_combo_popup(
     viewport: Rect,
     margin: f32,
 ) -> Rect {
-    let margin = margin.max(0.0);
-    let width = popup_size
-        .x
-        .max(0.0)
-        .min((viewport.width() - margin * 2.0).max(0.0));
-    let height = popup_size
-        .y
-        .max(0.0)
-        .min((viewport.height() - margin * 2.0).max(0.0));
+    let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+    let non_neg = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+    let anchor = Rect::new(
+        finite(anchor.origin.x),
+        finite(anchor.origin.y),
+        non_neg(anchor.size.x),
+        non_neg(anchor.size.y),
+    );
+    let viewport = Rect::new(
+        finite(viewport.origin.x),
+        finite(viewport.origin.y),
+        non_neg(viewport.size.x),
+        non_neg(viewport.size.y),
+    );
+    let margin = non_neg(margin);
+    let width = non_neg(popup_size.x).min((viewport.width() - margin * 2.0).max(0.0));
+    let height = non_neg(popup_size.y).min((viewport.height() - margin * 2.0).max(0.0));
     let selected_offset =
-        content_inset.max(0.0) + (selected.unwrap_or(0) as f32 + 0.5) * row_height.max(0.0);
+        non_neg(content_inset) + (selected.unwrap_or(0) as f32 + 0.5) * non_neg(row_height);
 
     // 让选中项中心与触发器中心重合。
     let mut y = anchor.center().y - selected_offset;

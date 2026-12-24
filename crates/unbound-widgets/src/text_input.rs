@@ -21,6 +21,7 @@
 //!
 
 use core::sync::atomic::{AtomicU32, Ordering};
+use std::collections::VecDeque;
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yNode};
@@ -617,7 +618,7 @@ pub struct TextEditState {
     preedit: Option<(usize, usize)>,
     /// 组合开始前的缓冲区快照，用于取消或提交时形成单个撤销步骤。
     preedit_origin: Option<Snapshot>,
-    undo: Vec<Snapshot>,
+    undo: VecDeque<Snapshot>,
     redo: Vec<Snapshot>,
     /// 连续键入合并为单次撤销步骤。
     coalescing: bool,
@@ -746,7 +747,14 @@ impl TextEditState {
     /// `caret_x` 为光标在文本自身（未滚动）坐标空间中的位置；
     /// 光标将被保持在 `[scroll_x, scroll_x + viewport_width]` 范围内。
     pub fn ensure_caret_visible(&mut self, caret_x: f32, viewport_width: f32) {
-        let viewport_width = viewport_width.max(0.0);
+        if !caret_x.is_finite() {
+            return;
+        }
+        let viewport_width = if viewport_width.is_finite() {
+            viewport_width.max(0.0)
+        } else {
+            0.0
+        };
         let mut next = self.scroll_x.get();
         if caret_x < next {
             next = caret_x.max(0.0);
@@ -861,40 +869,16 @@ impl TextEditState {
         self.insert_with(text, max_bytes, true);
     }
 
-    #[expect(
-        clippy::string_slice,
-        reason = "selection start/end and accepted byte length are normalized via floor_boundary"
-    )]
     fn insert_with(&mut self, text: &str, max_bytes: usize, coalesce: bool) {
         if text.is_empty() {
             return;
         }
         self.push_undo(coalesce);
         let (start, end) = self.selection().unwrap_or((self.cursor, self.cursor));
-        let mut next = String::with_capacity(self.text.len() + text.len());
-        next.push_str(&self.text[..start]);
-        next.push_str(text);
-        next.push_str(&self.text[end..]);
-        let mut inserted_len = text.len();
-        if next.len() > max_bytes {
-            // 尽量取最多能放下的完整码点。
-            let room = max_bytes.saturating_sub(self.text.len() - (end - start));
-            let mut accepted = 0usize;
-            for (index, character) in text.char_indices() {
-                let after = index + character.len_utf8();
-                if after > room {
-                    break;
-                }
-                accepted = after;
-            }
-            inserted_len = accepted;
-            next.clear();
-            next.push_str(&self.text[..start]);
-            next.push_str(&text[..accepted]);
-            next.push_str(&self.text[end..]);
-        }
-        self.text = next;
-        self.cursor = floor_boundary(&self.text, start + inserted_len);
+        let start = floor_boundary(&self.text, start);
+        let end = floor_boundary(&self.text, end).max(start);
+        let inserted_len = self.replace_range(start, end, text, max_bytes);
+        self.cursor = floor_boundary(&self.text, start.saturating_add(inserted_len));
         self.anchor = self.cursor;
         self.normalize();
     }
@@ -963,7 +947,7 @@ impl TextEditState {
 
     /// 撤销一步，返回是否实际执行了撤销。
     pub fn undo(&mut self) -> bool {
-        let Some(snapshot) = self.undo.pop() else {
+        let Some(snapshot) = self.undo.pop_back() else {
             return false;
         };
         self.redo.push(self.snapshot());
@@ -977,7 +961,10 @@ impl TextEditState {
         let Some(snapshot) = self.redo.pop() else {
             return false;
         };
-        self.undo.push(self.snapshot());
+        self.undo.push_back(self.snapshot());
+        if self.undo.len() > 256 {
+            self.undo.pop_front();
+        }
         self.restore(snapshot);
         self.coalescing = false;
         true
@@ -1046,9 +1033,9 @@ impl TextEditState {
             return;
         };
         if let Some(origin) = self.preedit_origin.take() {
-            self.undo.push(origin);
+            self.undo.push_back(origin);
             if self.undo.len() > 256 {
-                self.undo.remove(0);
+                self.undo.pop_front();
             }
             self.redo.clear();
         }
@@ -1065,23 +1052,18 @@ impl TextEditState {
     /// 返回实际写入的字节数。
     #[expect(
         clippy::string_slice,
-        reason = "start, end, and accepted byte offsets are normalized via floor_boundary"
+        reason = "accepted byte length is normalized to a UTF-8 char boundary"
     )]
     fn replace_range(&mut self, start: usize, end: usize, text: &str, max_bytes: usize) -> usize {
-        let room = max_bytes.saturating_sub(self.text.len() - (end - start));
-        let mut accepted = 0usize;
-        for (index, character) in text.char_indices() {
-            let after = index + character.len_utf8();
-            if after > room {
-                break;
-            }
-            accepted = after;
-        }
-        let mut next = String::with_capacity(self.text.len() + accepted);
-        next.push_str(&self.text[..start]);
-        next.push_str(&text[..accepted]);
-        next.push_str(&self.text[end..]);
-        self.text = next;
+        // 先按字节预算截断至完整码点再原地替换，避免超大粘贴时的无界预分配与全量拷贝。
+        let remaining = self.text.len().saturating_sub(end.saturating_sub(start));
+        let room = max_bytes.saturating_sub(remaining);
+        let accepted = if text.len() <= room {
+            text.len()
+        } else {
+            floor_boundary(text, room)
+        };
+        self.text.replace_range(start..end, &text[..accepted]);
         accepted
     }
 
@@ -1104,10 +1086,10 @@ impl TextEditState {
     fn push_undo(&mut self, coalesce: bool) {
         if !(coalesce && self.coalescing) {
             let snapshot = self.snapshot();
-            self.undo.push(snapshot);
+            self.undo.push_back(snapshot);
             // 长时间编辑会话的历史记录不得无限制增长。
             if self.undo.len() > 256 {
-                self.undo.remove(0);
+                self.undo.pop_front();
             }
         }
         self.redo.clear();

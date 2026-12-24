@@ -102,7 +102,7 @@ impl ProgressTelemetry {
             (Some(total), Some(r)) if total > self.current => {
                 let remaining = (total - self.current) as f64;
                 let secs = remaining / r;
-                if secs.is_finite() && secs >= 0.0 && secs <= 86_400.0 * 30.0 {
+                if secs.is_finite() && (0.0..=86_400.0 * 30.0).contains(&secs) {
                     Some(Duration::from_secs_f64(secs))
                 } else {
                     None
