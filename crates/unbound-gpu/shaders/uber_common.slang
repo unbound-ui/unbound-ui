@@ -1249,10 +1249,12 @@ public UberFragOut evaluate_uber_fragment<let IS_EXPLODED_3D : bool>(
     aa = max(aa, 1e-5);
 
     // 字形四边形是图集矩形而非圆角框：覆盖率已存储在字形位图中，圆角矩形 SDF
-    // 绝不可对其裁剪或淡化。跳过它还能省去每个字形片元上的 `fwidth`/SDF 计算。
+    // 绝不可对其裁剪或淡化；但旋转/仿射字形的屏幕保守 AABB 四角会落在 `[0, size]` 之外，
+    // 必须裁剪盒外片元（`glyph_inside`），避免外角采样图集相邻槽位导致白边/串色。
     // 带 `FLAG_NO_AA` 的图片图元（如无缝拼接瓦片）跳过边缘抗锯齿过渡，但仍须保留
     // 二值硬边 SDF 裁剪 `step(sd, 0.0)`，避免旋转/仿射图元在屏幕 AABB 外角溢出条纹。
     bool is_glyph = prim_type == PRIM_GLYPH || prim_type == PRIM_GLYPH_COLOR;
+    bool glyph_inside = p.x >= 0.0 && p.y >= 0.0 && p.x <= size.x && p.y <= size.y;
     bool is_no_aa_image = prim_type == PRIM_IMAGE && (flags & FLAG_NO_AA) != 0u;
     bool is_no_aa_line = prim_type == PRIM_LINE && (flags & FLAG_NO_AA) != 0u;
     float sd = sd_superellipse_box(p - center, half_size, v_radii, corner_n);
@@ -1260,7 +1262,7 @@ public UberFragOut evaluate_uber_fragment<let IS_EXPLODED_3D : bool>(
         ? max(length(float2(ddx(sd), ddy(sd))), 1e-5)
         : aa;
     float self_alpha = is_glyph
-        ? 1.0
+        ? (glyph_inside ? 1.0 : 0.0)
         : ((is_no_aa_image || is_no_aa_line) ? step(sd, 0.0) : coverage_from_sd(sd, aa_self));
 
     // `InnerShadow` 子元素绘制在矩形内部，绝不可同时投射外部投影。
@@ -1375,7 +1377,8 @@ public UberFragOut evaluate_uber_fragment<let IS_EXPLODED_3D : bool>(
             tile_grid_dx = float2(-tile_grid_dx.y, tile_grid_dx.x);
             tile_grid_dy = float2(-tile_grid_dy.y, tile_grid_dy.x);
         }
-        float2 uv = lerp(pl.p0, pl.p1, sample_tile);
+        float2 uv_tile = is_glyph ? clamp(sample_tile, float2(0.0), float2(1.0)) : sample_tile;
+        float2 uv = lerp(pl.p0, pl.p1, uv_tile);
         bool on_dark = glyph_on_dark_surface(fill.rgb, flags);
         if (prim_type == PRIM_GLYPH) {
             tex_a = u_atlas_r8[NonUniformResourceIndex(layer)].Sample(uv).r;
