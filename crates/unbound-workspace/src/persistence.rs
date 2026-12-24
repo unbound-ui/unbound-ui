@@ -102,7 +102,8 @@ impl WorkAreaRect {
 
     /// 计算与另一矩形的交集面积（无交集时返回 `0`）。
     pub fn intersection_area(self, other: Self) -> i64 {
-        self.overlap_width(other) * self.overlap_height(other)
+        self.overlap_width(other)
+            .saturating_mul(self.overlap_height(other))
     }
 }
 

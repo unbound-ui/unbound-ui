@@ -11,6 +11,12 @@ use serde::{Deserialize, Serialize};
 /// 生成的 Bearer Token 随机字节长度（32 字节 = 256 位熵，编码为 64 位十六进制串）。
 pub const TOKEN_ENTROPY_BYTES: usize = 32;
 
+/// 持久化令牌文件允许读取的最大字节上限（4 KiB），防止符号链接指向超大文件或设备触发 OOM。
+const MAX_TOKEN_FILE_BYTES: u64 = 4096;
+
+/// 小写十六进制编码查找表（避免逐字节调用 `fmt::Write` 格式化开销）。
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+
 /// 常量时间字节序列比较，防止通过响应耗时侧信道推测 Bearer Token。
 #[must_use]
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -28,12 +34,12 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 pub fn generate_bearer_token() -> io::Result<String> {
     let mut bytes = [0u8; TOKEN_ENTROPY_BYTES];
     getrandom::fill(&mut bytes).map_err(|e| io::Error::other(format!("getrandom failed: {e}")))?;
-    let mut hex = String::with_capacity(TOKEN_ENTROPY_BYTES * 2);
+    let mut hex_bytes = Vec::with_capacity(TOKEN_ENTROPY_BYTES * 2);
     for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(&mut hex, "{b:02x}");
+        hex_bytes.push(HEX_LOWER[(b >> 4) as usize]);
+        hex_bytes.push(HEX_LOWER[(b & 0x0f) as usize]);
     }
-    Ok(hex)
+    String::from_utf8(hex_bytes).map_err(|e| io::Error::other(format!("utf8 encode failed: {e}")))
 }
 
 /// 网络监听与暴露模式。
@@ -98,17 +104,29 @@ impl TokenStore {
     }
 
     /// 从磁盘加载持久化令牌；若文件不存在或为空，则自动生成高熵令牌并落盘（Unix 下权限 `0o600`）。
+    ///
+    /// 拒绝符号链接及非普通文件，并将单次读取大小限制在 `MAX_TOKEN_FILE_BYTES` 以内，防范路径穿越/符号链接劫持与 OOM。
     pub fn load_or_create(path: impl AsRef<Path>) -> io::Result<Self> {
         let path_buf = path.as_ref().to_path_buf();
-        if path_buf.exists() {
-            let raw = fs::read_to_string(&path_buf)?;
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() {
-                return Ok(Self {
-                    token: Arc::new(RwLock::new(Some(trimmed.to_owned()))),
-                    persist_path: Some(path_buf),
-                });
+        match fs::symlink_metadata(&path_buf) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "token path must be a regular file and not a symlink",
+                    ));
+                }
+                let raw = read_bounded_token_file(&path_buf)?;
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    return Ok(Self {
+                        token: Arc::new(RwLock::new(Some(trimmed.to_owned()))),
+                        persist_path: Some(path_buf),
+                    });
+                }
             }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
         }
 
         let token = generate_bearer_token()?;
@@ -203,7 +221,54 @@ impl TokenStore {
     }
 }
 
+fn read_bounded_token_file(path: &Path) -> io::Result<String> {
+    use std::io::Read as _;
+    let file = fs::File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "token path must be a regular file",
+        ));
+    }
+    if meta.len() > MAX_TOKEN_FILE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "token file exceeds maximum allowed size",
+        ));
+    }
+    let mut buf = Vec::with_capacity((meta.len() as usize).min(MAX_TOKEN_FILE_BYTES as usize));
+    file.take(MAX_TOKEN_FILE_BYTES + 1).read_to_end(&mut buf)?;
+    if (buf.len() as u64) > MAX_TOKEN_FILE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "token file exceeds maximum allowed size",
+        ));
+    }
+    String::from_utf8(buf).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "token file contains invalid UTF-8",
+        )
+    })
+}
+
+fn ensure_not_symlink_or_special(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "token path must be a regular file and not a symlink",
+            ))
+        }
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
 fn write_token_file(path: &Path, token: &str) -> io::Result<()> {
+    ensure_not_symlink_or_special(path)?;
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -219,18 +284,34 @@ fn write_token_file(path: &Path, token: &str) -> io::Result<()> {
             .truncate(true)
             .mode(0o600)
             .open(path)?;
+        if !file.metadata()?.file_type().is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "token path must be a regular file",
+            ));
+        }
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
-        file.write_all(format!("{token}\n").as_bytes())?;
+        file.write_all(token.as_bytes())?;
+        file.write_all(b"\n")?;
         file.flush()?;
     }
     #[cfg(not(unix))]
     {
-        fs::write(path, format!("{token}\n"))?;
+        use std::io::Write as _;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)?;
+        file.write_all(token.as_bytes())?;
+        file.write_all(b"\n")?;
+        file.flush()?;
     }
     Ok(())
 }
 
 fn remove_token_file(path: &Path) -> io::Result<()> {
+    ensure_not_symlink_or_special(path)?;
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -402,14 +483,30 @@ pub fn is_valid_loopback_host(host_header: Option<&str>, expected_port: u16) -> 
     host_part == "127.0.0.1" || host_part.eq_ignore_ascii_case("localhost") || host_part == "[::1]"
 }
 
-/// 校验本地无端口 IPC 请求的 `Host` 请求头（允许 `localhost`、`127.0.0.1`、`unbound-ipc`）。
+/// 校验本地无端口 IPC 请求的 `Host` 请求头（允许 `localhost`、`127.0.0.1`、`unbound-ipc` 及可选合法数字端口）。
 #[must_use]
 pub fn is_valid_ipc_host(host_header: Option<&str>) -> bool {
-    let Some(raw) = host_header else {
+    let Some(raw) = host_header.map(str::trim).filter(|h| !h.is_empty()) else {
         return false;
     };
-    let trimmed = raw.trim();
-    let host_only = trimmed.split(':').next().unwrap_or(trimmed);
+    if raw.bytes().any(|b| {
+        b.is_ascii_control()
+            || b.is_ascii_whitespace()
+            || matches!(b, b'/' | b'\\' | b'@' | b'?' | b'#')
+    }) {
+        return false;
+    }
+    let (host_only, port_part) = split_host_and_port(raw);
+    if let Some(port_str) = port_part {
+        let bytes = port_str.as_bytes();
+        if bytes.is_empty()
+            || (bytes.len() > 1 && bytes[0] == b'0')
+            || !bytes.iter().all(u8::is_ascii_digit)
+            || port_str.parse::<u16>().is_err()
+        {
+            return false;
+        }
+    }
     host_only.eq_ignore_ascii_case("localhost")
         || host_only == "127.0.0.1"
         || host_only.eq_ignore_ascii_case("unbound-ipc")

@@ -3642,13 +3642,14 @@ fn clamp_tear_out_axis(
         if product.is_finite() {
             product
         } else {
-            work_area_max.unwrap_or(safe_min)
+            work_area_max.filter(|v| v.is_finite()).unwrap_or(safe_min)
         }
     } else {
         safe_min
     };
 
     match work_area_max {
+        Some(max_extent) if !max_extent.is_finite() => scaled.max(safe_min),
         Some(max_extent) if max_extent < safe_min => max_extent,
         Some(max_extent) => scaled.clamp(safe_min, max_extent),
         None => scaled.max(safe_min),

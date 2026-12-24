@@ -62,8 +62,14 @@ impl TopologyUndoStack {
     /// 压入一条新的拓扑变更快照，并清空已失效的重做分支。
     pub fn push(&mut self, snapshot: TopologySnapshot) {
         self.redo_entries.clear();
-        if self.undo_entries.len() >= self.max_depth {
-            let overflow = self.undo_entries.len() + 1 - self.max_depth;
+        let effective_max = self.max_depth.max(1);
+        if self.undo_entries.len() >= effective_max {
+            let overflow = self
+                .undo_entries
+                .len()
+                .saturating_add(1)
+                .saturating_sub(effective_max)
+                .min(self.undo_entries.len());
             self.undo_entries.drain(0..overflow);
         }
         self.undo_entries.push(snapshot);
@@ -244,5 +250,16 @@ mod tests {
         assert!(stack.redo_entries().is_empty());
         assert_eq!(stack.undo_len(), 0);
         assert_eq!(stack.redo_len(), 0);
+    }
+
+    #[test]
+    fn wave40_deserialized_zero_max_depth_push_does_not_panic() {
+        let mut stack: TopologyUndoStack =
+            serde_json::from_str(r#"{"undo_entries":[],"redo_entries":[],"max_depth":0}"#)
+                .expect("deserialize zero max_depth undo stack");
+        stack.push(sample_snapshot(1, TopologyChangeKind::Split));
+        assert_eq!(stack.undo_len(), 1);
+        stack.push(sample_snapshot(2, TopologyChangeKind::Merge));
+        assert_eq!(stack.undo_len(), 1);
     }
 }

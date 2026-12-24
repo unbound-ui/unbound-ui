@@ -13,6 +13,7 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use crate::{NodeId, no_node};
+use rustc_hash::FxHashSet;
 use unbound_math::Vec2;
 
 /// 单次更新的开销统计。
@@ -62,13 +63,21 @@ pub struct VirtualList {
 
 impl VirtualList {
     /// # Panic 说明
-    /// 当 `row_height <= 0` 时 panic。
+    /// 当 `row_height` 非有限值或 `<= 0` 时 panic。
     #[must_use]
     pub fn new(row_height: f32, overscan_screens: f32) -> Self {
-        assert!(row_height > 0.0, "row height must be positive");
+        assert!(
+            row_height.is_finite() && row_height > 0.0,
+            "row height must be finite and positive"
+        );
+        let safe_overscan = if overscan_screens.is_finite() && overscan_screens > 0.0 {
+            overscan_screens
+        } else {
+            0.0
+        };
         Self {
             row_height,
-            overscan_screens: overscan_screens.max(0.0),
+            overscan_screens: safe_overscan,
             item_of: Vec::new(),
             node_of: Vec::new(),
             first_item: 0,
@@ -126,9 +135,22 @@ impl VirtualList {
     ///
     #[must_use]
     pub fn desired_slots(&self, viewport: f32) -> usize {
-        let visible = (viewport / self.row_height).ceil().max(1.0) as usize;
-        let overscan = (visible as f32 * self.overscan_screens).ceil() as usize;
-        (visible + overscan * 2).max(1)
+        if !viewport.is_finite() || viewport <= 0.0 {
+            return 1;
+        }
+        let visible_f = (viewport / self.row_height).ceil().max(1.0);
+        let visible = if visible_f.is_finite() {
+            visible_f as usize
+        } else {
+            1
+        };
+        let overscan_f = (visible as f32 * self.overscan_screens).ceil().max(0.0);
+        let overscan = if overscan_f.is_finite() {
+            overscan_f as usize
+        } else {
+            0
+        };
+        visible.saturating_add(overscan.saturating_mul(2)).max(1)
     }
 
     /// 根据滚动位置重新计算窗口。
@@ -141,8 +163,16 @@ impl VirtualList {
     ///
     pub fn update(&mut self, scroll: f32, viewport: f32, total: usize) -> WindowUpdate {
         let mut update = WindowUpdate::default();
-        let scroll = scroll.max(0.0);
-        let viewport = viewport.max(0.0);
+        let scroll = if scroll.is_finite() && scroll > 0.0 {
+            scroll
+        } else {
+            0.0
+        };
+        let viewport = if viewport.is_finite() && viewport > 0.0 {
+            viewport
+        } else {
+            0.0
+        };
 
         if total == 0 || viewport <= 0.0 {
             if !self.item_of.is_empty() {
@@ -157,11 +187,31 @@ impl VirtualList {
         }
 
         let rows = self.row_height;
-        let visible_rows = (viewport / rows).ceil().max(1.0) as usize;
-        let overscan_rows = ((visible_rows as f32) * self.overscan_screens).ceil() as usize;
-        let desired = (visible_rows + overscan_rows * 2).min(total).max(1);
+        let visible_f = (viewport / rows).ceil().max(1.0);
+        let visible_rows = if visible_f.is_finite() {
+            visible_f as usize
+        } else {
+            1
+        };
+        let overscan_f = ((visible_rows as f32) * self.overscan_screens)
+            .ceil()
+            .max(0.0);
+        let overscan_rows = if overscan_f.is_finite() {
+            overscan_f as usize
+        } else {
+            0
+        };
+        let desired = visible_rows
+            .saturating_add(overscan_rows.saturating_mul(2))
+            .min(total)
+            .max(1);
         let offset = -scroll % rows;
-        let visible_first = (scroll / rows).floor() as usize;
+        let visible_first_f = (scroll / rows).floor().max(0.0);
+        let visible_first = if visible_first_f.is_finite() {
+            visible_first_f as usize
+        } else {
+            total
+        };
         let first_item = visible_first
             .saturating_sub(overscan_rows)
             .min(total.saturating_sub(desired));
@@ -184,20 +234,20 @@ impl VirtualList {
             self.item_of.resize(desired, usize::MAX);
             self.node_of.resize(desired, no_node());
             if grew {
-                self.grows += 1;
+                self.grows = self.grows.saturating_add(1);
             }
         }
 
         // 仅重绑条目发生变化的槽位。使用环形索引时，这正好等于新进入窗口的条目数。
         //
         let mut rebound = 0usize;
-        let end = (first_item + desired).min(total);
+        let end = first_item.saturating_add(desired).min(total);
         for item in first_item..end {
             let slot = item % self.item_of.len();
             if self.item_of[slot] != item {
                 self.item_of[slot] = item;
                 rebound += 1;
-                self.binds += 1;
+                self.binds = self.binds.saturating_add(1);
             }
         }
         // 不再承载任何条目的槽位（列表缩短时）必须清空。
@@ -208,7 +258,7 @@ impl VirtualList {
             }
         }
 
-        let jumped = (first_item as isize - self.first_item as isize).unsigned_abs() >= desired;
+        let jumped = first_item.abs_diff(self.first_item) >= desired;
         update.recycled = rebound;
         update.rebound = rebound;
         update.offset = offset;
@@ -263,12 +313,20 @@ impl VirtualGrid {
     #[must_use]
     pub fn new(cell: Vec2, gap: Vec2, columns: usize, overscan_screens: f32) -> Self {
         assert!(columns > 0, "grid needs at least one column");
-        assert!(cell.y > 0.0, "cell height must be positive");
+        assert!(
+            cell.y.is_finite() && cell.y > 0.0,
+            "cell height must be finite and positive"
+        );
+        let row_pitch = cell.y + gap.y;
+        assert!(
+            row_pitch.is_finite() && row_pitch > 0.0,
+            "grid row pitch (cell.y + gap.y) must be finite and positive"
+        );
         Self {
             cell,
             gap,
             columns,
-            list: VirtualList::new(cell.y + gap.y, overscan_screens),
+            list: VirtualList::new(row_pitch, overscan_screens),
             first_row: 0,
         }
     }
@@ -281,7 +339,7 @@ impl VirtualGrid {
     /// 指定条目总数下实际实例化的单元格数量。
     #[must_use]
     pub fn slot_count(&self) -> usize {
-        self.list.slot_count() * self.columns
+        self.list.slot_count().saturating_mul(self.columns)
     }
 
     /// 更新网格窗口。返回行级更新统计；每滚动一行，行窗口向前推进一行且仅重绑该行。
@@ -390,8 +448,8 @@ impl TreeRow {
 pub struct VirtualTree {
     rows: Vec<TreeRow>,
     list: VirtualList,
-    /// 按出现键（`TreeRow::id`）索引的展开集合。
-    expanded: std::collections::HashSet<u64>,
+    /// 按出现键（`TreeRow::id`）索引的展开集合（使用 `FxHashSet` 消除 SipHash 热路径开销）。
+    expanded: FxHashSet<u64>,
 }
 
 impl VirtualTree {
@@ -400,7 +458,7 @@ impl VirtualTree {
         Self {
             rows: Vec::new(),
             list: VirtualList::new(row_height, overscan_screens),
-            expanded: std::collections::HashSet::new(),
+            expanded: FxHashSet::default(),
         }
     }
 
@@ -408,16 +466,20 @@ impl VirtualTree {
     /// 仅展开且已完成加载（`is_loaded == true`）的节点会贡献行，
     /// 因此扁平化开销仅与*可见*树成正比，且未加载节点不会误渲染旧缓存子节点。
     ///
+    /// 内置 `expanded_visited` 防环守卫：若外部数据源意外返回自环或祖先环，
+    /// 同一出现键不会重复展开，避免死循环与内存耗尽。
     pub fn rebuild<F>(&mut self, roots: &[TreeRow], children_of: F)
     where
         F: Fn(u64) -> Vec<TreeRow>,
     {
         self.rows.clear();
         let mut stack: Vec<TreeRow> = roots.iter().rev().copied().collect();
+        let mut expanded_visited =
+            FxHashSet::with_capacity_and_hasher(self.expanded.len(), Default::default());
         while let Some(mut row) = stack.pop() {
             row.expanded = self.expanded.contains(&row.id);
             self.rows.push(row);
-            if row.expanded && row.is_loaded {
+            if row.expanded && row.is_loaded && expanded_visited.insert(row.id) {
                 let kids = children_of(row.id);
                 for k in kids.into_iter().rev() {
                     stack.push(k);
@@ -733,5 +795,31 @@ mod tests {
         list.set_node(0, node);
         list.update(5.0, 600.0, 1000);
         assert_eq!(list.node_at(0), Some(node));
+    }
+
+    #[test]
+    fn wave40_non_finite_virtual_list_inputs_and_cyclic_tree_terminate_safely() {
+        let mut list = VirtualList::new(24.0, f32::NAN);
+        assert_eq!(list.desired_slots(f32::NAN), 1);
+        assert_eq!(list.desired_slots(f32::INFINITY), 1);
+
+        let u_nan = list.update(f32::NAN, f32::NAN, 1000);
+        assert!(u_nan.rebuilt);
+        assert_eq!(list.slot_count(), 0);
+
+        let u_inf = list.update(f32::INFINITY, 240.0, 1000);
+        assert!(u_inf.offset.is_finite());
+        assert!(list.slot_count() > 0);
+
+        // 环形树数据（1 -> 2 -> 1）在展开态下必须通过防环守卫安全终止。
+        let mut tree = VirtualTree::new(24.0, 1.0);
+        tree.set_expanded(1, true);
+        tree.set_expanded(2, true);
+        tree.rebuild(&[TreeRow::new(1, 0, true)], |id| match id {
+            1 => vec![TreeRow::new(2, 1, true)],
+            2 => vec![TreeRow::new(1, 2, true)],
+            _ => Vec::new(),
+        });
+        assert!(tree.row_count() <= 3, "cyclic tree must terminate cleanly");
     }
 }

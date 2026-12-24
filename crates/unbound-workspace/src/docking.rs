@@ -353,7 +353,10 @@ impl BaselineHitSnapshot {
     ) -> Self {
         let mut groups = Vec::new();
         let mut ancestors = Vec::new();
-        let top_offset = f64::from(metrics.top_chrome_offset_dp).clamp(0.0, window_bounds.height);
+        let top_offset = clamp_non_negative(
+            f64::from(metrics.top_chrome_offset_dp),
+            window_bounds.height,
+        );
         let vertical_tabs = workspace.policy().vertical_tabs;
         let v_strip_w = if vertical_tabs {
             let raw_w = if metrics.vertical_strip_width_dp > 0.0 {
@@ -361,7 +364,7 @@ impl BaselineHitSnapshot {
             } else {
                 f64::from(workspace.policy().effective_vertical_strip_width_dp())
             };
-            raw_w.clamp(0.0, window_bounds.width)
+            clamp_non_negative(raw_w, window_bounds.width)
         } else {
             0.0
         };
@@ -1189,7 +1192,9 @@ impl Workspace {
                     let clamped_target = if source.is_pinned {
                         raw_target.min(pinned_count.saturating_sub(1))
                     } else {
-                        raw_target.clamp(pinned_count, len.saturating_sub(1))
+                        let max_idx = len.saturating_sub(1);
+                        let min_idx = pinned_count.min(max_idx);
+                        raw_target.clamp(min_idx, max_idx)
                     };
                     if clamped_target == current_idx {
                         return Ok(Vec::new());
@@ -1594,17 +1599,23 @@ fn collect_active_group_snapshots(
                 } else {
                     f64::from(ctx.metrics.nested_tab_bar_height_dp)
                 };
-                let tab_bar_h = raw_tab_bar_h.clamp(0.0, bounds.height);
+                let tab_bar_h = clamp_non_negative(raw_tab_bar_h, bounds.height);
                 let left_reserve =
                     if nesting_depth == 0 && (bounds.x - ctx.window_bounds.x).abs() < 1.0 {
-                        f64::from(ctx.metrics.left_controls_reserve_dp).clamp(0.0, bounds.width)
+                        clamp_non_negative(
+                            f64::from(ctx.metrics.left_controls_reserve_dp),
+                            bounds.width,
+                        )
                     } else {
                         0.0
                     };
                 let reserve = if nesting_depth == 0
                     && (bounds.right() - ctx.window_bounds.right()).abs() < 1.0
                 {
-                    f64::from(ctx.metrics.right_controls_reserve_dp).clamp(0.0, bounds.width)
+                    clamp_non_negative(
+                        f64::from(ctx.metrics.right_controls_reserve_dp),
+                        bounds.width,
+                    )
                 } else {
                     0.0
                 };
@@ -2015,7 +2026,23 @@ fn compute_tab_bar_insert_index(
     {
         raw_index.min(group.pinned_count)
     } else {
-        raw_index.clamp(group.pinned_count, group.slot_count)
+        let min_idx = group.pinned_count.min(group.slot_count);
+        raw_index.clamp(min_idx, group.slot_count)
+    }
+}
+
+/// 将浮点值安全钳制到 `[0.0, max]`，若输入或上界为非有限值或负值则回退至 `0.0`，避免 `f64::clamp` 触发 panic。
+#[inline]
+fn clamp_non_negative(value: f64, max: f64) -> f64 {
+    let safe_max = if max.is_finite() && max > 0.0 {
+        max
+    } else {
+        0.0
+    };
+    if !value.is_finite() || value <= 0.0 {
+        0.0
+    } else {
+        value.min(safe_max)
     }
 }
 
@@ -3329,5 +3356,63 @@ mod tests {
             (right_snap.tab_cards[0].rect.x - right_snap.tab_bar_rect.x).abs() < 1e-6,
             "right pane must stay at 0dp scroll_x without inheriting left pane scroll"
         );
+    }
+
+    #[test]
+    fn wave40_negative_and_nan_bounds_and_stale_all_pinned_drag_do_not_panic() {
+        let (mut ws, g0, slots) = make_workspace_with_tabs(&[1, 2]);
+        ws.set_tab_pinned(g0, slots[0], true).expect("pin slot 0");
+        ws.set_tab_pinned(g0, slots[1], true).expect("pin slot 1");
+
+        // 1. 负宽高与 NaN 窗口外框下构建基准命中快照不得触发 f64::clamp panic。
+        let neg_bounds = LayoutRect::new(0.0, 0.0, -100.0, -50.0);
+        let _ =
+            BaselineHitSnapshot::from_workspace(&ws, neg_bounds, SnapshotLayoutMetrics::default());
+        let nan_bounds = LayoutRect::new(0.0, 0.0, f64::NAN, f64::NAN);
+        let _ =
+            BaselineHitSnapshot::from_workspace(&ws, nan_bounds, SnapshotLayoutMetrics::default());
+
+        // 2. 过期 DragSource（is_pinned = false）落入全 pinned 标签组重排不得触发 usize::clamp panic。
+        let stale_source = DragSource {
+            source_window_id: WindowId(1),
+            source_group_id: g0,
+            slot_id: slots[0],
+            is_pinned: false,
+            is_nested: false,
+            source_group_slot_count: 2,
+            source_subtree_depth: 0,
+            root_edge_protected: false,
+        };
+        let candidate = DockCandidate::TabBarInsert {
+            window_id: WindowId(1),
+            target_group_id: g0,
+            insert_index: 1,
+        };
+        let _ = ws.apply_dock_candidate(&stale_source, &candidate);
+    }
+
+    #[test]
+    fn wave40_deep_layout_tree_traversal_is_depth_bounded() {
+        use crate::id::IdGenerator;
+        use crate::tree::{LayoutNode, MAX_LAYOUT_TREE_DEPTH, TabGroupNode, TabSlot};
+
+        let mut node = LayoutNode::TabGroup(TabGroupNode::new(
+            NodeId(1),
+            vec![TabSlot::page(SlotId(1), ContentId(1))],
+        ));
+        for i in 2..=(MAX_LAYOUT_TREE_DEPTH as u64 + 20) {
+            node = LayoutNode::TabGroup(TabGroupNode::new(
+                NodeId(i),
+                vec![TabSlot::nested(SlotId(i), node, None)],
+            ));
+        }
+
+        // 深层嵌套树上的全部遍历与 ID 水位线同步必须受 MAX_LAYOUT_TREE_DEPTH 限制且不栈溢出。
+        let _ = node.find_group(NodeId(1));
+        let _ = node.contains_slot(SlotId(1));
+        let _ = node.collect_content_ids();
+        let _ = node.max_nesting_depth();
+        let mut ids = IdGenerator::new();
+        ids.sync_from_tree(&node);
     }
 }
