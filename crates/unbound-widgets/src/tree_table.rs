@@ -236,6 +236,9 @@ impl TreeTableState {
 
     /// 开始拖拽调整列宽（仅当该列 `resizable == true` 时生效）。
     pub fn begin_resize(&mut self, col_idx: usize, start_x: f32, columns: &[ColumnSpec]) -> bool {
+        if !start_x.is_finite() {
+            return false;
+        }
         let Some(col) = columns.get(col_idx) else {
             return false;
         };
@@ -243,7 +246,21 @@ impl TreeTableState {
             return false;
         }
         if self.column_widths.len() < columns.len() {
-            self.column_widths = columns.iter().map(|c| c.width).collect();
+            self.column_widths = columns
+                .iter()
+                .map(|c| {
+                    let min_w = if c.min_width.is_finite() {
+                        c.min_width.max(0.0)
+                    } else {
+                        0.0
+                    };
+                    if c.width.is_finite() {
+                        c.width.max(min_w)
+                    } else {
+                        min_w
+                    }
+                })
+                .collect();
         }
         let initial_w = self.column_widths[col_idx];
         self.active_resize = Some((col_idx, start_x, initial_w));
@@ -252,9 +269,21 @@ impl TreeTableState {
 
     /// 拖拽过程中更新目标列宽（严格按 `ColumnSpec::min_width` 下限钳制）。
     pub fn update_resize(&mut self, current_x: f32, columns: &[ColumnSpec]) -> Option<f32> {
+        if !current_x.is_finite() {
+            return None;
+        }
         let (col_idx, start_x, initial_w) = self.active_resize?;
         let col = columns.get(col_idx)?;
-        let next_w = (initial_w + (current_x - start_x)).max(col.min_width);
+        let min_w = if col.min_width.is_finite() {
+            col.min_width.max(0.0)
+        } else {
+            0.0
+        };
+        let candidate = initial_w + (current_x - start_x);
+        if !candidate.is_finite() {
+            return None;
+        }
+        let next_w = candidate.max(min_w);
         if col_idx < self.column_widths.len() {
             self.column_widths[col_idx] = next_w;
         }

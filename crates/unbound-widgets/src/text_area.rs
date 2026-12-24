@@ -298,7 +298,6 @@ impl TextAreaState {
             self.preferred_column = None;
         }
         let mut editor = TextInputDesc::new(desc.rect);
-        editor.label = desc.label.clone();
         editor.disabled = desc.disabled;
         editor.read_only = desc.read_only;
         editor.max_bytes = desc.max_bytes;
@@ -353,7 +352,10 @@ impl TextAreaState {
         };
         let offset = floor_boundary(
             self.edit.text(),
-            (target_line.start + column).min(target_line.end),
+            target_line
+                .start
+                .saturating_add(column)
+                .min(target_line.end),
         );
         self.edit.set_cursor(offset, extend);
         true
@@ -367,14 +369,26 @@ impl TextAreaState {
 
     /// 显式同步外部排版测量得到的内容总高度（用于软折行场景）。
     pub fn set_content_height(&mut self, height: f32) {
-        self.content_height = Some(height.max(0.0));
+        let safe = if height.is_finite() {
+            height.max(0.0)
+        } else {
+            0.0
+        };
+        self.content_height = Some(safe);
     }
 
     /// 结合逻辑行数与外部排版高度估算当前内容总高度。
     #[must_use]
     pub fn effective_content_height(&self, desc: &TextAreaDesc) -> f32 {
-        let logical_height =
-            logical_lines(self.edit.text()).len() as f32 * desc.effective_line_height();
+        // 直接统计换行字节数计算逻辑行数，避免每帧分配临时 `Vec<AreaLine>`。
+        let line_count = self
+            .edit
+            .text()
+            .bytes()
+            .filter(|&byte| byte == b'\n')
+            .count()
+            + 1;
+        let logical_height = line_count as f32 * desc.effective_line_height();
         self.content_height
             .map_or(logical_height, |h| h.max(logical_height))
     }
@@ -412,7 +426,12 @@ impl TextAreaState {
         content_height: f32,
         event: ScrollPointerEvent,
     ) -> bool {
-        self.content_height = Some(content_height.max(0.0));
+        let content_height = if content_height.is_finite() {
+            content_height.max(0.0)
+        } else {
+            0.0
+        };
+        self.content_height = Some(content_height);
         let viewport = desc.text_rect();
         let scroll_desc = ScrollViewDesc::new(viewport, Vec2::new(viewport.size.x, content_height));
         match event {

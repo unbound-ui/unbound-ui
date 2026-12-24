@@ -45,29 +45,35 @@ impl FixedVirtualList {
     /// 创建包含 `count` 个条目、统一行高为 `row_height` 的固定行高虚拟列表。
     #[must_use]
     pub fn new(count: usize, row_height: f32) -> Self {
+        let row_height = if row_height.is_finite() {
+            row_height.max(1.0)
+        } else {
+            1.0
+        };
         Self {
             count,
-            row_height: row_height.max(1.0),
+            row_height,
             gap: 0.0,
             padding: Edges::ZERO,
         }
     }
 
-    /// 设置相邻行之间的纵向间距（逻辑像素，负值将钳制为 `0.0`）。
+    /// 设置相邻行之间的纵向间距（逻辑像素，负值或非有限值将钳制为 `0.0`）。
     #[must_use]
     pub fn with_gap(mut self, gap: f32) -> Self {
-        self.gap = gap.max(0.0);
+        self.gap = if gap.is_finite() { gap.max(0.0) } else { 0.0 };
         self
     }
 
-    /// 设置内容区四边内边距（逻辑像素，负边将钳制为 `0.0`）。
+    /// 设置内容区四边内边距（逻辑像素，负边或非有限值将钳制为 `0.0`）。
     #[must_use]
     pub fn with_padding(mut self, padding: Edges) -> Self {
+        let sanitize = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
         self.padding = Edges {
-            left: padding.left.max(0.0),
-            top: padding.top.max(0.0),
-            right: padding.right.max(0.0),
-            bottom: padding.bottom.max(0.0),
+            left: sanitize(padding.left),
+            top: sanitize(padding.top),
+            right: sanitize(padding.right),
+            bottom: sanitize(padding.bottom),
         };
         self
     }
@@ -164,7 +170,11 @@ impl FixedVirtualList {
             }
             let idx = start_f.max(0.0) as usize;
             let rem = rel_top - (idx as f64) * stride;
-            if rem >= row_h { idx + 1 } else { idx }
+            if rem >= row_h {
+                idx.saturating_add(1)
+            } else {
+                idx
+            }
         };
         if raw_start >= self.count {
             return 0..0;
@@ -260,7 +270,11 @@ impl FixedVirtualList {
             }
             let idx = start_f.max(0.0) as usize;
             let rem = rel_top - (idx as f32) * stride;
-            if rem >= row_h { idx + 1 } else { idx }
+            if rem >= row_h {
+                idx.saturating_add(1)
+            } else {
+                idx
+            }
         };
         if raw_start >= self.count {
             return 0..0;
@@ -294,20 +308,9 @@ impl FixedVirtualList {
     /// 计算将指定索引条目垂直居中于视口时的目标 `scroll_y`（钳制在合法滚动范围内）。
     #[must_use]
     pub fn scroll_offset_for_index(&self, index: usize, viewport_height: f32) -> f32 {
-        if self.count == 0 {
-            return 0.0;
-        }
-        let vh = if viewport_height.is_finite() {
-            viewport_height.max(0.0)
-        } else {
-            0.0
-        };
-        let clamped_index = index.min(self.count - 1);
-        let item_top = self.padding.top + (clamped_index as f32) * self.stride();
-        let item_center = item_top + self.row_height.max(1.0) * 0.5;
-        let centered = item_center - vh * 0.5;
-        let max_scroll = (self.total_height() - vh).max(0.0);
-        centered.clamp(0.0, max_scroll)
+        // 统一委托 `f64` 路径并钳制至 `f32::MAX`，避免超大列表索引乘步距时 `f32` 溢出为无穷大。
+        self.scroll_offset_for_index_f64(index, f64::from(viewport_height))
+            .min(f64::from(f32::MAX)) as f32
     }
 }
 
@@ -350,10 +353,14 @@ impl VariableVirtualList {
     /// 创建包含 `rows` 行、每行高度为 `height` 的列表。
     #[must_use]
     pub fn new(rows: usize, height: f32) -> Self {
-        let height = height.max(1.0);
+        let height = if height.is_finite() {
+            height.max(1.0)
+        } else {
+            1.0
+        };
         let mut list = Self {
             heights: vec![height; rows],
-            tree: vec![0.0; rows + 1],
+            tree: Vec::with_capacity(rows + 1),
             total: 0.0,
         };
         list.rebuild();
@@ -364,7 +371,16 @@ impl VariableVirtualList {
     #[must_use]
     pub fn from_heights(heights: impl IntoIterator<Item = f32>) -> Self {
         let mut list = Self {
-            heights: heights.into_iter().map(|height| height.max(1.0)).collect(),
+            heights: heights
+                .into_iter()
+                .map(|height| {
+                    if height.is_finite() {
+                        height.max(1.0)
+                    } else {
+                        1.0
+                    }
+                })
+                .collect(),
             tree: Vec::new(),
             total: 0.0,
         };
@@ -439,7 +455,11 @@ impl VariableVirtualList {
 
     /// 扩充或缩减列表长度，保留已有行高。
     pub fn resize(&mut self, rows: usize, height: f32) {
-        let height = height.max(1.0);
+        let height = if height.is_finite() {
+            height.max(1.0)
+        } else {
+            1.0
+        };
         self.heights.resize(rows, height);
         self.rebuild();
     }
@@ -496,18 +516,19 @@ impl VariableVirtualList {
             y += f64::from(self.heights[last]);
             last += 1;
         }
-        let last = (last + overscan).min(self.heights.len());
+        let last = last.saturating_add(overscan).min(self.heights.len());
         first..last
     }
 
     /// 与 `[offset, offset + viewport)` 相交的行窗口。
     #[must_use]
     pub fn window(&self, offset: f32, viewport: f32, overscan: usize) -> VariableWindow {
-        let range = self.window_range_f64(f64::from(offset), f64::from(viewport), overscan);
+        let safe_offset = if offset.is_finite() { offset } else { 0.0 };
+        let range = self.window_range_f64(f64::from(safe_offset), f64::from(viewport), overscan);
         VariableWindow {
             first: range.start,
             last: range.end,
-            offset,
+            offset: safe_offset,
             total: self.total as f32,
         }
     }
@@ -540,25 +561,29 @@ impl VariableVirtualList {
     }
 
     fn rebuild(&mut self) {
-        self.tree = vec![0.0_f64; self.heights.len() + 1];
+        // 线性时间 O(N) 构建 Fenwick 树并复用底层缓冲区，避免 O(N log N) 更新与重复分配。
+        let len = self.heights.len() + 1;
+        self.tree.clear();
+        self.tree.resize(len, 0.0_f64);
         self.total = 0.0_f64;
-        for (index, height) in self.heights.iter().copied().enumerate() {
+        for (index, &height) in self.heights.iter().enumerate() {
             let h = f64::from(height);
             self.total += h;
-            let mut slot = index + 1;
-            while slot < self.tree.len() {
-                self.tree[slot] += h;
-                slot += slot & slot.wrapping_neg();
+            let slot = index + 1;
+            self.tree[slot] += h;
+            let parent = slot + (slot & slot.wrapping_neg());
+            if parent < len {
+                self.tree[parent] += self.tree[slot];
             }
         }
     }
 
     fn highest_power_of_two(&self) -> usize {
-        let mut step = 1usize;
-        while step * 2 < self.tree.len() {
-            step *= 2;
+        let max_index = self.tree.len().saturating_sub(1);
+        if max_index == 0 {
+            return 1;
         }
-        step
+        1usize << (usize::BITS - 1 - max_index.leading_zeros())
     }
 }
 
@@ -635,7 +660,7 @@ pub fn emit_virtual_row_with_phase(
     primitives.push(line(
         Rect::new(rect.origin.x, rect.max().y - 1.0, rect.size.x, 1.0),
         tokens.rule,
-        z + 1,
+        z.saturating_add(1),
     ));
     // 左侧选中强调指示条（未选中时透明度为 0，保持图元数恒定）
     // 对齐 WinUI 3 关键规范：3×16px 垂直居中、圆角 1.5px 的选中胶囊条，使用 Token::PRIMARY
@@ -645,7 +670,7 @@ pub fn emit_virtual_row_with_phase(
         3.0,
         16.0,
     );
-    let mut indicator_inst = surface(indicator, 1.5, Token::PRIMARY, z + 2);
+    let mut indicator_inst = surface(indicator, 1.5, Token::PRIMARY, z.saturating_add(2));
     if !selected {
         indicator_inst.z_and_opacity =
             GpuPrimitiveInstance::pack_z_opacity(indicator_inst.depth_u16(), 0.0);
@@ -655,7 +680,7 @@ pub fn emit_virtual_row_with_phase(
     glyphs(
         row_glyphs,
         tokens.text,
-        z + 3,
+        z.saturating_add(3),
         &mut primitives,
         &mut payloads,
     );

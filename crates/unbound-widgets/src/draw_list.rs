@@ -2117,7 +2117,10 @@ pub fn triangulate_polygon(points: &[Vec2]) -> Vec<[usize; 3]> {
     }
     while ring.len() > 1 {
         let first = points[ring[0]];
-        let last = points[*ring.last().unwrap()];
+        let Some(&last_idx) = ring.last() else {
+            break;
+        };
+        let last = points[last_idx];
         if (first.x - last.x).hypot(first.y - last.y) < 1e-5 {
             ring.pop();
         } else {

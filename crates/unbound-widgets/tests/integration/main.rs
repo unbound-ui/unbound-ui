@@ -4,6 +4,7 @@
 //! 可通过 `cargo test -p unbound-widgets --test integration <模块名>` 按模块过滤。
 
 mod adr0061_widget_contract;
+mod boundary_hardening;
 mod breadcrumb_dropdown_search;
 mod button_variants;
 mod button_vector_icon;

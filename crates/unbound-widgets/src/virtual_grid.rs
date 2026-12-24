@@ -144,15 +144,27 @@ impl VirtualGridDesc {
     /// 设置行高。
     #[must_use]
     pub fn with_row_height(mut self, row_height: f32) -> Self {
-        self.row_height = row_height.max(16.0);
+        self.row_height = if row_height.is_finite() {
+            row_height.max(16.0)
+        } else {
+            16.0
+        };
         self
     }
 
     /// 设置行列间距。
     #[must_use]
     pub fn with_gaps(mut self, column_gap: f32, row_gap: f32) -> Self {
-        self.column_gap = column_gap.max(0.0);
-        self.row_gap = row_gap.max(0.0);
+        self.column_gap = if column_gap.is_finite() {
+            column_gap.max(0.0)
+        } else {
+            0.0
+        };
+        self.row_gap = if row_gap.is_finite() {
+            row_gap.max(0.0)
+        } else {
+            0.0
+        };
         self
     }
 
@@ -173,19 +185,52 @@ impl VirtualGridDesc {
     /// 根据当前容器宽度计算列数与实际单元格宽度（O(1)）。
     #[must_use]
     pub fn layout_columns(&self) -> (usize, f32) {
-        let inner_w = (self.rect.width() - self.padding * 2.0).max(16.0);
+        let pad = if self.padding.is_finite() {
+            self.padding.max(0.0)
+        } else {
+            0.0
+        };
+        let col_gap = if self.column_gap.is_finite() {
+            self.column_gap.max(0.0)
+        } else {
+            0.0
+        };
+        let rect_w = if self.rect.width().is_finite() {
+            self.rect.width()
+        } else {
+            0.0
+        };
+        let inner_w = (rect_w - pad * 2.0).max(16.0);
         match self.column_sizing {
             GridColumnSizing::Fixed(col_w) => {
-                let w = col_w.max(16.0);
-                let stride = w + self.column_gap;
-                let cols = (((inner_w + self.column_gap) / stride).floor() as usize).max(1);
+                let w = if col_w.is_finite() {
+                    col_w.max(16.0)
+                } else {
+                    16.0
+                };
+                let stride = (w + col_gap).max(16.0);
+                let cols_f = ((inner_w + col_gap) / stride).floor();
+                let cols = if cols_f.is_finite() && cols_f >= 1.0 {
+                    cols_f as usize
+                } else {
+                    1
+                };
                 (cols, w.min(inner_w))
             }
             GridColumnSizing::MinWidth(min_w) => {
-                let mw = min_w.max(16.0);
-                let stride = mw + self.column_gap;
-                let cols = (((inner_w + self.column_gap) / stride).floor() as usize).max(1);
-                let actual_w = ((inner_w - self.column_gap * (cols.saturating_sub(1) as f32))
+                let mw = if min_w.is_finite() {
+                    min_w.max(16.0)
+                } else {
+                    16.0
+                };
+                let stride = (mw + col_gap).max(16.0);
+                let cols_f = ((inner_w + col_gap) / stride).floor();
+                let cols = if cols_f.is_finite() && cols_f >= 1.0 {
+                    cols_f as usize
+                } else {
+                    1
+                };
+                let actual_w = ((inner_w - col_gap * (cols.saturating_sub(1) as f32))
                     / cols as f32)
                     .max(16.0);
                 (cols, actual_w)
@@ -196,7 +241,22 @@ impl VirtualGridDesc {
     /// 单行步距（行高 + 行间距）。
     #[must_use]
     pub fn row_stride(&self) -> f32 {
-        (self.row_height + self.row_gap).max(1.0)
+        let rh = if self.row_height.is_finite() {
+            self.row_height.max(1.0)
+        } else {
+            16.0
+        };
+        let rg = if self.row_gap.is_finite() {
+            self.row_gap.max(0.0)
+        } else {
+            0.0
+        };
+        let stride = rh + rg;
+        if stride.is_finite() {
+            stride.max(1.0)
+        } else {
+            16.0
+        }
     }
 
     /// 总行数。
@@ -212,19 +272,45 @@ impl VirtualGridDesc {
     /// 虚拟内容总高度（含上下内边距）。
     #[must_use]
     pub fn total_height(&self) -> f32 {
+        let pad = if self.padding.is_finite() {
+            self.padding.max(0.0)
+        } else {
+            0.0
+        };
         let rows = self.total_rows();
         if rows == 0 {
-            return self.padding * 2.0;
+            return pad * 2.0;
         }
-        self.padding * 2.0
-            + rows as f32 * self.row_height
-            + rows.saturating_sub(1) as f32 * self.row_gap
+        let rh = if self.row_height.is_finite() {
+            self.row_height.max(1.0)
+        } else {
+            16.0
+        };
+        let rg = if self.row_gap.is_finite() {
+            self.row_gap.max(0.0)
+        } else {
+            0.0
+        };
+        let height = f64::from(pad) * 2.0
+            + rows as f64 * f64::from(rh)
+            + rows.saturating_sub(1) as f64 * f64::from(rg);
+        height.min(f64::from(f32::MAX)) as f32
     }
 
     /// 最大合法垂直滚动偏移。
     #[must_use]
     pub fn max_scroll_y(&self) -> f32 {
-        (self.total_height() - self.rect.height()).max(0.0)
+        let vh = if self.rect.height().is_finite() {
+            self.rect.height().max(0.0)
+        } else {
+            0.0
+        };
+        let max_scroll = self.total_height() - vh;
+        if max_scroll.is_finite() {
+            max_scroll.max(0.0)
+        } else {
+            0.0
+        }
     }
 
     /// 以 O(1) 复杂度计算当前垂直滚动位置对应的可见窗口。
@@ -248,13 +334,26 @@ impl VirtualGridDesc {
             };
         }
 
-        let clamped_scroll = scroll_y.clamp(0.0, self.max_scroll_y());
+        let pad = if self.padding.is_finite() {
+            self.padding.max(0.0)
+        } else {
+            0.0
+        };
+        let vh = if self.rect.height().is_finite() {
+            self.rect.height().max(0.0)
+        } else {
+            0.0
+        };
+        let max_scroll = self.max_scroll_y();
+        let clamped_scroll = if scroll_y.is_finite() {
+            scroll_y.clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
         let stride = self.row_stride();
-        let first_visible = ((clamped_scroll - self.padding).max(0.0) / stride).floor() as usize;
+        let first_visible = ((clamped_scroll - pad).max(0.0) / stride).floor() as usize;
         let last_visible =
-            (((clamped_scroll + self.rect.height() - self.padding).max(0.0) / stride).ceil()
-                as usize)
-                .min(total_rows);
+            (((clamped_scroll + vh - pad).max(0.0) / stride).ceil() as usize).min(total_rows);
 
         let start_row = first_visible
             .saturating_sub(self.overscan_rows)
@@ -262,8 +361,8 @@ impl VirtualGridDesc {
         let end_row = last_visible
             .saturating_add(self.overscan_rows)
             .min(total_rows);
-        let start_item = (start_row * columns).min(self.item_count);
-        let end_item = (end_row * columns).min(self.item_count);
+        let start_item = start_row.saturating_mul(columns).min(self.item_count);
+        let end_item = end_row.saturating_mul(columns).min(self.item_count);
 
         VirtualGridWindow {
             columns,
@@ -337,11 +436,26 @@ impl VirtualGridDesc {
             return None;
         }
         let (columns, cell_width) = self.layout_columns();
+        let pad = if self.padding.is_finite() {
+            self.padding.max(0.0)
+        } else {
+            0.0
+        };
+        let col_gap = if self.column_gap.is_finite() {
+            self.column_gap.max(0.0)
+        } else {
+            0.0
+        };
+        let max_scroll = self.max_scroll_y();
+        let safe_scroll = if scroll_y.is_finite() {
+            scroll_y.clamp(0.0, max_scroll)
+        } else {
+            0.0
+        };
         let row = index / columns;
         let col = index % columns;
-        let x = self.rect.origin.x + self.padding + col as f32 * (cell_width + self.column_gap);
-        let y = self.rect.origin.y + self.padding + row as f32 * self.row_stride()
-            - scroll_y.clamp(0.0, self.max_scroll_y());
+        let x = self.rect.origin.x + pad + col as f32 * (cell_width + col_gap);
+        let y = self.rect.origin.y + pad + row as f32 * self.row_stride() - safe_scroll;
         Some(Rect::new(x, y, cell_width, self.row_height))
     }
 

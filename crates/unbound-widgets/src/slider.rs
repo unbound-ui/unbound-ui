@@ -165,13 +165,24 @@ impl SliderDesc {
     /// 使用默认尺寸创建的滑块。
     #[must_use]
     pub fn new(rect: Rect, label: impl Into<String>, value: f32, min: f32, max: f32) -> Self {
+        let safe_min = if min.is_finite() { min } else { 0.0 };
+        let safe_max = if max.is_finite() { max } else { safe_min };
+        let lo = safe_min.min(safe_max);
+        let hi = safe_min.max(safe_max);
+        let safe_value = if value.is_finite() {
+            value.clamp(lo, hi)
+        } else {
+            lo
+        };
+        let span = (f64::from(hi) - f64::from(lo)).abs();
+        let snap_tolerance = (span * 0.03).min(f64::from(f32::MAX)) as f32;
         Self {
             rect,
             label: label.into(),
             accessible_name: None,
-            value: value.clamp(min.min(max), max.max(min)),
-            min,
-            max,
+            value: safe_value,
+            min: safe_min,
+            max: safe_max,
             step: 0.0,
             track_height: SLIDER_TRACK,
             thumb_size: SLIDER_THUMB,
@@ -180,7 +191,7 @@ impl SliderDesc {
             show_ticks: false,
             show_value_tooltip: false,
             snap_points: Vec::new(),
-            snap_tolerance: (max - min).abs() * 0.03,
+            snap_tolerance,
             z: 700,
         }
     }
@@ -262,32 +273,54 @@ impl SliderDesc {
     /// 设置磁吸吸附容差。
     #[must_use]
     pub fn with_snap_tolerance(mut self, tolerance: f32) -> Self {
-        self.snap_tolerance = tolerance.max(0.0);
+        self.snap_tolerance = if tolerance.is_finite() {
+            tolerance.max(0.0)
+        } else {
+            0.0
+        };
         self
     }
 
     /// 对输入值应用磁吸刻度吸附计算。
     #[must_use]
     pub fn snap_value(&self, raw: f32) -> f32 {
-        let lo = self.min.min(self.max);
-        let hi = self.max.max(self.min);
-        let clamped = raw.clamp(lo, hi);
+        let (lo, hi) = self.finite_bounds();
+        let clamped = if raw.is_finite() {
+            raw.clamp(lo, hi)
+        } else {
+            lo
+        };
+        let tol = if self.snap_tolerance.is_finite() {
+            self.snap_tolerance.max(0.0)
+        } else {
+            0.0
+        };
         for &pt in &self.snap_points {
-            if (clamped - pt).abs() <= self.snap_tolerance {
+            if pt.is_finite() && (clamped - pt).abs() <= tol {
                 return pt.clamp(lo, hi);
             }
         }
         clamped
     }
 
+    /// 返回经非有限值清洗后的合法区间 `(lo, hi)`（保证 `lo <= hi` 且均有限）。
+    fn finite_bounds(&self) -> (f32, f32) {
+        let a = if self.min.is_finite() { self.min } else { 0.0 };
+        let b = if self.max.is_finite() { self.max } else { a };
+        (a.min(b), a.max(b))
+    }
+
     /// 将数值归一化到 `[0, 1]`。
     #[must_use]
     pub fn ratio_of(&self, value: f32) -> f32 {
-        let span = self.max - self.min;
-        if span.abs() < f32::EPSILON {
+        if !value.is_finite() || !self.min.is_finite() || !self.max.is_finite() {
+            return 0.0;
+        }
+        let span = f64::from(self.max) - f64::from(self.min);
+        if !span.is_finite() || span.abs() < f64::from(f32::EPSILON) {
             0.0
         } else {
-            ((value - self.min) / span).clamp(0.0, 1.0)
+            (((f64::from(value) - f64::from(self.min)) / span).clamp(0.0, 1.0)) as f32
         }
     }
 
@@ -424,20 +457,25 @@ impl SliderDesc {
     /// 步进滑块在每个步进处绘制刻度（上限 64 个）；连续滑块在四分位点绘制刻度。
     #[must_use]
     pub fn tick_ratios(&self) -> Vec<f32> {
-        let span = (self.max - self.min).abs();
-        if span < f32::EPSILON {
+        if !self.min.is_finite() || !self.max.is_finite() {
+            return Vec::new();
+        }
+        let span = (f64::from(self.max) - f64::from(self.min)).abs();
+        if !span.is_finite() || span < f64::from(f32::EPSILON) {
             return Vec::new();
         }
         if !self.snap_points.is_empty() {
             return self
                 .snap_points
                 .iter()
+                .filter(|pt| pt.is_finite())
                 .map(|&pt| self.ratio_of(pt))
                 .collect();
         }
-        if self.step > 0.0 {
-            let count = (span / self.step).round() as usize;
-            if (1..=64).contains(&count) {
+        if self.step.is_finite() && self.step > 0.0 {
+            let count_f = (span / f64::from(self.step)).round();
+            if count_f.is_finite() && (1.0..=64.0).contains(&count_f) {
+                let count = count_f as usize;
                 return (0..=count)
                     .map(|index| index as f32 / count as f32)
                     .collect();
@@ -493,26 +531,42 @@ impl SliderDesc {
 /// 步长*相对于 `min`* 应用，因此从 `10` 开始、步长 `0.5` 会产生 `10.0, 10.5, 11.0 …` 而不会漂移。
 #[must_use]
 pub fn value_from_pointer(pointer: Vec2, desc: &SliderDesc) -> f32 {
+    let (lo, hi) = desc.finite_bounds();
+    if !desc.min.is_finite() || !desc.max.is_finite() {
+        return lo;
+    }
     let track = desc.track_rect();
     let ratio = match desc.orientation {
         Orientation::Horizontal => {
-            if track.size.x.abs() < f32::EPSILON {
+            if !pointer.x.is_finite()
+                || !track.origin.x.is_finite()
+                || !track.size.x.is_finite()
+                || track.size.x.abs() < f32::EPSILON
+            {
                 0.0
             } else {
                 ((pointer.x - track.origin.x) / track.size.x).clamp(0.0, 1.0)
             }
         }
         Orientation::Vertical => {
-            if track.size.y.abs() < f32::EPSILON {
+            if !pointer.y.is_finite()
+                || !track.origin.y.is_finite()
+                || !track.size.y.is_finite()
+                || track.size.y.abs() < f32::EPSILON
+            {
                 0.0
             } else {
                 (1.0 - (pointer.y - track.origin.y) / track.size.y).clamp(0.0, 1.0)
             }
         }
     };
-    let raw = desc.min + ratio * (desc.max - desc.min);
-    let stepped = if desc.step > 0.0 {
-        ((raw - desc.min) / desc.step).round() * desc.step + desc.min
+    let raw = (f64::from(desc.min) + f64::from(ratio) * (f64::from(desc.max) - f64::from(desc.min)))
+        .clamp(f64::from(lo), f64::from(hi)) as f32;
+    let stepped = if desc.step.is_finite() && desc.step > 0.0 {
+        let step_f = f64::from(desc.step);
+        let min_f = f64::from(desc.min);
+        (((f64::from(raw) - min_f) / step_f).round() * step_f + min_f)
+            .clamp(f64::from(lo), f64::from(hi)) as f32
     } else {
         raw
     };
@@ -525,21 +579,31 @@ pub fn value_from_pointer(pointer: Vec2, desc: &SliderDesc) -> f32 {
 /// 连续滑块每次移动总跨度的 1%。
 #[must_use]
 pub fn reduce_slider_key(desc: &SliderDesc, key: SliderKey) -> f32 {
-    let span = desc.max - desc.min;
-    let step = if desc.step > 0.0 {
-        desc.step
+    let (lo, hi) = desc.finite_bounds();
+    let current = if desc.value.is_finite() {
+        desc.value.clamp(lo, hi)
     } else {
-        span.abs() * 0.01
+        lo
+    };
+    let span = (f64::from(hi) - f64::from(lo)).abs();
+    let step = if desc.step.is_finite() && desc.step > 0.0 {
+        f64::from(desc.step)
+    } else {
+        span * 0.01
     };
     let value = match key {
-        SliderKey::Left | SliderKey::Down => desc.value - step,
-        SliderKey::Right | SliderKey::Up => desc.value + step,
-        SliderKey::PageDown => desc.value - step * 10.0,
-        SliderKey::PageUp => desc.value + step * 10.0,
-        SliderKey::Home => desc.min.min(desc.max),
-        SliderKey::End => desc.max.max(desc.min),
+        SliderKey::Left | SliderKey::Down => f64::from(current) - step,
+        SliderKey::Right | SliderKey::Up => f64::from(current) + step,
+        SliderKey::PageDown => f64::from(current) - step * 10.0,
+        SliderKey::PageUp => f64::from(current) + step * 10.0,
+        SliderKey::Home => f64::from(lo),
+        SliderKey::End => f64::from(hi),
     };
-    value.clamp(desc.min.min(desc.max), desc.max.max(desc.min))
+    if value.is_finite() {
+        value.clamp(f64::from(lo), f64::from(hi)) as f32
+    } else {
+        current
+    }
 }
 
 /// 滑块当前是否处于拖拽状态。

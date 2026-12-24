@@ -175,6 +175,9 @@ impl CurveEditorState {
         let Some(handle) = self.active else {
             return false;
         };
+        if !point.x.is_finite() || !point.y.is_finite() {
+            return false;
+        }
         let point = Vec2::new(point.x.clamp(0.0, 1.0), point.y);
         let target = match handle {
             CurveHandle::P1 => &mut self.p1,
@@ -255,7 +258,11 @@ impl GradientEditorState {
 
     /// 添加色标，返回其在排序列表中的索引。
     pub fn add_stop(&mut self, stop: GradientStop) -> usize {
-        let offset = stop.offset.clamp(0.0, 1.0);
+        let offset = if stop.offset.is_finite() {
+            stop.offset.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let index = self
             .stops
             .iter()
@@ -292,6 +299,9 @@ impl GradientEditorState {
         let Some(index) = self.active else {
             return false;
         };
+        if index >= self.stops.len() || !offset.is_finite() {
+            return false;
+        }
         let low = if index == 0 {
             0.0
         } else {
@@ -302,7 +312,9 @@ impl GradientEditorState {
         } else {
             self.stops[index + 1].offset
         };
-        let offset = offset.clamp(low, high);
+        let lo = if low.is_finite() { low } else { 0.0 };
+        let hi = if high.is_finite() { high } else { 1.0 }.max(lo);
+        let offset = offset.clamp(lo, hi);
         let changed = (self.stops[index].offset - offset).abs() > f32::EPSILON;
         self.stops[index].offset = offset;
         changed
@@ -316,9 +328,17 @@ impl GradientEditorState {
     /// 在 Oklab 空间中插值计算 `offset` 处的颜色。
     #[must_use]
     pub fn color_at(&self, offset: f32) -> Color {
-        let offset = offset.clamp(0.0, 1.0);
-        let mut left = &self.stops[0];
-        let mut right = self.stops.last().unwrap();
+        let Some(mut left) = self.stops.first() else {
+            return Color::TRANSPARENT;
+        };
+        let Some(mut right) = self.stops.last() else {
+            return left.color;
+        };
+        let offset = if offset.is_finite() {
+            offset.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         for pair in self.stops.windows(2) {
             if offset >= pair[0].offset && offset <= pair[1].offset {
                 left = &pair[0];
@@ -329,7 +349,7 @@ impl GradientEditorState {
         if right.offset <= left.offset {
             return left.color;
         }
-        let t = (offset - left.offset) / (right.offset - left.offset);
+        let t = ((offset - left.offset) / (right.offset - left.offset)).clamp(0.0, 1.0);
         left.color
             .to_oklab()
             .lerp(right.color.to_oklab(), t)

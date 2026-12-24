@@ -26,20 +26,37 @@ impl AspectRatioBoxDesc {
     /// 在 `bounds` 内计算符合 `ratio` 的最大居中矩形。
     #[must_use]
     pub fn fit(&self) -> Rect {
-        let r = self.ratio.max(0.05);
-        let bw = self.bounds.width().max(1.0);
-        let bh = self.bounds.height().max(1.0);
+        let r = if self.ratio.is_finite() {
+            self.ratio.max(0.05)
+        } else {
+            1.0
+        };
+        let ox = if self.bounds.origin.x.is_finite() {
+            self.bounds.origin.x
+        } else {
+            0.0
+        };
+        let oy = if self.bounds.origin.y.is_finite() {
+            self.bounds.origin.y
+        } else {
+            0.0
+        };
+        let bw = if self.bounds.width().is_finite() {
+            self.bounds.width().max(1.0)
+        } else {
+            1.0
+        };
+        let bh = if self.bounds.height().is_finite() {
+            self.bounds.height().max(1.0)
+        } else {
+            1.0
+        };
         let (w, h) = if bw / bh > r {
             (bh * r, bh)
         } else {
             (bw, bw / r)
         };
-        Rect::new(
-            self.bounds.origin.x + (bw - w) * 0.5,
-            self.bounds.origin.y + (bh - h) * 0.5,
-            w,
-            h,
-        )
+        Rect::new(ox + (bw - w) * 0.5, oy + (bh - h) * 0.5, w, h)
     }
 }
 
@@ -95,22 +112,53 @@ impl MasonryDesc {
 #[must_use]
 pub fn layout_masonry(desc: &MasonryDesc) -> Vec<Rect> {
     let cols = desc.columns.max(1);
-    let col_w = desc.column_width.unwrap_or_else(|| {
-        ((desc.rect.width() - desc.gap * (cols as f32 + 1.0)) / cols as f32).max(8.0)
-    });
-    let pad_left = desc.padding_left.unwrap_or(desc.gap);
-    let mut col_y = vec![desc.rect.origin.y + desc.gap; cols];
+    let gap = if desc.gap.is_finite() {
+        desc.gap.max(0.0)
+    } else {
+        0.0
+    };
+    let origin_x = if desc.rect.origin.x.is_finite() {
+        desc.rect.origin.x
+    } else {
+        0.0
+    };
+    let origin_y = if desc.rect.origin.y.is_finite() {
+        desc.rect.origin.y
+    } else {
+        0.0
+    };
+    let rect_w = if desc.rect.width().is_finite() {
+        desc.rect.width().max(0.0)
+    } else {
+        0.0
+    };
+    let col_w = desc
+        .column_width
+        .filter(|w| w.is_finite())
+        .map(|w| w.max(8.0))
+        .unwrap_or_else(|| ((rect_w - gap * (cols as f32 + 1.0)) / cols as f32).max(8.0));
+    let pad_left = desc
+        .padding_left
+        .filter(|p| p.is_finite())
+        .map_or(gap, |p| p.max(0.0));
+    let mut col_y = vec![origin_y + gap; cols];
     let mut out = Vec::with_capacity(desc.items.len());
     for item in &desc.items {
-        let (best_col, &best_y) = col_y
+        let Some((best_col, &best_y)) = col_y
             .iter()
             .enumerate()
             .min_by(|a, b| a.1.total_cmp(b.1))
-            .expect("cols >= 1");
-        let x = desc.rect.origin.x + pad_left + best_col as f32 * (col_w + desc.gap);
-        let h = item.height.max(12.0);
+        else {
+            continue;
+        };
+        let x = origin_x + pad_left + best_col as f32 * (col_w + gap);
+        let h = if item.height.is_finite() {
+            item.height.max(12.0)
+        } else {
+            12.0
+        };
         out.push(Rect::new(x, best_y, col_w, h));
-        col_y[best_col] = best_y + h + desc.gap;
+        col_y[best_col] = best_y + h + gap;
     }
     out
 }
@@ -158,7 +206,15 @@ pub fn emit_masonry(node: u64, desc: &MasonryDesc, state: ControlState) -> Widge
         let r_opt = rects.get(idx).copied();
         let r =
             r_opt.unwrap_or_else(|| Rect::new(desc.rect.origin.x, desc.rect.origin.y, 12.0, 12.0));
-        let mut tile_inst = outlined(r, 4.0, tile_fill, tile_border, 1.0, 0.0, desc.z + 1);
+        let mut tile_inst = outlined(
+            r,
+            4.0,
+            tile_fill,
+            tile_border,
+            1.0,
+            0.0,
+            desc.z.saturating_add(1),
+        );
         if r_opt.is_none() {
             tile_inst.z_and_opacity =
                 GpuPrimitiveInstance::pack_z_opacity(tile_inst.depth_u16(), 0.0);
