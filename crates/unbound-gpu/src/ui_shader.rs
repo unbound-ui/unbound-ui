@@ -8,8 +8,9 @@
 //!   Push Constants / Uniform Buffer 布局校验与安全热重载；
 //! * [`UiShaderParamBlock`]：面向 `bytemuck::Pod` 的零 `unsafe` 强类型参数载荷封装；
 //! * [`CustomUiShaderHook`]、[`CustomUiShaderPipeline`] 与 [`CustomUiShaderPass`]：
-//!   直接对接 `Renderer::register_custom_viewport_pass` 的安全 Vulkan 1.3 Dynamic Rendering 管线钩子，
-//!   默认复用内置全屏三角形顶点着色器（`backdrop.vert`）并可选绑定宿主只读 Bindless 图集。
+//!   直接对接 `Renderer::register_viewport_pass` 的安全 Vulkan 1.3 Dynamic Rendering 管线钩子，
+//!   按 `frames_in_flight` 隔离逐帧持久映射 UBO 槽位，并固定 `set = 0`（UBO/占位）与
+//!   `set = 1`（宿主只读 Bindless 图集）描述符集索引契约。
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
@@ -39,6 +40,24 @@ pub const MAX_UI_SHADER_PUSH_CONSTANT_BYTES: u32 = 128;
 
 /// 自定义 UI Shader 单个 Uniform Buffer 最大允许字节数（64 KiB，对齐 Vulkan `maxUniformBufferRange` 最小保证）。
 pub const MAX_UI_SHADER_UNIFORM_BYTES: u32 = 65_536;
+
+/// 自定义 UI Shader Uniform Buffer 固定的描述符集索引（`set = 0, binding = 0`）。
+pub const UI_SHADER_UBO_SET_INDEX: u32 = 0;
+
+/// 宿主只读 Bindless 图集固定的描述符集索引（`set = 1`，与 `custom_pass` 约定一致）。
+pub const UI_SHADER_BINDLESS_SET_INDEX: u32 = 1;
+
+/// 计算单个在飞帧 UBO 槽位按硬件 `minUniformBufferOffsetAlignment` 向上对齐后的步长（字节）。
+#[must_use]
+pub const fn align_ubo_slot_stride(ubo_size: u64, min_alignment: u64) -> u64 {
+    let align = if min_alignment == 0 { 1 } else { min_alignment };
+    let rem = ubo_size % align;
+    if rem == 0 {
+        ubo_size
+    } else {
+        ubo_size.saturating_add(align - rem)
+    }
+}
 
 /// 自定义 UI Shader 强类型唯一标识。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -102,7 +121,7 @@ impl UiShaderBlendMode {
     }
 }
 
-/// 自定义 UI Shader 校验与管线构建错误。
+/// 自定义 UI Shader 校验、管线构建与运行时录制错误。
 #[derive(Debug)]
 pub enum UiShaderError {
     /// SPIR-V 字节流为空或不足 20 字节头部长度。
@@ -119,6 +138,12 @@ pub enum UiShaderError {
     InvalidUniformBufferSize { size: u32 },
     /// 传入参数块大小超过着色器声明的绑定容量。
     ParameterSizeMismatch { expected: usize, actual: usize },
+    /// 着色器声明启用宿主 Bindless 图集，但宿主上下文缺少有效的描述符集布局或句柄。
+    MissingHostBindlessAtlas,
+    /// 传入的在飞帧槽位超出管线分配的 UBO 槽位数量。
+    InvalidFrameSlot { slot: usize, slot_count: usize },
+    /// 管线尚未构建或已销毁。
+    PipelineNotReady,
     /// 指定的着色器 ID 未在注册表中注册。
     UnknownShader(UiShaderId),
     /// 底层 Vulkan 错误。
@@ -152,8 +177,17 @@ impl fmt::Display for UiShaderError {
             ),
             Self::ParameterSizeMismatch { expected, actual } => write!(
                 f,
-                "custom UI shader parameter size mismatch: expected {expected} bytes, got {actual}"
+                "custom UI shader parameter size mismatch: expected <= {expected} bytes, got {actual}"
             ),
+            Self::MissingHostBindlessAtlas => write!(
+                f,
+                "custom UI shader requires host bindless atlas at set={UI_SHADER_BINDLESS_SET_INDEX}, but host layout/set handle is null"
+            ),
+            Self::InvalidFrameSlot { slot, slot_count } => write!(
+                f,
+                "custom UI shader frame_slot {slot} out of range for {slot_count} allocated UBO slots"
+            ),
+            Self::PipelineNotReady => write!(f, "custom UI shader pipeline is not ready"),
             Self::UnknownShader(id) => write!(f, "unknown custom UI shader id {}", id.0),
             Self::Gpu(err) => write!(f, "custom UI shader GPU error: {err}"),
         }
@@ -226,6 +260,19 @@ impl UiShaderSpirv {
     }
 }
 
+/// 自定义 UI Shader 的描述符集布局规划（固定 `set = 0` / `set = 1` 契约，避免 set 索引漂移）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct UiShaderDescriptorPlan {
+    /// `set = 0` 是否包含真实 UBO 绑定（`binding = 0`）。
+    pub has_ubo_binding: bool,
+    /// 无 UBO 但启用宿主 Bindless 时，`set = 0` 是否使用空描述符集布局占位以保持 Bindless 固定在 `set = 1`。
+    pub needs_empty_set0_placeholder: bool,
+    /// `set = 1` 是否绑定宿主只读 Bindless 图集描述符集。
+    pub bind_host_bindless: bool,
+    /// `VkPipelineLayoutCreateInfo::pSetLayouts` 的固定长度（`0`、`1` 或 `2`）。
+    pub set_layout_count: usize,
+}
+
 /// 自定义 UI Shader 描述符（离线 SPIR-V 产物 + 混合模式 + 参数绑定布局）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UiShaderDesc {
@@ -241,9 +288,9 @@ pub struct UiShaderDesc {
     pub blend_mode: UiShaderBlendMode,
     /// Push Constants 字节大小（`0` 表示不使用；非零须 4 字节对齐且 `<= 128`）。
     pub push_constant_size: u32,
-    /// Uniform Buffer 字节大小（`0` 表示不使用；非零须 16 字节对齐且 `<= 65536`，绑定于 `set = 0, binding = 0`）。
+    /// Uniform Buffer 字节大小（`0` 表示不使用；非零须 16 字节对齐且 `<= 65536`，固定绑定于 `set = 0, binding = 0`）。
     pub uniform_buffer_size: u32,
-    /// 是否绑定宿主只读 Bindless 图集描述符集（无 UBO 时为 `set = 0`，存在 UBO 时为 `set = 1`）。
+    /// 是否绑定宿主只读 Bindless 图集描述符集（始终固定于 `set = 1`，与 `custom_pass` 约定一致）。
     pub use_host_bindless_atlas: bool,
 }
 
@@ -284,18 +331,39 @@ impl UiShaderDesc {
         self
     }
 
-    /// 声明 Uniform Buffer 参数块大小（字节，绑定于 `set = 0, binding = 0`）。
+    /// 声明 Uniform Buffer 参数块大小（字节，固定绑定于 `set = 0, binding = 0`）。
     #[must_use]
     pub const fn with_uniform_buffer(mut self, size_bytes: u32) -> Self {
         self.uniform_buffer_size = size_bytes;
         self
     }
 
-    /// 声明是否绑定宿主只读 Bindless 图集描述符集。
+    /// 声明是否绑定宿主只读 Bindless 图集描述符集（固定绑定于 `set = 1`）。
     #[must_use]
     pub const fn with_host_bindless_atlas(mut self, enabled: bool) -> Self {
         self.use_host_bindless_atlas = enabled;
         self
+    }
+
+    /// 返回当前着色器描述符对应的固定描述符集槽位规划。
+    #[must_use]
+    pub const fn descriptor_plan(&self) -> UiShaderDescriptorPlan {
+        let has_ubo_binding = self.uniform_buffer_size > 0;
+        let bind_host_bindless = self.use_host_bindless_atlas;
+        let needs_empty_set0_placeholder = !has_ubo_binding && bind_host_bindless;
+        let set_layout_count = if bind_host_bindless {
+            2
+        } else if has_ubo_binding {
+            1
+        } else {
+            0
+        };
+        UiShaderDescriptorPlan {
+            has_ubo_binding,
+            needs_empty_set0_placeholder,
+            bind_host_bindless,
+            set_layout_count,
+        }
     }
 
     /// 校验描述符中的入口点与参数布局约束。
@@ -326,15 +394,9 @@ impl UiShaderDesc {
     /// 校验参数块字节长度是否与当前着色器声明的 Push Constants / Uniform Buffer 布局兼容。
     ///
     /// # Errors
-    /// 当参数块超出声明容量时返回 [`UiShaderError::ParameterSizeMismatch`]。
+    /// 当参数块超出声明容量或 Push Constants 未按 4 字节对齐时返回 [`UiShaderError`]。
     pub fn validate_param_block(&self, params: &UiShaderParamBlock) -> Result<(), UiShaderError> {
-        let pc_cap = self.push_constant_size as usize;
-        if params.push_constants().len() > pc_cap {
-            return Err(UiShaderError::ParameterSizeMismatch {
-                expected: pc_cap,
-                actual: params.push_constants().len(),
-            });
-        }
+        validate_push_constant_payload(self.push_constant_size, params.push_constants())?;
         let ubo_cap = self.uniform_buffer_size as usize;
         if params.uniform_bytes().len() > ubo_cap {
             return Err(UiShaderError::ParameterSizeMismatch {
@@ -549,15 +611,37 @@ impl CustomUiShaderHook for StaticUiShaderHook {
     }
 }
 
-/// 自定义 UI Shader 管线与可选 Uniform Buffer 的 Vulkan 1.3 运行时资源。
+/// 指向 `HostVisible | HostCoherent` 帧级环形 UBO 显存的持久映射裸指针包装。
+#[derive(Copy, Clone, Debug)]
+struct MappedUboPtr(*mut u8);
+
+// SAFETY: 底层 Vulkan 持久映射内存在管线生命周期内固定有效，各在飞帧按互不相交的
+// `frame_slot * ubo_slot_stride` 切片写入，且在 `destroy` 释放显存前先 `unmap_memory`。
+unsafe impl Send for MappedUboPtr {}
+// SAFETY: 同上；写入路径仅触达宿主帧同步所保护的当前活跃 `frame_slot` 独占区间。
+unsafe impl Sync for MappedUboPtr {}
+
+impl MappedUboPtr {
+    const fn null() -> Self {
+        Self(std::ptr::null_mut())
+    }
+
+    fn is_null(self) -> bool {
+        self.0.is_null()
+    }
+}
+
+/// 自定义 UI Shader 管线与帧级环形 Uniform Buffer 的 Vulkan 1.3 运行时资源。
 #[derive(Debug)]
 pub struct CustomUiShaderPipeline {
     ubo_set_layout: vk::DescriptorSetLayout,
     ubo_pool: vk::DescriptorPool,
-    ubo_set: vk::DescriptorSet,
+    ubo_sets: Vec<vk::DescriptorSet>,
     ubo_buffer: vk::Buffer,
     ubo_memory: vk::DeviceMemory,
+    ubo_mapped: MappedUboPtr,
     ubo_capacity: u64,
+    ubo_slot_stride: u64,
     ubo_allocation_bytes: u64,
     pipeline_layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
@@ -578,10 +662,12 @@ impl CustomUiShaderPipeline {
         Self {
             ubo_set_layout: vk::DescriptorSetLayout::null(),
             ubo_pool: vk::DescriptorPool::null(),
-            ubo_set: vk::DescriptorSet::null(),
+            ubo_sets: Vec::new(),
             ubo_buffer: vk::Buffer::null(),
             ubo_memory: vk::DeviceMemory::null(),
+            ubo_mapped: MappedUboPtr::null(),
             ubo_capacity: 0,
+            ubo_slot_stride: 0,
             ubo_allocation_bytes: 0,
             pipeline_layout: vk::PipelineLayout::null(),
             pipeline: vk::Pipeline::null(),
@@ -590,10 +676,15 @@ impl CustomUiShaderPipeline {
         }
     }
 
-    /// 在受控设备上下文中根据 [`UiShaderDesc`] 编译 Vulkan 1.3 Dynamic Rendering 管线并分配可选 UBO。
+    /// 在受控设备上下文中根据 [`UiShaderDesc`] 编译 Vulkan 1.3 Dynamic Rendering 管线并分配帧级环形 UBO。
+    ///
+    /// * 当声明 `uniform_buffer_size > 0` 时，按 `dev.frames_in_flight.max(1)` 分配互不相交的
+    ///   持久映射 UBO 槽位（每槽位按 `minUniformBufferOffsetAlignment` 对齐）与独立 `DescriptorSet`；
+    /// * 当声明 `use_host_bindless_atlas == true` 时，强制要求 `dev.bindless_set_layout` 非空，
+    ///   且始终将其固定于 `set = 1`（无 UBO 时在 `set = 0` 放入空描述符集布局占位）。
     ///
     /// # Errors
-    /// 当描述符非法、SPIR-V 不可用、显存分配或管线编译失败时返回 [`GpuError`]。
+    /// 当描述符非法、缺失宿主 Bindless 布局、SPIR-V 不可用、显存分配或管线编译失败时返回 [`GpuError`]。
     pub fn build(
         dev: &ViewportDeviceContext<'_>,
         desc: &UiShaderDesc,
@@ -603,6 +694,13 @@ impl CustomUiShaderPipeline {
     ) -> Result<Self, GpuError> {
         desc.validate()
             .map_err(|e| GpuError::InvalidArgument(e.to_string()))?;
+
+        let plan = desc.descriptor_plan();
+        if plan.bind_host_bindless && dev.bindless_set_layout == vk::DescriptorSetLayout::null() {
+            return Err(GpuError::InvalidArgument(
+                UiShaderError::MissingHostBindlessAtlas.to_string(),
+            ));
+        }
 
         let entry_cstr = CString::new(desc.entry_point.as_str())
             .map_err(|e| GpuError::InvalidArgument(e.to_string()))?;
@@ -621,9 +719,22 @@ impl CustomUiShaderPipeline {
         out.use_host_bindless_atlas = desc.use_host_bindless_atlas;
 
         let build_result: Result<(), GpuError> = (|| {
-            // 1. 如声明了 Uniform Buffer，则创建 `set = 0, binding = 0` 布局、HostVisible 缓冲区与描述符集。
-            if desc.uniform_buffer_size > 0 {
+            // 1. 构建 `set = 0`：存在 UBO 时按 `frames_in_flight` 创建持久映射环形槽位与每帧描述符集；
+            //    无 UBO 但启用宿主 Bindless 时创建空布局占位，确保 Bindless 始终固定在 `set = 1`。
+            if plan.has_ubo_binding {
+                let slot_count = dev.frames_in_flight.max(1);
                 let ubo_size = u64::from(desc.uniform_buffer_size);
+                let min_align = dev
+                    .properties
+                    .limits
+                    .min_uniform_buffer_offset_alignment
+                    .max(1);
+                let slot_stride = align_ubo_slot_stride(ubo_size, min_align);
+                let total_ubo_size =
+                    slot_stride.checked_mul(slot_count as u64).ok_or_else(|| {
+                        GpuError::Allocation("UI shader UBO ring size overflow".into())
+                    })?;
+
                 let binding = [vk::DescriptorSetLayoutBinding::default()
                     .binding(0)
                     .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
@@ -636,11 +747,11 @@ impl CustomUiShaderPipeline {
                         None,
                     )?
                 };
-                // SAFETY: 创建 HostVisible 统一缓冲对象并绑定兼容内存类型。
+                // SAFETY: 创建覆盖全部在飞帧槽位的 HostVisible 环形统一缓冲区。
                 out.ubo_buffer = unsafe {
                     device.create_buffer(
                         &vk::BufferCreateInfo::default()
-                            .size(ubo_size)
+                            .size(total_ubo_size)
                             .usage(vk::BufferUsageFlags::UNIFORM_BUFFER)
                             .sharing_mode(vk::SharingMode::EXCLUSIVE),
                         None,
@@ -653,7 +764,7 @@ impl CustomUiShaderPipeline {
                     .ok_or_else(|| {
                         GpuError::Allocation("no host-visible memory for UI shader UBO".into())
                     })?;
-                // SAFETY: 内存类型已通过物理设备掩码校验。
+                // SAFETY: 内存类型已通过物理设备掩码校验，且 `HostVisible` 保证含 `HOST_COHERENT`。
                 out.ubo_memory = unsafe {
                     device.allocate_memory(
                         &vk::MemoryAllocateInfo::default()
@@ -666,73 +777,96 @@ impl CustomUiShaderPipeline {
                 unsafe {
                     device.bind_buffer_memory(out.ubo_buffer, out.ubo_memory, 0)?;
                 }
+                // SAFETY: `ubo_memory` 为 `HostVisible | HostCoherent`，持久映射在 `destroy` 释放前解除。
+                let mapped = unsafe {
+                    device.map_memory(
+                        out.ubo_memory,
+                        0,
+                        total_ubo_size,
+                        vk::MemoryMapFlags::empty(),
+                    )?
+                };
+                out.ubo_mapped = MappedUboPtr(mapped.cast::<u8>());
                 out.ubo_capacity = ubo_size;
+                out.ubo_slot_stride = slot_stride;
                 out.ubo_allocation_bytes = req.size;
 
                 let pool_sizes = [vk::DescriptorPoolSize::default()
                     .ty(vk::DescriptorType::UNIFORM_BUFFER)
-                    .descriptor_count(1)];
-                // SAFETY: 创建仅容纳单个 UBO 描述符集的专用池。
+                    .descriptor_count(slot_count as u32)];
+                // SAFETY: 创建容纳 `slot_count` 个在飞帧 UBO 描述符集的专用池。
                 out.ubo_pool = unsafe {
                     device.create_descriptor_pool(
                         &vk::DescriptorPoolCreateInfo::default()
-                            .max_sets(1)
+                            .max_sets(slot_count as u32)
                             .pool_sizes(&pool_sizes),
                         None,
                     )?
                 };
-                let layouts = [out.ubo_set_layout];
-                // SAFETY: 池容量为 1 且布局有效。
+                let alloc_layouts = vec![out.ubo_set_layout; slot_count];
+                // SAFETY: 池容量等于 `slot_count` 且所有布局均有效。
                 let sets = unsafe {
                     device.allocate_descriptor_sets(
                         &vk::DescriptorSetAllocateInfo::default()
                             .descriptor_pool(out.ubo_pool)
-                            .set_layouts(&layouts),
+                            .set_layouts(&alloc_layouts),
                     )?
                 };
-                out.ubo_set = sets[0];
-
-                let buf_info = [vk::DescriptorBufferInfo::default()
-                    .buffer(out.ubo_buffer)
-                    .offset(0)
-                    .range(ubo_size)];
-                let write = [vk::WriteDescriptorSet::default()
-                    .dst_set(out.ubo_set)
-                    .dst_binding(0)
-                    .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
-                    .buffer_info(&buf_info)];
-                // SAFETY: `ubo_set` 与 `ubo_buffer` 均有效且未被在飞命令引用。
-                unsafe {
-                    device.update_descriptor_sets(&write, &[]);
+                for (slot, &set) in sets.iter().enumerate() {
+                    let buf_info = [vk::DescriptorBufferInfo::default()
+                        .buffer(out.ubo_buffer)
+                        .offset((slot as u64) * slot_stride)
+                        .range(ubo_size)];
+                    let write = [vk::WriteDescriptorSet::default()
+                        .dst_set(set)
+                        .dst_binding(0)
+                        .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+                        .buffer_info(&buf_info)];
+                    // SAFETY: 每个槽位指向互不相交且按硬件对齐的 UBO 偏移区间，尚无在飞命令引用。
+                    unsafe {
+                        device.update_descriptor_sets(&write, &[]);
+                    }
                 }
+                out.ubo_sets = sets;
+            } else if plan.needs_empty_set0_placeholder {
+                // SAFETY: 创建 `set = 0` 空布局占位，保证宿主 Bindless 描述符集固定位于 `set = 1`。
+                out.ubo_set_layout = unsafe {
+                    device.create_descriptor_set_layout(
+                        &vk::DescriptorSetLayoutCreateInfo::default(),
+                        None,
+                    )?
+                };
             }
 
-            // 2. 组装 PipelineLayout（可选 UBO set + 可选宿主只读 Bindless set + 可选 Push Constants）。
-            let mut set_layouts = Vec::with_capacity(2);
-            if out.ubo_set_layout != vk::DescriptorSetLayout::null() {
-                set_layouts.push(out.ubo_set_layout);
+            // 2. 在栈上组装 PipelineLayout（固定 `set = 0` 为 UBO/占位、`set = 1` 为宿主 Bindless）。
+            let mut set_layouts = [vk::DescriptorSetLayout::null(); 2];
+            let mut set_layout_count = 0usize;
+            if plan.has_ubo_binding || plan.needs_empty_set0_placeholder {
+                set_layouts[set_layout_count] = out.ubo_set_layout;
+                set_layout_count += 1;
             }
-            if desc.use_host_bindless_atlas
-                && dev.bindless_set_layout != vk::DescriptorSetLayout::null()
-            {
-                set_layouts.push(dev.bindless_set_layout);
+            if plan.bind_host_bindless {
+                debug_assert_eq!(set_layout_count, UI_SHADER_BINDLESS_SET_INDEX as usize);
+                set_layouts[set_layout_count] = dev.bindless_set_layout;
+                set_layout_count += 1;
             }
+            debug_assert_eq!(set_layout_count, plan.set_layout_count);
+
+            let push_range_storage = [vk::PushConstantRange::default()
+                .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
+                .offset(0)
+                .size(desc.push_constant_size)];
             let push_ranges = if desc.push_constant_size > 0 {
-                vec![
-                    vk::PushConstantRange::default()
-                        .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
-                        .offset(0)
-                        .size(desc.push_constant_size),
-                ]
+                &push_range_storage[..]
             } else {
-                Vec::new()
+                &[]
             };
-            // SAFETY: 描述符集布局与 PushConstantRange 均合法有效。
+            // SAFETY: 描述符集布局切片与 PushConstantRange 均合法有效。
             out.pipeline_layout = unsafe {
                 device.create_pipeline_layout(
                     &vk::PipelineLayoutCreateInfo::default()
-                        .set_layouts(&set_layouts)
-                        .push_constant_ranges(&push_ranges),
+                        .set_layouts(&set_layouts[..set_layout_count])
+                        .push_constant_ranges(push_ranges),
                     None,
                 )?
             };
@@ -852,6 +986,20 @@ impl CustomUiShaderPipeline {
         self.ubo_allocation_bytes
     }
 
+    /// 返回已分配的帧级 UBO 槽位数量（未声明 UBO 时为 `0`）。
+    #[inline]
+    #[must_use]
+    pub fn ubo_slot_count(&self) -> usize {
+        self.ubo_sets.len()
+    }
+
+    /// 返回单个 UBO 槽位按硬件对齐后的字节步长（未声明 UBO 时为 `0`）。
+    #[inline]
+    #[must_use]
+    pub const fn ubo_slot_stride(&self) -> u64 {
+        self.ubo_slot_stride
+    }
+
     /// 判断 Vulkan 图形管线是否已就绪。
     #[inline]
     #[must_use]
@@ -859,40 +1007,85 @@ impl CustomUiShaderPipeline {
         self.pipeline != vk::Pipeline::null()
     }
 
-    /// 将 CPU 侧 Uniform 字节写入 HostVisible UBO（若未声明 UBO 或切片为空则无操作）。
-    pub fn write_uniforms(&self, device: &ash::Device, bytes: &[u8]) {
-        if self.ubo_memory == vk::DeviceMemory::null() || bytes.is_empty() {
-            return;
+    /// 将 CPU 侧 Uniform 字节写入指定 `frame_slot` 对应的持久映射 UBO 槽位。
+    ///
+    /// # Errors
+    /// 当传入非空 Uniform 数据但管线未分配 UBO、字节数超出声明容量，或 `frame_slot` 越界时返回 [`UiShaderError`]。
+    pub fn write_uniforms(&self, frame_slot: usize, bytes: &[u8]) -> Result<(), UiShaderError> {
+        if bytes.is_empty() {
+            return Ok(());
         }
-        let copy_len = bytes.len().min(self.ubo_capacity as usize);
-        if copy_len == 0 {
-            return;
+        if self.ubo_capacity == 0 || self.ubo_sets.is_empty() || self.ubo_mapped.is_null() {
+            return Err(UiShaderError::ParameterSizeMismatch {
+                expected: 0,
+                actual: bytes.len(),
+            });
         }
-        // SAFETY: `ubo_memory` 为 HostVisible 内存且 `copy_len <= ubo_capacity <= allocation_bytes`。
+        if bytes.len() > self.ubo_capacity as usize {
+            return Err(UiShaderError::ParameterSizeMismatch {
+                expected: self.ubo_capacity as usize,
+                actual: bytes.len(),
+            });
+        }
+        if frame_slot >= self.ubo_sets.len() {
+            return Err(UiShaderError::InvalidFrameSlot {
+                slot: frame_slot,
+                slot_count: self.ubo_sets.len(),
+            });
+        }
+        let byte_offset = (frame_slot as u64)
+            .checked_mul(self.ubo_slot_stride)
+            .and_then(|v| usize::try_from(v).ok())
+            .ok_or(UiShaderError::InvalidFrameSlot {
+                slot: frame_slot,
+                slot_count: self.ubo_sets.len(),
+            })?;
+        // SAFETY: `ubo_mapped` 指向已持久映射的 `HostVisible | HostCoherent` 显存，
+        // `frame_slot < ubo_sets.len()` 且 `bytes.len() <= ubo_capacity <= ubo_slot_stride`，
+        // 写入区间严格落在本帧独占槽位内。
         unsafe {
-            if let Ok(ptr) = device.map_memory(
-                self.ubo_memory,
-                0,
-                self.ubo_capacity,
-                vk::MemoryMapFlags::empty(),
-            ) {
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast::<u8>(), copy_len);
-                device.unmap_memory(self.ubo_memory);
-            }
+            std::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                self.ubo_mapped.0.add(byte_offset),
+                bytes.len(),
+            );
         }
+        Ok(())
     }
 
-    /// 在活跃 Dynamic Rendering Pass 内录制全屏三角形绘制并绑定参数。
+    /// 在活跃 Dynamic Rendering Pass 内录制全屏三角形绘制并绑定参数（热路径零堆分配）。
+    ///
+    /// # Errors
+    /// 当管线未就绪、Push Constants / Uniform 越界或未对齐、`frame_slot` 越界，或声明启用宿主
+    /// Bindless 图集但 `ctx.frame.bindless_set` 为空时返回 [`UiShaderError`]。
     pub fn record_fullscreen_draw(
         &self,
         ctx: &ViewportPassContext<'_>,
         push_constants: &[u8],
         uniform_bytes: &[u8],
-    ) {
-        if self.pipeline == vk::Pipeline::null() || ctx.extent.0 == 0 || ctx.extent.1 == 0 {
-            return;
+    ) -> Result<(), UiShaderError> {
+        if self.pipeline == vk::Pipeline::null() {
+            return Err(UiShaderError::PipelineNotReady);
         }
-        self.write_uniforms(ctx.device, uniform_bytes);
+        if ctx.extent.0 == 0 || ctx.extent.1 == 0 {
+            return Ok(());
+        }
+
+        validate_push_constant_payload(self.push_constant_size, push_constants)?;
+
+        if self.use_host_bindless_atlas && ctx.frame.bindless_set == vk::DescriptorSet::null() {
+            return Err(UiShaderError::MissingHostBindlessAtlas);
+        }
+
+        let has_ubo = self.ubo_capacity > 0;
+        if has_ubo && ctx.frame.frame_slot >= self.ubo_sets.len() {
+            return Err(UiShaderError::InvalidFrameSlot {
+                slot: ctx.frame.frame_slot,
+                slot_count: self.ubo_sets.len(),
+            });
+        }
+
+        self.write_uniforms(ctx.frame.frame_slot, uniform_bytes)?;
 
         let viewport = vk::Viewport {
             x: 0.0,
@@ -910,44 +1103,63 @@ impl CustomUiShaderPipeline {
             },
         };
 
-        let mut sets = Vec::with_capacity(2);
-        if self.ubo_set != vk::DescriptorSet::null() {
-            sets.push(self.ubo_set);
-        }
-        if self.use_host_bindless_atlas && ctx.frame.bindless_set != vk::DescriptorSet::null() {
-            sets.push(ctx.frame.bindless_set);
-        }
-
-        // SAFETY: `ctx.cmd` 处于活跃的 Dynamic Rendering Pass 内，所有绑定句柄均有效。
+        // SAFETY: `ctx.cmd` 处于活跃的 Dynamic Rendering Pass 内，所有绑定句柄与切片边界均已校验。
         unsafe {
             ctx.device
                 .cmd_bind_pipeline(ctx.cmd, vk::PipelineBindPoint::GRAPHICS, self.pipeline);
             ctx.device.cmd_set_viewport(ctx.cmd, 0, &[viewport]);
             ctx.device.cmd_set_scissor(ctx.cmd, 0, &[scissor]);
-            if !sets.is_empty() {
-                ctx.device.cmd_bind_descriptor_sets(
-                    ctx.cmd,
-                    vk::PipelineBindPoint::GRAPHICS,
-                    self.pipeline_layout,
-                    0,
-                    &sets,
-                    &[],
-                );
-            }
-            if self.push_constant_size > 0 && !push_constants.is_empty() {
-                let len = push_constants.len().min(self.push_constant_size as usize) & !3;
-                if len > 0 {
-                    ctx.device.cmd_push_constants(
+
+            match (has_ubo, self.use_host_bindless_atlas) {
+                (true, true) => {
+                    let sets = [self.ubo_sets[ctx.frame.frame_slot], ctx.frame.bindless_set];
+                    ctx.device.cmd_bind_descriptor_sets(
                         ctx.cmd,
+                        vk::PipelineBindPoint::GRAPHICS,
                         self.pipeline_layout,
-                        vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-                        0,
-                        &push_constants[..len],
+                        UI_SHADER_UBO_SET_INDEX,
+                        &sets,
+                        &[],
                     );
                 }
+                (true, false) => {
+                    let sets = [self.ubo_sets[ctx.frame.frame_slot]];
+                    ctx.device.cmd_bind_descriptor_sets(
+                        ctx.cmd,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        self.pipeline_layout,
+                        UI_SHADER_UBO_SET_INDEX,
+                        &sets,
+                        &[],
+                    );
+                }
+                (false, true) => {
+                    let sets = [ctx.frame.bindless_set];
+                    ctx.device.cmd_bind_descriptor_sets(
+                        ctx.cmd,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        self.pipeline_layout,
+                        UI_SHADER_BINDLESS_SET_INDEX,
+                        &sets,
+                        &[],
+                    );
+                }
+                (false, false) => {}
+            }
+
+            if !push_constants.is_empty() {
+                ctx.device.cmd_push_constants(
+                    ctx.cmd,
+                    self.pipeline_layout,
+                    vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                    0,
+                    push_constants,
+                );
             }
             ctx.device.cmd_draw(ctx.cmd, 3, 1, 0, 0);
         }
+
+        Ok(())
     }
 
     /// 确定性销毁全部 Vulkan 管线与 UBO 资源（幂等）。
@@ -965,11 +1177,15 @@ impl CustomUiShaderPipeline {
             if self.ubo_pool != vk::DescriptorPool::null() {
                 device.destroy_descriptor_pool(self.ubo_pool, None);
                 self.ubo_pool = vk::DescriptorPool::null();
-                self.ubo_set = vk::DescriptorSet::null();
             }
+            self.ubo_sets.clear();
             if self.ubo_buffer != vk::Buffer::null() {
                 device.destroy_buffer(self.ubo_buffer, None);
                 self.ubo_buffer = vk::Buffer::null();
+            }
+            if !self.ubo_mapped.is_null() && self.ubo_memory != vk::DeviceMemory::null() {
+                device.unmap_memory(self.ubo_memory);
+                self.ubo_mapped = MappedUboPtr::null();
             }
             if self.ubo_memory != vk::DeviceMemory::null() {
                 device.free_memory(self.ubo_memory, None);
@@ -981,6 +1197,7 @@ impl CustomUiShaderPipeline {
             }
         }
         self.ubo_capacity = 0;
+        self.ubo_slot_stride = 0;
         self.ubo_allocation_bytes = 0;
     }
 }
@@ -991,6 +1208,7 @@ pub struct CustomUiShaderPass {
     viewport_desc: ViewportRenderPassDesc,
     hook: Box<dyn CustomUiShaderHook>,
     pipeline: CustomUiShaderPipeline,
+    last_record_error: Option<UiShaderError>,
 }
 
 impl CustomUiShaderPass {
@@ -1010,6 +1228,7 @@ impl CustomUiShaderPass {
                 params,
             }),
             pipeline: CustomUiShaderPipeline::empty(),
+            last_record_error: None,
         }
     }
 
@@ -1023,6 +1242,7 @@ impl CustomUiShaderPass {
             viewport_desc,
             hook,
             pipeline: CustomUiShaderPipeline::empty(),
+            last_record_error: None,
         }
     }
 
@@ -1038,6 +1258,13 @@ impl CustomUiShaderPass {
     #[must_use]
     pub fn is_pipeline_ready(&self) -> bool {
         self.pipeline.is_ready()
+    }
+
+    /// 返回最近一次 `record_pass` 录制中捕获的参数或绑定错误（无错时返回 `None`）。
+    #[inline]
+    #[must_use]
+    pub fn last_record_error(&self) -> Option<&UiShaderError> {
+        self.last_record_error.as_ref()
     }
 }
 
@@ -1056,6 +1283,7 @@ impl CustomViewportPass for CustomUiShaderPass {
 
     fn on_attach(&mut self, dev: &ViewportDeviceContext<'_>) -> Result<(), GpuError> {
         self.pipeline.destroy(dev.device);
+        self.last_record_error = None;
         let color_format = self.viewport_desc.color_space.vk_format();
         let sample_count = self.viewport_desc.sample_count.vk_sample_count();
         self.pipeline = CustomUiShaderPipeline::build(
@@ -1070,6 +1298,7 @@ impl CustomViewportPass for CustomUiShaderPass {
 
     fn on_detach(&mut self, dev: &ViewportDeviceContext<'_>) {
         self.pipeline.destroy(dev.device);
+        self.last_record_error = None;
     }
 
     fn vram_bytes(&self) -> u64 {
@@ -1077,13 +1306,36 @@ impl CustomViewportPass for CustomUiShaderPass {
     }
 
     fn record_pass(&mut self, ctx: &ViewportPassContext<'_>) {
+        self.last_record_error = None;
         self.hook.prepare_frame(ctx.frame.frame_index);
-        self.pipeline.record_fullscreen_draw(
+        if let Err(err) = self.pipeline.record_fullscreen_draw(
             ctx,
             self.hook.push_constant_bytes(),
             self.hook.uniform_bytes(),
-        );
+        ) {
+            self.last_record_error = Some(err);
+        }
     }
+}
+
+/// 校验运行时 Push Constants 载荷字节长度与 4 字节对齐约束（禁止静默截断）。
+fn validate_push_constant_payload(declared_size: u32, payload: &[u8]) -> Result<(), UiShaderError> {
+    if payload.is_empty() {
+        return Ok(());
+    }
+    let cap = declared_size as usize;
+    if payload.len() > cap {
+        return Err(UiShaderError::ParameterSizeMismatch {
+            expected: cap,
+            actual: payload.len(),
+        });
+    }
+    if payload.len() % 4 != 0 {
+        return Err(UiShaderError::InvalidPushConstantSize {
+            size: payload.len() as u32,
+        });
+    }
+    Ok(())
 }
 
 /// 确定性 64 位 FNV-1a 哈希（用于 SPIR-V 字数组指纹计算）。
@@ -1210,5 +1462,98 @@ mod tests {
         assert_eq!(pass.debug_label(), Some("hud_shimmer"));
         assert!(!pass.is_pipeline_ready());
         assert_eq!(pass.vram_bytes(), 0);
+        assert!(pass.last_record_error().is_none());
+    }
+
+    #[test]
+    fn descriptor_plan_pins_bindless_to_set1_even_without_ubo() {
+        let frag = UiShaderSpirv::from_bytes(shader::live_motion_frag().spirv).expect("frag");
+
+        let none_plan = UiShaderDesc::new("none", frag.clone()).descriptor_plan();
+        assert_eq!(
+            none_plan,
+            UiShaderDescriptorPlan {
+                has_ubo_binding: false,
+                needs_empty_set0_placeholder: false,
+                bind_host_bindless: false,
+                set_layout_count: 0,
+            }
+        );
+
+        let ubo_only = UiShaderDesc::new("ubo_only", frag.clone())
+            .with_uniform_buffer(64)
+            .descriptor_plan();
+        assert_eq!(
+            ubo_only,
+            UiShaderDescriptorPlan {
+                has_ubo_binding: true,
+                needs_empty_set0_placeholder: false,
+                bind_host_bindless: false,
+                set_layout_count: 1,
+            }
+        );
+
+        // 无 UBO 但启用 Bindless：必须在 set = 0 放入空布局占位，确保 Bindless 仍位于 set = 1。
+        let bindless_only = UiShaderDesc::new("bindless_only", frag.clone())
+            .with_host_bindless_atlas(true)
+            .descriptor_plan();
+        assert_eq!(
+            bindless_only,
+            UiShaderDescriptorPlan {
+                has_ubo_binding: false,
+                needs_empty_set0_placeholder: true,
+                bind_host_bindless: true,
+                set_layout_count: 2,
+            }
+        );
+
+        let both = UiShaderDesc::new("both", frag)
+            .with_uniform_buffer(64)
+            .with_host_bindless_atlas(true)
+            .descriptor_plan();
+        assert_eq!(
+            both,
+            UiShaderDescriptorPlan {
+                has_ubo_binding: true,
+                needs_empty_set0_placeholder: false,
+                bind_host_bindless: true,
+                set_layout_count: 2,
+            }
+        );
+    }
+
+    #[test]
+    fn ubo_slot_stride_alignment_and_strict_payload_errors_are_enforced() {
+        assert_eq!(align_ubo_slot_stride(16, 256), 256);
+        assert_eq!(align_ubo_slot_stride(256, 256), 256);
+        assert_eq!(align_ubo_slot_stride(272, 256), 512);
+        assert_eq!(align_ubo_slot_stride(64, 64), 64);
+        assert_eq!(align_ubo_slot_stride(48, 0), 48);
+
+        // 空管线写入非空 UBO 数据应显式报错而非静默忽略。
+        let empty = CustomUiShaderPipeline::empty();
+        assert!(empty.write_uniforms(0, &[]).is_ok());
+        assert!(matches!(
+            empty.write_uniforms(0, &[1u8; 16]),
+            Err(UiShaderError::ParameterSizeMismatch {
+                expected: 0,
+                actual: 16
+            })
+        ));
+
+        // Push Constants 越界或非 4 字节对齐应显式报错，绝不静默截断。
+        assert!(validate_push_constant_payload(16, &[]).is_ok());
+        assert!(validate_push_constant_payload(16, &[0u8; 16]).is_ok());
+        assert!(matches!(
+            validate_push_constant_payload(16, &[0u8; 20]),
+            Err(UiShaderError::ParameterSizeMismatch {
+                expected: 16,
+                actual: 20
+            })
+        ));
+        assert!(matches!(
+            validate_push_constant_payload(16, &[0u8; 6]),
+            Err(UiShaderError::InvalidPushConstantSize { size: 6 })
+        ));
     }
 }
