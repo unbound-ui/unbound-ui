@@ -745,8 +745,36 @@ pub struct FocusVisualState {
     pub show_focus_ring: bool,
 }
 
+/// 为 `SmallVec<[ScopeId; 4]>` 提供零额外 crate feature 依赖的 `serde` 序列编解码适配。
+mod smallvec_scope_ids {
+    use serde::ser::SerializeSeq;
+    use serde::{Deserialize, Deserializer, Serializer};
+    use smallvec::SmallVec;
+
+    use super::ScopeId;
+
+    pub fn serialize<S>(scopes: &SmallVec<[ScopeId; 4]>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut seq = serializer.serialize_seq(Some(scopes.len()))?;
+        for scope in scopes {
+            seq.serialize_element(scope)?;
+        }
+        seq.end()
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<SmallVec<[ScopeId; 4]>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let items = Vec::<ScopeId>::deserialize(deserializer)?;
+        Ok(SmallVec::from_vec(items))
+    }
+}
+
 /// 零堆分配（常规嵌套深度 <= 4）焦点变更事件。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FocusChanged {
     /// 变更前的聚焦节点。
     pub from: Option<FocusId>,
@@ -755,8 +783,10 @@ pub struct FocusChanged {
     /// 触发本次变更的原因。
     pub cause: FocusCause,
     /// 焦点离开的作用域链（由内向外）。
+    #[serde(with = "smallvec_scope_ids")]
     pub left_scopes: SmallVec<[ScopeId; 4]>,
     /// 焦点进入的作用域链（由外向内）。
+    #[serde(with = "smallvec_scope_ids")]
     pub entered_scopes: SmallVec<[ScopeId; 4]>,
 }
 
@@ -852,7 +882,7 @@ pub enum ReturnFocusOutcome {
 }
 
 /// 退栈焦点记忆恢复执行报告（携带恢复路径分类与可选 [`FocusChanged`] 事件）。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReturnFocus {
     /// 已退栈的浮层作用域标识。
     pub overlay_scope: ScopeId,
@@ -863,7 +893,7 @@ pub struct ReturnFocus {
 }
 
 /// `F6` / `Shift+F6` 地标区域导航的处理结果。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum F6Result {
     /// 成功切换至另一地标区域内的聚焦节点。
     Moved(FocusChanged),
