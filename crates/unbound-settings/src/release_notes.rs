@@ -209,21 +209,38 @@ fn strip_html_tags(input: &str) -> String {
 }
 
 /// 校验外链 URL 是否允许保留：
-/// - 仅放行 `https://`；
-/// - 含 `/pull/`、`/issues/`、`/commit/`、`/compare/` 的仓库内部链接仅在匹配
-///   `allowed_release_repo` 时放行，否则剥离 URL。
+/// - 仅放行 `https://`，拒绝空白字符、控制字符、空主机与含 `@` userinfo 的 URL；
+/// - 含 `/pull/`、`/issues/`、`/commit/`、`/compare/` 的仓库内部链接仅在主机为
+///   `github.com` / `www.github.com` 且路径紧跟 `/{allowed_release_repo}/` 时放行，否则剥离 URL。
 fn is_url_allowed(url: &str, allowed_release_repo: Option<&str>) -> bool {
     let trimmed = url.trim();
-    if !trimmed.starts_with("https://") {
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return false;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    let is_repo_internal_link = lower.contains("/pull/")
-        || lower.contains("/issues/")
-        || lower.contains("/commit/")
-        || lower.contains("/compare/");
+    let Some(rest) = trimmed.strip_prefix("https://") else {
+        return false;
+    };
+    let (authority, path_and_query) = match rest.find(['/', '?', '#']) {
+        Some(idx) => rest.split_at_checked(idx).unwrap_or((rest, "")),
+        None => (rest, ""),
+    };
+    if authority.is_empty() || authority.starts_with(':') || authority.contains('@') {
+        return false;
+    }
+    let lower_path_and_query = path_and_query.to_ascii_lowercase();
+    let is_repo_internal_link = lower_path_and_query.contains("/pull/")
+        || lower_path_and_query.contains("/issues/")
+        || lower_path_and_query.contains("/commit/")
+        || lower_path_and_query.contains("/compare/");
     if !is_repo_internal_link {
         return true;
+    }
+    let host_only = authority
+        .split_once(':')
+        .map_or(authority, |(h, _)| h)
+        .to_ascii_lowercase();
+    if host_only != "github.com" && host_only != "www.github.com" {
+        return false;
     }
     let Some(repo) = allowed_release_repo
         .map(str::trim)
@@ -231,8 +248,12 @@ fn is_url_allowed(url: &str, allowed_release_repo: Option<&str>) -> bool {
     else {
         return false;
     };
-    let needle = format!("/{}/", repo.to_ascii_lowercase().trim_matches('/'));
-    lower.contains(&needle)
+    let path_only = lower_path_and_query
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(&lower_path_and_query);
+    let prefix = format!("/{}/", repo.to_ascii_lowercase().trim_matches('/'));
+    path_only.starts_with(&prefix)
 }
 
 /// 处理 Markdown 链接 `[label](url)`：放行合规链接保留纯文本，其余降级剥离 URL。
@@ -387,4 +408,39 @@ fn normalize_whitespace_and_tail(input: &str) -> String {
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_url_allowed;
+
+    #[test]
+    fn is_url_allowed_blocks_host_and_query_spoofing_and_controls() {
+        let repo = Some("unbound-ui/unbound-ui");
+        assert!(is_url_allowed(
+            "https://github.com/unbound-ui/unbound-ui/pull/2857",
+            repo
+        ));
+        assert!(is_url_allowed(
+            "https://www.github.com/unbound-ui/unbound-ui/commit/abc123",
+            repo
+        ));
+        assert!(!is_url_allowed(
+            "https://evil.example/unbound-ui/unbound-ui/pull/123",
+            repo
+        ));
+        assert!(!is_url_allowed(
+            "https://github.com/other/repo/pull/123?next=/unbound-ui/unbound-ui/",
+            repo
+        ));
+        assert!(!is_url_allowed(
+            "https://user@github.com/unbound-ui/unbound-ui/pull/123",
+            repo
+        ));
+        assert!(!is_url_allowed(
+            "https://github.com/unbound-ui/unbound-ui/pull/123\nInjected",
+            repo
+        ));
+        assert!(!is_url_allowed("https://", repo));
+    }
 }

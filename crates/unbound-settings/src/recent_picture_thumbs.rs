@@ -191,11 +191,20 @@ impl RecentPictureThumbnailCache {
 }
 
 fn load_thumbnail_png_from_disk(path: &str) -> Result<Vec<u8>, ()> {
-    let meta = std::fs::metadata(path).map_err(|_| ())?;
+    use std::io::Read;
+
+    let file = std::fs::File::open(path).map_err(|_| ())?;
+    let meta = file.metadata().map_err(|_| ())?;
     if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_THUMBNAIL_SOURCE_BYTES {
         return Err(());
     }
-    let bytes = std::fs::read(path).map_err(|_| ())?;
+    let mut bytes = Vec::with_capacity(meta.len().min(MAX_THUMBNAIL_SOURCE_BYTES) as usize);
+    file.take(MAX_THUMBNAIL_SOURCE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ())?;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_THUMBNAIL_SOURCE_BYTES {
+        return Err(());
+    }
     decode_and_resize_thumbnail_png(&bytes, RECENT_PICTURE_THUMB_MAX_DIM).map_err(|_| ())
 }
 
@@ -239,5 +248,24 @@ mod tests {
         cache.prune_to(&["b.png".to_owned()]);
         assert!(!cache.is_cached_missing("a.png"));
         assert!(cache.is_cached_missing("b.png"));
+    }
+
+    #[test]
+    fn load_thumbnail_rejects_oversized_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "unbound_thumb_oversize_test_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let file_path = dir.join("too_big.png");
+        let f = std::fs::File::create(&file_path).expect("create temp file");
+        f.set_len(MAX_THUMBNAIL_SOURCE_BYTES + 1)
+            .expect("extend temp file");
+        drop(f);
+
+        let path_str = file_path.to_str().expect("utf-8 temp path");
+        assert!(load_thumbnail_png_from_disk(path_str).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

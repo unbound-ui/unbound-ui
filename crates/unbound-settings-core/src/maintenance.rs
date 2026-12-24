@@ -539,6 +539,9 @@ pub struct ResetExecutionReport {
     pub outcomes: Vec<ResetTargetOutcome>,
 }
 
+/// 维护报告与待执行重置计划 JSON 反序列化体积上限（256 KiB），防止超大输入导致过度分配。
+pub const MAX_MAINTENANCE_JSON_BYTES: usize = 256 * 1024;
+
 impl ResetExecutionReport {
     /// 创建空报告。
     #[must_use]
@@ -610,6 +613,11 @@ impl ResetExecutionReport {
 
     /// 从 JSON 字符串反序列化。
     pub fn from_json_str(json: &str) -> Result<Self, serde_json::Error> {
+        if json.len() > MAX_MAINTENANCE_JSON_BYTES {
+            return Err(serde::de::Error::custom(format!(
+                "maintenance report JSON exceeds maximum size of {MAX_MAINTENANCE_JSON_BYTES} bytes"
+            )));
+        }
         serde_json::from_str(json)
     }
 }
@@ -750,6 +758,11 @@ impl PendingResetPlan {
 
     /// 从 JSON 字符串反序列化并执行严格契约校验。
     pub fn from_json_str(json: &str) -> Result<Self, PendingResetPlanError> {
+        if json.len() > MAX_MAINTENANCE_JSON_BYTES {
+            return Err(PendingResetPlanError::Json(format!(
+                "pending reset plan JSON exceeds maximum size of {MAX_MAINTENANCE_JSON_BYTES} bytes"
+            )));
+        }
         let plan: Self =
             serde_json::from_str(json).map_err(|e| PendingResetPlanError::Json(e.to_string()))?;
         plan.validate()?;
@@ -1123,6 +1136,18 @@ mod tests {
                 "zh-TW description must not silently reuse zh-CN for {}",
                 target.id
             );
+        }
+    }
+
+    #[test]
+    fn from_json_str_rejects_oversized_payloads() {
+        let oversized = " ".repeat(MAX_MAINTENANCE_JSON_BYTES + 1);
+        assert!(ResetExecutionReport::from_json_str(&oversized).is_err());
+        match PendingResetPlan::from_json_str(&oversized) {
+            Err(PendingResetPlanError::Json(msg)) => {
+                assert!(msg.contains("maximum size"), "unexpected msg: {msg}");
+            }
+            other => panic!("expected Json size-limit error, got {other:?}"),
         }
     }
 }
