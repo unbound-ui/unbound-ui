@@ -2184,49 +2184,100 @@ impl ViewBuilder<'_> {
                 drawer.container(
                     header_key,
                     RawNodeDesc::container()
-                        .row()
-                        .align(unbound_abi::Align::Center)
-                        .gap(8.0)
+                        .column()
+                        .gap(6.0)
                         .width(Dim::percent(100.0)),
                     |header| {
-                        let title_text = if unread_count > 0 {
-                            copy.fmt_notice_host_drawer_title_unread(unread_count, &drawer_title)
-                        } else {
-                            drawer_title.clone()
-                        };
-                        header.text(
-                            mix_key(key, 0x4E48_5449_544C_0002),
-                            title_text,
-                            notice_text_style(15.0, 600),
+                        header.container(
+                            mix_key(key, 0x4E48_4844_5200_000D),
+                            RawNodeDesc::container()
+                                .row()
+                                .align(unbound_abi::Align::Center)
+                                .gap(8.0)
+                                .width(Dim::percent(100.0)),
+                            |title_row| {
+                                let title_text = if unread_count > 0 {
+                                    copy.fmt_notice_host_drawer_title_unread(
+                                        unread_count,
+                                        &drawer_title,
+                                    )
+                                } else {
+                                    drawer_title.clone()
+                                };
+                                let mut title_slot_desc = RawNodeDesc::container()
+                                    .flex_grow(1.0)
+                                    .flags(NodeFlags::CLIP);
+                                title_slot_desc.min_width = Dim::px(0.0);
+                                title_row.container(
+                                    mix_key(key, 0x4E48_5449_544C_000E),
+                                    title_slot_desc,
+                                    |title_slot| {
+                                        title_slot.text(
+                                            mix_key(key, 0x4E48_5449_544C_0002),
+                                            title_text,
+                                            notice_text_style(15.0, 600),
+                                        );
+                                    },
+                                );
+                                let close_label =
+                                    BuiltinWidgetLabels::for_locale(title_row.ctx.locale).close;
+                                let mut close_desc = RawNodeDesc::container();
+                                close_desc.flex_shrink = 0.0;
+                                title_row.add_with_layout(
+                                    notice_host_history_close_key(key),
+                                    close_desc,
+                                    NoticeHostDrawerCloseButtonWidget::new(close_label),
+                                );
+                            },
                         );
-                        header.add(
-                            notice_host_history_mark_all_key(key),
-                            NoticeHostDrawerButtonWidget::subtle(copy.notice_host_mark_all_read),
+                        header.container(
+                            mix_key(key, 0x4E48_4844_5200_000F),
+                            RawNodeDesc::container()
+                                .row()
+                                .align(unbound_abi::Align::Center)
+                                .gap(6.0)
+                                .width(Dim::percent(100.0)),
+                            |actions_row| {
+                                actions_row.add(
+                                    notice_host_history_mark_all_key(key),
+                                    NoticeHostDrawerButtonWidget::subtle(
+                                        copy.notice_host_mark_all_read,
+                                    ),
+                                );
+                                if !clear_confirm_pending {
+                                    actions_row.add(
+                                        notice_host_history_clear_key(key),
+                                        NoticeHostDrawerButtonWidget::subtle(
+                                            copy.notice_host_clear_all,
+                                        ),
+                                    );
+                                }
+                            },
                         );
                         if clear_confirm_pending {
-                            header.add(
-                                notice_host_history_clear_cancel_key(key),
-                                NoticeHostDrawerButtonWidget::secondary(
-                                    copy.notice_host_clear_cancel,
-                                ),
-                            );
-                            header.add(
-                                notice_host_history_clear_confirm_key(key),
-                                NoticeHostDrawerButtonWidget::secondary(
-                                    copy.notice_host_clear_confirm,
-                                ),
-                            );
-                        } else {
-                            header.add(
-                                notice_host_history_clear_key(key),
-                                NoticeHostDrawerButtonWidget::subtle(copy.notice_host_clear_all),
+                            header.container(
+                                mix_key(key, 0x4E48_4844_5200_0010),
+                                RawNodeDesc::container()
+                                    .row()
+                                    .align(unbound_abi::Align::Center)
+                                    .gap(6.0)
+                                    .width(Dim::percent(100.0)),
+                                |confirm_row| {
+                                    confirm_row.add(
+                                        notice_host_history_clear_cancel_key(key),
+                                        NoticeHostDrawerButtonWidget::secondary(
+                                            copy.notice_host_clear_cancel,
+                                        ),
+                                    );
+                                    confirm_row.add(
+                                        notice_host_history_clear_confirm_key(key),
+                                        NoticeHostDrawerButtonWidget::secondary(
+                                            copy.notice_host_clear_confirm,
+                                        ),
+                                    );
+                                },
                             );
                         }
-                        let close_label = BuiltinWidgetLabels::for_locale(header.ctx.locale).close;
-                        header.add(
-                            notice_host_history_close_key(key),
-                            NoticeHostDrawerCloseButtonWidget::new(close_label),
-                        );
                     },
                 );
 
