@@ -19,6 +19,7 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use core::ffi::c_void;
+use core::fmt::Write as _;
 use core::sync::atomic::{AtomicPtr, Ordering};
 use std::alloc::{GlobalAlloc, Layout, System};
 
@@ -211,6 +212,10 @@ const FIELD_ROWS: u16 = 3;
 const EMPTY_COLLECTION: &[u8] = &[0];
 /// 空行列表：`encode_list` 头部为 `u32` 零值。
 const EMPTY_ROWS: &[u8] = &[0, 0, 0, 0];
+/// 跨 ABI 导入迁移负载的字节上限（64 MiB），防止损坏或恶意大快照触发 OOM。
+const MAX_MIGRATION_BYTES: usize = 64 * 1024 * 1024;
+/// 业务状态允许保留的最大行数上限，防止无界增长耗尽内存。
+const MAX_ROWS: usize = 100_000;
 
 /// 状态的新形态。旧负载中缺失的字段取默认值；缺失 `count` 将返回 host 可见的错误。
 ///
@@ -239,17 +244,23 @@ const ROW_FIELDS: &[FieldSpec] = &[
 /// # Errors
 /// 透传无法序列化的字段错误。
 pub fn encode_rows(rows: &[Row]) -> Result<Vec<u8>, MigrationError> {
+    let mut label_buf = Vec::new();
+    let mut tags_buf = Vec::new();
     encode_list(rows, |row| {
-        let label = postcard::to_allocvec(&row.label).map_err(|_| MigrationError::FieldTooLarge)?;
-        let done = postcard::to_allocvec(&row.done).map_err(|_| MigrationError::FieldTooLarge)?;
-        let priority =
-            postcard::to_allocvec(&row.priority).map_err(|_| MigrationError::FieldTooLarge)?;
-        let tags = postcard::to_allocvec(&row.tags).map_err(|_| MigrationError::FieldTooLarge)?;
+        label_buf.clear();
+        label_buf = postcard::to_extend(&row.label, core::mem::take(&mut label_buf))
+            .map_err(|_| MigrationError::FieldTooLarge)?;
+        // `bool` 与 `u8` 的 postcard 编码恒为单字节，直接在栈上编码避免堆分配。
+        let done = [u8::from(row.done)];
+        let priority = [row.priority];
+        tags_buf.clear();
+        tags_buf = postcard::to_extend(&row.tags, core::mem::take(&mut tags_buf))
+            .map_err(|_| MigrationError::FieldTooLarge)?;
         encode(&[
-            Field::new(ROW_LABEL, &label),
+            Field::new(ROW_LABEL, &label_buf),
             Field::new(ROW_DONE, &done),
             Field::new(ROW_PRIORITY, &priority),
-            Field::new(ROW_TAGS, &tags),
+            Field::new(ROW_TAGS, &tags_buf),
         ])
     })
 }
@@ -271,6 +282,15 @@ pub fn decode_rows(bytes: &[u8]) -> Result<Vec<Row>, MigrationError> {
     })
 }
 
+/// 严格按精确边界解码 `postcard` 字段，拒绝合法值之后的尾随垃圾字节。
+fn decode_exact<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, MigrationError> {
+    let (value, rest) = postcard::take_from_bytes(bytes).map_err(|_| MigrationError::Truncated)?;
+    if !rest.is_empty() {
+        return Err(MigrationError::TrailingBytes);
+    }
+    Ok(value)
+}
+
 fn row_field<T: serde::de::DeserializeOwned>(
     fields: &[MigratedField<'_>],
     id: u16,
@@ -279,7 +299,7 @@ fn row_field<T: serde::de::DeserializeOwned>(
         .iter()
         .find(|field| field.id == id)
         .ok_or(MigrationError::MissingField(id))?;
-    postcard::from_bytes(&field.bytes).map_err(|_| MigrationError::Truncated)
+    decode_exact(&field.bytes)
 }
 
 // ---------------------------------------------------------------------------
@@ -287,6 +307,10 @@ fn row_field<T: serde::de::DeserializeOwned>(
 // ---------------------------------------------------------------------------
 
 unsafe extern "C" fn on_load(alloc: *const HostAllocatorVTable) {
+    // 忽略空指针，防止在已安装 host 分配器后意外切回 System 导致跨堆释放损坏。
+    if alloc.is_null() {
+        return;
+    }
     HOST_ALLOC.store(alloc.cast_mut(), Ordering::Release);
 }
 
@@ -321,9 +345,10 @@ unsafe extern "C" fn migrate_export(state: GuestState, out: *mut ByteBuffer) {
     let state = unsafe { &*state.cast::<State>() };
     let out = unsafe { &mut *out };
     // 每个字段独立编码，以便新增字段时无需重排旧字段的字节。
-    //
+    // `i64` 的 postcard varint 编码最多占 10 字节，在栈上编码避免堆分配。
+    let mut count_buf = [0u8; 16];
     let (Ok(count), Ok(title), Ok(rows)) = (
-        postcard::to_allocvec(&state.count),
+        postcard::to_slice(&state.count, &mut count_buf),
         postcard::to_allocvec(&state.title),
         encode_rows(&state.rows),
     ) else {
@@ -331,7 +356,7 @@ unsafe extern "C" fn migrate_export(state: GuestState, out: *mut ByteBuffer) {
         return;
     };
     let envelope = unbound_abi::migration::encode(&[
-        Field::new(FIELD_COUNT, &count),
+        Field::new(FIELD_COUNT, count),
         Field::new(FIELD_TITLE, &title),
         Field::new(FIELD_ROWS, &rows),
     ]);
@@ -349,7 +374,10 @@ unsafe extern "C" fn migrate_import(ptr: *const u8, len: usize) -> GuestState {
         // SAFETY: `init_state` 仅执行分配。
         return unsafe { init_state() };
     }
-    // SAFETY: host 传入的正是 `migrate_export` 填充的缓冲区。
+    if len > MAX_MIGRATION_BYTES || len > isize::MAX as usize {
+        return core::ptr::null_mut();
+    }
+    // SAFETY: host 传入的正是 `migrate_export` 填充的缓冲区，且上方已限制长度上限。
     let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
     // 解码失败必须*可见*：返回空指针时 host 会回退到全新状态，
     // 这比静默返回空种子假装迁移成功要好得多。
@@ -358,13 +386,12 @@ unsafe extern "C" fn migrate_import(ptr: *const u8, len: usize) -> GuestState {
         return core::ptr::null_mut();
     };
     let decode = |id: u16| fields.iter().find(|field| field.id == id);
-    let Some(count) =
-        decode(FIELD_COUNT).and_then(|field| postcard::from_bytes::<i64>(&field.bytes).ok())
+    let Some(count) = decode(FIELD_COUNT).and_then(|field| decode_exact::<i64>(&field.bytes).ok())
     else {
         return core::ptr::null_mut();
     };
     let Some(title) =
-        decode(FIELD_TITLE).and_then(|field| postcard::from_bytes::<String>(&field.bytes).ok())
+        decode(FIELD_TITLE).and_then(|field| decode_exact::<String>(&field.bytes).ok())
     else {
         return core::ptr::null_mut();
     };
@@ -381,13 +408,22 @@ unsafe extern "C" fn migrate_import(ptr: *const u8, len: usize) -> GuestState {
 /// 并报告所需大小，以便 host 分配更大缓冲区后重试。
 ///
 fn write_bytes(out: &mut ByteBuffer, bytes: &[u8]) {
-    let needed = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
-    if out.capacity < needed || out.ptr.is_null() {
+    let Ok(needed) = u32::try_from(bytes.len()) else {
+        // 超过 `u32::MAX` 无法跨 ABI 表示，报告 0 避免 host 误分配或越界拷贝。
+        out.len = 0;
+        return;
+    };
+    if out.ptr.is_null() {
+        // 畸形描述符（非零容量却带空指针）直接拒绝；容量为 0 时按两段式协商回报所需字节数。
+        out.len = if out.capacity == 0 { needed } else { 0 };
+        return;
+    }
+    if out.capacity < needed {
         // 空间不足：报告 host 需要提供的大小。
         out.len = needed;
         return;
     }
-    // SAFETY: host 保证在 `ptr` 处有 `capacity` 字节可写。
+    // SAFETY: 已确认 `out.ptr` 非空且 `out.capacity >= needed == bytes.len()`。
     unsafe {
         core::ptr::copy_nonoverlapping(bytes.as_ptr(), out.ptr, bytes.len());
     }
@@ -403,7 +439,10 @@ unsafe extern "C" fn reduce(state: GuestState, action: *const RawAction) {
     let action = unsafe { &*action };
     match action.kind() {
         ActionKind::Press => {
-            state.count += 1;
+            if state.rows.len() >= MAX_ROWS {
+                return;
+            }
+            state.count = state.count.saturating_add(1);
             state.rows.push(Row {
                 label: format!("item {}", state.count),
                 done: false,
@@ -413,11 +452,13 @@ unsafe extern "C" fn reduce(state: GuestState, action: *const RawAction) {
         }
         ActionKind::Undo => {
             if state.rows.pop().is_some() {
-                state.count -= 1;
+                state.count = state.count.saturating_sub(1);
             }
         }
         ActionKind::Custom => {
-            let index = action.payload[0] as usize;
+            let Ok(index) = usize::try_from(action.payload[0]) else {
+                return;
+            };
             if let Some(row) = state.rows.get_mut(index) {
                 row.done = !row.done;
             }
@@ -435,30 +476,58 @@ unsafe extern "C" fn build_view(state: GuestState, ctx: *mut HostRenderContext) 
     if state.is_null() || ctx.is_null() {
         return;
     }
-    // SAFETY: host 传入其拥有的状态及本次调用有效的上下文。
-    let state = unsafe { &*state.cast::<State>() };
+    // SAFETY: 先通过原始指针读取头部的 `abi_version` 与 `struct_size`，
+    // 防止旧 host 传入更小结构体时直接解引用完整 `HostRenderContext` 引发越界读取。
+    let abi_version = unsafe { core::ptr::addr_of!((*ctx).abi_version).read() };
+    let struct_size = unsafe { core::ptr::addr_of!((*ctx).struct_size).read() };
+    if abi_version != ABI_VERSION
+        || (struct_size as usize) < core::mem::size_of::<HostRenderContext>()
+    {
+        return;
+    }
+    // SAFETY: 上方已确认 ABI 版本与结构体大小满足当前定义，且 `state`/`ctx` 均非空。
     let ctx = unsafe { &*ctx };
+    if !ctx.is_connected() {
+        return;
+    }
+    let state = unsafe { &*state.cast::<State>() };
 
     let root_desc = RawNodeDesc::text().size(720.0, 480.0).row();
     let root = unsafe { ctx.push(RawNodeId(NO_NODE), &root_desc) };
+    if root.0 == NO_NODE {
+        return;
+    }
 
-    let title = format!("{} — {} items", state.title, state.rows.len());
+    // 复用单个临时文本缓冲区，将每帧视图构建的堆分配从 `1 + N` 降至最多 1 次。
+    let mut scratch = String::with_capacity(state.title.len().saturating_add(32));
+    let _ = write!(&mut scratch, "{} — {} items", state.title, state.rows.len());
     let title_desc = RawNodeDesc::text().size(720.0, 32.0);
     let title_node = unsafe { ctx.push(root, &title_desc) };
-    unsafe { ctx.text(title_node, title.as_ptr(), title.len()) };
+    if title_node.0 != NO_NODE {
+        unsafe { ctx.text(title_node, scratch.as_ptr(), scratch.len()) };
+    }
 
     for (index, row) in state.rows.iter().enumerate() {
+        let Ok(row_index) = u64::try_from(index) else {
+            continue;
+        };
         let desc = RawNodeDesc::text().size(720.0, 24.0);
         let node = unsafe { ctx.push(root, &desc) };
-        let marker = if row.done { "[x]" } else { "[ ]" };
-        let label = format!("{marker} {}", row.label);
-        unsafe { ctx.text(node, label.as_ptr(), label.len()) };
+        if node.0 == NO_NODE {
+            continue;
+        }
+        let marker = if row.done { "[x] " } else { "[ ] " };
+        scratch.clear();
+        scratch.reserve(marker.len().saturating_add(row.label.len()));
+        scratch.push_str(marker);
+        scratch.push_str(&row.label);
+        unsafe { ctx.text(node, scratch.as_ptr(), scratch.len()) };
         ctx.bind(
             node,
             RawAction {
                 kind: ActionKind::Custom as u32,
                 target: node.0,
-                payload: [index as u64, 0, 0],
+                payload: [row_index, 0, 0],
                 timestamp_us: 0,
             },
         );
@@ -502,4 +571,237 @@ pub extern "C" fn unbound_guest_entry() -> *const GuestPluginVTable {
 #[must_use]
 pub fn vtable() -> GuestPluginVTable {
     VTABLE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_bytes_handles_sizing_malformed_and_valid_buffers() {
+        let payload = b"hello-abi";
+
+        // 两段式协商：空指针且容量为 0 时回报所需字节数。
+        let mut probe = ByteBuffer {
+            ptr: core::ptr::null_mut(),
+            capacity: 0,
+            len: 0,
+        };
+        write_bytes(&mut probe, payload);
+        assert_eq!(probe.len as usize, payload.len());
+
+        // 畸形描述符：非零容量却带空指针时直接拒绝，回报 0 字节。
+        let mut malformed = ByteBuffer {
+            ptr: core::ptr::null_mut(),
+            capacity: 64,
+            len: 5,
+        };
+        write_bytes(&mut malformed, payload);
+        assert_eq!(malformed.len, 0);
+
+        // 容量不足时不写入目标缓冲区，仅回报所需大小。
+        let mut small_storage = [0xAAu8; 4];
+        let mut small = ByteBuffer {
+            ptr: small_storage.as_mut_ptr(),
+            capacity: 4,
+            len: 0,
+        };
+        write_bytes(&mut small, payload);
+        assert_eq!(small.len as usize, payload.len());
+        assert_eq!(small_storage, [0xAAu8; 4]);
+
+        // 合法缓冲区完整写入。
+        let mut storage = [0u8; 16];
+        let mut ok = ByteBuffer {
+            ptr: storage.as_mut_ptr(),
+            capacity: 16,
+            len: 0,
+        };
+        write_bytes(&mut ok, payload);
+        assert_eq!(ok.len as usize, payload.len());
+        assert_eq!(&storage[..payload.len()], payload);
+    }
+
+    #[test]
+    fn encode_rows_matches_postcard_and_rejects_trailing_bytes() {
+        let rows = vec![
+            Row {
+                label: "alpha".to_owned(),
+                done: false,
+                priority: 0,
+                tags: Vec::new(),
+            },
+            Row {
+                label: "beta-123".to_owned(),
+                done: true,
+                priority: u8::MAX,
+                tags: vec!["one".to_owned(), "two".to_owned()],
+            },
+        ];
+        let encoded = encode_rows(&rows).expect("rows encode cleanly");
+        let decoded = decode_rows(&encoded).expect("rows decode cleanly");
+        assert_eq!(decoded, rows);
+
+        // 单行字段追加尾随垃圾字节时必须拒绝解码。
+        let mut bad_label = postcard::to_allocvec(&"bad").expect("encode label");
+        bad_label.push(0xFF);
+        let done = [0u8];
+        let bad_row_envelope = encode(&[
+            Field::new(ROW_LABEL, &bad_label),
+            Field::new(ROW_DONE, &done),
+        ])
+        .expect("encode bad row");
+        let bad_list =
+            encode_list(&[bad_row_envelope], |raw| Ok(raw.clone())).expect("encode list");
+        assert_eq!(decode_rows(&bad_list), Err(MigrationError::TrailingBytes));
+    }
+
+    #[test]
+    fn migrate_import_rejects_oversized_and_trailing_byte_payloads() {
+        let dummy = [0u8; 4];
+        // 超出最大迁移负载或 `isize::MAX` 的长度必须返回空指针而非 UB。
+        let oversized = unsafe { migrate_import(dummy.as_ptr(), MAX_MIGRATION_BYTES + 1) };
+        assert!(oversized.is_null());
+        let max_len = unsafe { migrate_import(dummy.as_ptr(), usize::MAX) };
+        assert!(max_len.is_null());
+
+        // 字段带尾随多余字节的快照必须拒绝导入。
+        let mut bad_count = postcard::to_allocvec(&42i64).expect("encode count");
+        bad_count.push(0x01);
+        let title = postcard::to_allocvec(&"demo").expect("encode title");
+        let envelope = encode(&[
+            Field::new(FIELD_COUNT, &bad_count),
+            Field::new(FIELD_TITLE, &title),
+            Field::new(FIELD_ROWS, EMPTY_ROWS),
+        ])
+        .expect("encode envelope");
+        let imported = unsafe { migrate_import(envelope.as_ptr(), envelope.len()) };
+        assert!(imported.is_null());
+    }
+
+    #[test]
+    fn reduce_saturates_count_and_ignores_oob_custom_index() {
+        let state = Box::into_raw(Box::new(State {
+            count: i64::MAX,
+            title: "sat".to_owned(),
+            rows: Vec::new(),
+        }))
+        .cast::<c_void>();
+
+        let press = RawAction {
+            kind: ActionKind::Press as u32,
+            target: 0,
+            payload: [0; 3],
+            timestamp_us: 0,
+        };
+        unsafe { reduce(state, &press) };
+        let st = unsafe { &mut *state.cast::<State>() };
+        assert_eq!(st.count, i64::MAX);
+        assert_eq!(st.rows.len(), 1);
+
+        // 下界饱和：从 i64::MIN 撤销不得发生下溢 panic。
+        st.count = i64::MIN;
+        let undo = RawAction {
+            kind: ActionKind::Undo as u32,
+            target: 0,
+            payload: [0; 3],
+            timestamp_us: 0,
+        };
+        unsafe { reduce(state, &undo) };
+        assert_eq!(st.count, i64::MIN);
+        assert!(st.rows.is_empty());
+
+        // 越界自定义索引应被静默忽略。
+        st.rows.push(Row {
+            label: "first".to_owned(),
+            done: false,
+            priority: 0,
+            tags: Vec::new(),
+        });
+        let bad_custom = RawAction {
+            kind: ActionKind::Custom as u32,
+            target: 0,
+            payload: [u64::MAX, 0, 0],
+            timestamp_us: 0,
+        };
+        unsafe { reduce(state, &bad_custom) };
+        assert!(!st.rows[0].done);
+
+        unsafe { drop_state(state) };
+    }
+
+    #[test]
+    fn build_view_rejects_disconnected_or_incompatible_context() {
+        use core::sync::atomic::AtomicUsize;
+
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn count_push(
+            _ctx: *mut c_void,
+            _parent: RawNodeId,
+            _desc: *const RawNodeDesc,
+        ) -> RawNodeId {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            RawNodeId(NO_NODE)
+        }
+        unsafe extern "C" fn count_text(
+            _ctx: *mut c_void,
+            _node: RawNodeId,
+            _ptr: *const u8,
+            _len: usize,
+        ) {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+        }
+        unsafe extern "C" fn count_bind(_ctx: *mut c_void, _node: RawNodeId, _action: RawAction) {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+        }
+        unsafe extern "C" fn count_finish(_ctx: *mut c_void, _root: RawNodeId) {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+        }
+
+        let state = unsafe { init_state() };
+        let mut dummy = 0u8;
+
+        // ABI 版本不匹配时不得触发任何回调。
+        CALLS.store(0, Ordering::Relaxed);
+        let mut bad_abi = HostRenderContext {
+            abi_version: ABI_VERSION + 1,
+            struct_size: core::mem::size_of::<HostRenderContext>() as u32,
+            state_generation: 0,
+            ctx: core::ptr::addr_of_mut!(dummy).cast::<c_void>(),
+            push_node: count_push,
+            set_text: count_text,
+            bind_action: count_bind,
+            finish: count_finish,
+        };
+        unsafe { build_view(state, &mut bad_abi) };
+        assert_eq!(CALLS.load(Ordering::Relaxed), 0);
+
+        // `struct_size` 过小时不得触发任何回调。
+        let mut small_ctx = HostRenderContext {
+            abi_version: ABI_VERSION,
+            struct_size: 8,
+            ..bad_abi
+        };
+        unsafe { build_view(state, &mut small_ctx) };
+        assert_eq!(CALLS.load(Ordering::Relaxed), 0);
+
+        // `push_node` 返回 `NO_NODE` 时应立即终止，不调用 `set_text`/`finish`。
+        let mut reject_root = HostRenderContext {
+            abi_version: ABI_VERSION,
+            struct_size: core::mem::size_of::<HostRenderContext>() as u32,
+            ..bad_abi
+        };
+        unsafe { build_view(state, &mut reject_root) };
+        assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+
+        unsafe { drop_state(state) };
+    }
+
+    #[test]
+    fn on_load_ignores_null_allocator_vtable() {
+        let before = HOST_ALLOC.load(Ordering::Acquire);
+        unsafe { on_load(core::ptr::null()) };
+        let after = HOST_ALLOC.load(Ordering::Acquire);
+        assert_eq!(before, after);
+    }
 }

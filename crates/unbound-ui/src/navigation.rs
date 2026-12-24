@@ -372,7 +372,11 @@ impl NavigationShell {
 
     /// 按显式时间步长（秒）推进导航壳层弹簧与内容转场动画；全部收敛或减弱动效静止时返回 `false`。
     pub fn tick(&mut self, dt_secs: f32) -> bool {
-        let clamped = dt_secs.clamp(0.0, 0.1);
+        let clamped = if dt_secs.is_finite() {
+            dt_secs.clamp(0.0, 0.1)
+        } else {
+            0.0
+        };
         let nav_active = self
             .state
             .tick_with_policy(clamped, &self.desc, self.motion_policy);
@@ -833,5 +837,20 @@ mod tests {
             .filter_map(|r| r.item_id())
             .collect();
         assert_eq!(ephemeral_order, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn tick_guards_non_finite_delta_time() {
+        let items = vec![
+            NavigationViewMenuItem::Item(NavigationViewItem::new(1, "Home").with_id("home")),
+            NavigationViewMenuItem::Item(NavigationViewItem::new(2, "Files").with_id("files")),
+        ];
+        let mut shell = NavigationShell::new(items).with_selected(1);
+        shell.sync_bounds(Rect::new(0.0, 0.0, 960.0, 640.0));
+        // `NaN` / `INFINITY` 时间步长不得污染弹簧物理状态或产生 NaN 布局。
+        let _ = shell.tick(f32::NAN);
+        let _ = shell.tick(f32::INFINITY);
+        assert!(shell.layout().pane_rect.size.x.is_finite());
+        assert!(shell.layout().content_rect.size.x.is_finite());
     }
 }

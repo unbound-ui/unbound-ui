@@ -23,12 +23,19 @@ impl VStack {
         Self {
             bounds,
             cursor_y: bounds.origin.y,
-            gap: if gap > 0.0 { gap } else { 0.0 },
+            gap: if gap.is_finite() && gap > 0.0 {
+                gap
+            } else {
+                0.0
+            },
         }
     }
 
     /// 分配下一个高度为 `height` 的子项矩形；若剩余高度不足则返回 `None`。
     pub fn next(&mut self, height: f32) -> Option<Rect> {
+        if !height.is_finite() {
+            return None;
+        }
         let h = height.max(0.0);
         let bottom = self.bounds.origin.y + self.bounds.size.y;
         if self.cursor_y + h > bottom {
@@ -79,12 +86,19 @@ impl HStack {
             bounds,
             left_x: bounds.origin.x,
             right_x: bounds.origin.x + bounds.size.x,
-            gap: gap.max(0.0),
+            gap: if gap.is_finite() && gap > 0.0 {
+                gap
+            } else {
+                0.0
+            },
         }
     }
 
     /// 从左侧分配一个宽度为 `width` 的矩形；剩余宽度不足时返回 `None`。
     pub fn next_left(&mut self, width: f32) -> Option<Rect> {
+        if !width.is_finite() {
+            return None;
+        }
         let w = width.max(0.0);
         if self.left_x + w > self.right_x {
             return None;
@@ -96,6 +110,9 @@ impl HStack {
 
     /// 从右侧停靠分配一个宽度为 `width` 的矩形；剩余宽度不足时返回 `None`。
     pub fn next_right(&mut self, width: f32) -> Option<Rect> {
+        if !width.is_finite() {
+            return None;
+        }
         let w = width.max(0.0);
         if self.right_x - w < self.left_x {
             return None;
@@ -184,21 +201,26 @@ impl<A> WidgetRouter<A> {
 }
 
 impl<A: Clone + PartialEq> WidgetRouter<A> {
-    /// 从顶层到底层执行点命中检测，返回首个命中的动作。
-    #[must_use]
-    pub fn hit_test(&self, point: Vec2) -> Option<A> {
+    /// 零克隆借用版命中检测，供 `on_pointer_move` 热路径复用。
+    fn hit_test_ref(&self, point: Vec2) -> Option<&A> {
         self.targets
             .iter()
             .rev()
-            .find_map(|(rect, action)| point_in_rect(point, *rect).then(|| action.clone()))
+            .find_map(|(rect, action)| point_in_rect(point, *rect).then_some(action))
+    }
+
+    /// 从顶层到底层执行点命中检测，返回首个命中的动作。
+    #[must_use]
+    pub fn hit_test(&self, point: Vec2) -> Option<A> {
+        self.hit_test_ref(point).cloned()
     }
 
     /// 更新指针坐标并检测悬停动作是否发生变化；返回 `true` 时调用方应请求重绘。
     pub fn on_pointer_move(&mut self, point: Vec2) -> bool {
         self.cursor = Some(point);
-        let next = self.hit_test(point);
-        if next != self.hovered {
-            self.hovered = next;
+        let next = self.hit_test_ref(point);
+        if next != self.hovered.as_ref() {
+            self.hovered = next.cloned();
             true
         } else {
             false
@@ -227,6 +249,9 @@ impl ScrollState {
 
     /// 按垂直增量更新滚动偏移并钳制在 `[0, max_scroll]`；偏移变化时返回 `true`。
     pub fn scroll_by(&mut self, delta_y: f32, content_height: f32, viewport_height: f32) -> bool {
+        if !delta_y.is_finite() || !content_height.is_finite() || !viewport_height.is_finite() {
+            return false;
+        }
         let max_scroll = (content_height - viewport_height).max(0.0);
         let next = (self.offset_y + delta_y).clamp(0.0, max_scroll);
         if (next - self.offset_y).abs() > 1e-3 {
@@ -301,5 +326,73 @@ mod tests {
         assert!(!scroll.scroll_by(50.0, 500.0, 200.0));
         scroll.reset();
         assert_eq!(scroll.offset_y(), 0.0);
+    }
+
+    #[test]
+    fn stacks_and_scroll_guard_non_finite_inputs() {
+        let mut vs = VStack::new(Rect::new(0.0, 0.0, 100.0, 100.0), f32::INFINITY);
+        assert!(vs.next(f32::NAN).is_none());
+        assert!(vs.next(f32::INFINITY).is_none());
+        assert_eq!(vs.next(20.0), Some(Rect::new(0.0, 0.0, 100.0, 20.0)));
+        // 非有限 gap 应回退为 0.0，不污染后续游标。
+        assert_eq!(vs.cursor_y(), 20.0);
+
+        let mut hs = HStack::new(Rect::new(0.0, 0.0, 100.0, 32.0), f32::NAN);
+        assert!(hs.next_left(f32::NAN).is_none());
+        assert!(hs.next_right(f32::INFINITY).is_none());
+        assert_eq!(hs.next_left(30.0), Some(Rect::new(0.0, 0.0, 30.0, 32.0)));
+
+        let mut scroll = ScrollState::new();
+        assert!(!scroll.scroll_by(f32::NAN, 500.0, 200.0));
+        assert!(!scroll.scroll_by(10.0, f32::INFINITY, 200.0));
+        assert_eq!(scroll.offset_y(), 0.0);
+    }
+
+    #[test]
+    fn widget_router_avoids_cloning_when_hover_target_is_unchanged() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Debug)]
+        struct CountingAction {
+            id: u32,
+            clones: Arc<AtomicUsize>,
+        }
+
+        impl PartialEq for CountingAction {
+            fn eq(&self, other: &Self) -> bool {
+                self.id == other.id
+            }
+        }
+
+        impl Clone for CountingAction {
+            fn clone(&self) -> Self {
+                self.clones.fetch_add(1, Ordering::Relaxed);
+                Self {
+                    id: self.id,
+                    clones: Arc::clone(&self.clones),
+                }
+            }
+        }
+
+        let clones = Arc::new(AtomicUsize::new(0));
+        let mut router = WidgetRouter::new();
+        router.register(
+            Rect::new(0.0, 0.0, 200.0, 40.0),
+            CountingAction {
+                id: 1,
+                clones: Arc::clone(&clones),
+            },
+        );
+
+        // 首次移入悬停目标克隆 1 次。
+        assert!(router.on_pointer_move(Vec2::new(10.0, 10.0)));
+        assert_eq!(clones.load(Ordering::Relaxed), 1);
+
+        // 同一热区内连续移动 10 次应保持 0 次额外克隆。
+        for i in 0..10 {
+            assert!(!router.on_pointer_move(Vec2::new(15.0 + i as f32, 12.0)));
+        }
+        assert_eq!(clones.load(Ordering::Relaxed), 1);
     }
 }

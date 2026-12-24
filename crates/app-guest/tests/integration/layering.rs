@@ -36,7 +36,7 @@ fn the_business_layer_only_depends_on_plain_data() {
     let text = std::fs::read_to_string(manifest()).expect("the manifest is readable");
     for forbidden in FORBIDDEN {
         assert!(
-            !text.contains(&format!("{forbidden}.workspace")),
+            !text.contains(forbidden),
             "the business layer must not depend on {forbidden}: it would drag the \
              graphics stack into every incremental build"
         );

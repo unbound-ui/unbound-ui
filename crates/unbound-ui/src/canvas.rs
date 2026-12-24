@@ -251,7 +251,11 @@ impl<'a> UiCanvas<'a> {
             opaque_surface_depth: 0,
             container_stack: Vec::new(),
             next_depth: 10,
-            scale: if scale > 0.0 { scale } else { 1.0 },
+            scale: if scale.is_finite() && scale > 0.0 {
+                scale
+            } else {
+                1.0
+            },
             high_contrast: false,
             corner_context: CornerContext::default(),
             surface_context: unbound_widgets::SurfaceContext::default()
@@ -1560,6 +1564,11 @@ impl<'a> UiCanvas<'a> {
         desc: &unbound_widgets::AnimatedIconDesc,
         control: ControlState,
     ) {
+        // 静态图标且非减弱动效路径无需克隆描述符，直接零拷贝借用发射。
+        if !self.reduced_motion && !desc.is_continuous_animation() {
+            self.widget(unbound_widgets::emit_animated_icon(node_id, desc, control));
+            return;
+        }
         let mut resolved = desc.clone();
         if self.reduced_motion {
             resolved.reduced_motion = true;

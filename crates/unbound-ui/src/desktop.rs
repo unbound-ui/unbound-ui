@@ -683,12 +683,17 @@ pub fn collect_app_control_commands<A: UnboundApp>(app: &A) -> Vec<ControlComman
 pub fn dispatch_app_control_command<A: UnboundApp>(
     app: &mut A,
     method: &str,
-    params: serde_json::Value,
+    mut params: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     match method {
         CONTROL_INSPECT_COMMAND => serde_json::to_value(app.inspect_controls())
             .map_err(|err| format!("failed to serialize custom controls: {err}")),
         CONTROL_ACTION_COMMAND => {
+            // 先取出内层 `params` 子树的所有权，避免对大体积 JSON 参数做整树深拷贝。
+            let action_params = params
+                .as_object_mut()
+                .and_then(|map| map.remove("params"))
+                .unwrap_or(serde_json::Value::Null);
             let control_id = params
                 .get("control_id")
                 .or_else(|| params.get("controlId"))
@@ -706,14 +711,58 @@ pub fn dispatch_app_control_command<A: UnboundApp>(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| String::from("app.control.action requires non-empty `action`"))?;
-            let action_params = params
-                .get("params")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null);
             app.on_custom_control_action(control_id, action, action_params)
         }
         _ => app.on_control_command(method, params),
     }
+}
+
+/// 窗口标题清洗上限（字节）：按 UTF-8 字符边界截断并剔除控制字符。
+const MAX_WINDOW_TITLE_BYTES: usize = 512;
+
+/// 清洗窗口标题：去除 `\0`/`\r`/`\n` 等控制字符并按 UTF-8 字符边界安全截断。
+fn sanitize_window_title(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(MAX_WINDOW_TITLE_BYTES));
+    for ch in raw.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        if out.len().saturating_add(ch.len_utf8()) > MAX_WINDOW_TITLE_BYTES {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// 规范化窗口初始尺寸与最小尺寸，防止 0 尺寸或 `min_* > 初始尺寸` 的非法配置。
+fn sanitize_window_dimensions(
+    width: u32,
+    height: u32,
+    min_width: u32,
+    min_height: u32,
+) -> (u32, u32, u32, u32) {
+    let w = width.max(1);
+    let h = height.max(1);
+    let min_w = min_width.min(w);
+    let min_h = min_height.min(h);
+    (w, h, min_w, min_h)
+}
+
+/// 规范化缩放因子，拒绝非有限值与非正值并钳制到安全区间。
+fn sanitize_scale_factor(scale: f32) -> Option<f32> {
+    if scale.is_finite() && scale > 0.0 {
+        Some(scale.clamp(0.25, 16.0))
+    } else {
+        None
+    }
+}
+
+/// 解析环境变量中的布尔开关（统一去空白，支持 `1` 与不区分大小写的 `true`）。
+#[cfg(any(feature = "control-plane", test))]
+fn parse_env_bool_flag(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
 }
 
 #[cfg(any(feature = "control-plane", test))]
@@ -816,8 +865,16 @@ impl TitleBarRegions {
         show_maximize: bool,
         show_close: bool,
     ) -> Self {
-        let w = width.max(0.0);
-        let h = height.max(24.0);
+        let w = if width.is_finite() {
+            width.max(0.0)
+        } else {
+            0.0
+        };
+        let h = if height.is_finite() {
+            height.max(24.0)
+        } else {
+            24.0
+        };
         let bar = Rect::new(0.0, 0.0, w, h);
 
         let btn_w = TITLE_BAR_CAPTION_WIDTH;
@@ -1010,9 +1067,14 @@ fn run_app_headless<A: UnboundApp>(
     if !config.custom_title_bar {
         title_bar.enabled = false;
     }
+    if !config.show_title_bar_icon {
+        title_bar.show_icon = false;
+    }
     let title_bar_height = title_bar.resolved_height();
     let caption_buttons_width = title_bar.resolved_caption_buttons_width();
-    let (width, height) = launch.resolve_viewport(config.width, config.height);
+    let (raw_w, raw_h) = launch.resolve_viewport(config.width, config.height);
+    let (width, height, _, _) = sanitize_window_dimensions(raw_w, raw_h, 0, 0);
+    let sanitized_title = sanitize_window_title(&config.title);
 
     #[cfg(feature = "control-plane")]
     let ctl_cfg = {
@@ -1129,8 +1191,8 @@ fn run_app_headless<A: UnboundApp>(
             fn resize(&mut self, request: ResizeRequest) -> Result<ResizeOutcome, String> {
                 let next_w = request.width.max(1);
                 let next_h = request.height.max(1);
-                if let Some(scale) = request.scale_factor {
-                    self.ctx.os_scale = scale.max(0.25);
+                if let Some(scale) = request.scale_factor.and_then(sanitize_scale_factor) {
+                    self.ctx.os_scale = scale;
                 }
                 self.ctx.viewport = Vec2::new(next_w as f32, next_h as f32);
                 self.ctx.invalidate();
@@ -1165,7 +1227,7 @@ fn run_app_headless<A: UnboundApp>(
         gateway.register_custom_commands(collect_app_control_commands(&app));
         let handle = gateway.register_window(WindowSummary {
             id: MAIN_WINDOW_ID,
-            title: config.title.clone(),
+            title: sanitized_title.clone(),
             is_main: true,
             is_focused: true,
             width,
@@ -1180,7 +1242,7 @@ fn run_app_headless<A: UnboundApp>(
                     app: &mut app,
                     ctx: &mut ctx,
                     gateway: &gateway,
-                    title: &config.title,
+                    title: &sanitized_title,
                 };
                 let _ = handle.drain_facade(MAIN_WINDOW_ID, &mut facade, Some(&mut step_repro));
             }
@@ -1233,25 +1295,35 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, app: A) -> Result<(), Strin
     );
     let wants_backdrop = backdrop_to_window_material(config.backdrop);
 
-    let mut title_bar = config.title_bar.clone();
     if !config.custom_title_bar {
-        title_bar.enabled = false;
+        config.title_bar.enabled = false;
     }
     if !config.show_title_bar_icon {
-        title_bar.show_icon = false;
+        config.title_bar.show_icon = false;
     }
-    config.title_bar = title_bar.clone();
+    let runner_title_bar = unbound_app::window_runner::TitleBarConfig {
+        enabled: config.title_bar.enabled,
+        height: config.title_bar.height.px(),
+        show_icon: config.title_bar.show_icon,
+        show_minimize: config.title_bar.show_minimize,
+        show_maximize: config.title_bar.show_maximize,
+        show_close: config.title_bar.show_close,
+    };
+    let sanitized_title = sanitize_window_title(&config.title);
+    let (win_width, win_height, win_min_width, win_min_height) = sanitize_window_dimensions(
+        config.width,
+        config.height,
+        config.min_width,
+        config.min_height,
+    );
 
     #[cfg(feature = "control-plane")]
     let control_plane_cfg = {
-        let no_auth = std::env::var("UNBOUND_CTL_NO_AUTH")
-            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-        let offscreen = std::env::var("UNBOUND_OFFSCREEN")
-            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-        let enable_http = std::env::var("UNBOUND_CTL_HTTP").is_ok_and(|v| {
-            let trimmed = v.trim();
-            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
-        });
+        // 仅在调试构建下允许通过环境变量关闭控制面鉴权，避免发布构建被环境变量绕过鉴权。
+        let no_auth = cfg!(debug_assertions)
+            && std::env::var("UNBOUND_CTL_NO_AUTH").is_ok_and(|v| parse_env_bool_flag(&v));
+        let offscreen = std::env::var("UNBOUND_OFFSCREEN").is_ok_and(|v| parse_env_bool_flag(&v));
+        let enable_http = std::env::var("UNBOUND_CTL_HTTP").is_ok_and(|v| parse_env_bool_flag(&v));
         let transport = if enable_http {
             match config.control_plane_transport {
                 ControlPlaneTransport::LoopbackHttp => ControlPlaneTransport::LoopbackHttp,
@@ -1284,13 +1356,13 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, app: A) -> Result<(), Strin
 
     let mut win_cfg = resolved_icon.apply_to_window_config_for_theme(
         WindowConfig {
-            title: config.title.clone(),
-            width: config.width,
-            height: config.height,
+            title: sanitized_title.clone(),
+            width: win_width,
+            height: win_height,
             resizable: true,
-            decorations: !title_bar.enabled,
-            min_width: config.min_width,
-            min_height: config.min_height,
+            decorations: !runner_title_bar.enabled,
+            min_width: win_min_width,
+            min_height: win_min_height,
             // 零白屏首帧保护：交由 `prepare_startup_warmup` 统一置为隐藏态并启用首帧后显窗。
             visible: true,
             surface_alpha: if wants_backdrop.is_some() {
@@ -1306,7 +1378,7 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, app: A) -> Result<(), Strin
         },
         resolved_theme == ThemeKind::Dark,
     );
-    let warmup = unbound_app::prepare_startup_warmup(&mut win_cfg, &config.title, None);
+    let warmup = unbound_app::prepare_startup_warmup(&mut win_cfg, &sanitized_title, None);
 
     let window =
         PlatformWindow::new(&win_cfg).map_err(|err| format!("failed to open window: {err}"))?;
@@ -1319,15 +1391,6 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, app: A) -> Result<(), Strin
         SplashController::with_system_motion(adapter.config.splash.clone(), Instant::now());
     adapter.app.attach_wakeup(wake);
     adapter.app.attach_startup(startup_handle.clone());
-
-    let runner_title_bar = unbound_app::window_runner::TitleBarConfig {
-        enabled: title_bar.enabled,
-        height: title_bar.height.px(),
-        show_icon: title_bar.show_icon,
-        show_minimize: title_bar.show_minimize,
-        show_maximize: title_bar.show_maximize,
-        show_close: title_bar.show_close,
-    };
 
     let mut runner = unbound_app::window_runner::WindowedRunner::new(adapter, &win_cfg)
         .with_app_icon(resolved_icon)
@@ -1407,14 +1470,15 @@ impl<A: UnboundApp> Application for FacadeAppAdapter<A> {
     type State = ();
 
     fn init(&mut self, ctx: &mut AppContext) -> Self::State {
-        let (title_bar_height, caption_buttons_width) = if self.config.custom_title_bar {
-            (
-                self.config.title_bar.resolved_height(),
-                self.config.title_bar.resolved_caption_buttons_width(),
-            )
-        } else {
-            (0.0, 0.0)
-        };
+        let (title_bar_height, caption_buttons_width) =
+            if self.config.custom_title_bar && self.config.title_bar.enabled {
+                (
+                    self.config.title_bar.resolved_height(),
+                    self.config.title_bar.resolved_caption_buttons_width(),
+                )
+            } else {
+                (0.0, 0.0)
+            };
         ctx.theme = resolve_theme_preference(
             self.config.theme_preference,
             None,
@@ -2381,5 +2445,64 @@ mod tests {
             "drawing both text and a monochrome icon should produce multiple atlas uploads, got {}",
             report.atlas_uploads.len()
         );
+    }
+
+    #[test]
+    fn sanitize_helpers_guard_title_dimensions_scale_and_env_flags() {
+        // 控制字符去除与多字节 UTF-8 安全截断。
+        assert_eq!(sanitize_window_title("Hello\0\r\nWorld"), "HelloWorld");
+        let long_utf8 = "\u{6D4B}\u{8BD5}\u{6807}\u{9898}".repeat(100);
+        let truncated = sanitize_window_title(&long_utf8);
+        assert!(truncated.len() <= MAX_WINDOW_TITLE_BYTES);
+        assert!(truncated.is_char_boundary(truncated.len()));
+
+        // 0 尺寸与超界最小尺寸规范化。
+        assert_eq!(sanitize_window_dimensions(0, 0, 800, 600), (1, 1, 1, 1));
+        assert_eq!(
+            sanitize_window_dimensions(640, 480, 900, 300),
+            (640, 480, 640, 300)
+        );
+
+        // 非有限或非正缩放比必须被拒绝，超界合法值钳制到 [0.25, 16.0]。
+        assert_eq!(sanitize_scale_factor(f32::NAN), None);
+        assert_eq!(sanitize_scale_factor(f32::INFINITY), None);
+        assert_eq!(sanitize_scale_factor(0.0), None);
+        assert_eq!(sanitize_scale_factor(-2.0), None);
+        assert_eq!(sanitize_scale_factor(0.1), Some(0.25));
+        assert_eq!(sanitize_scale_factor(32.0), Some(16.0));
+        assert_eq!(sanitize_scale_factor(1.5), Some(1.5));
+
+        // 环境变量布尔解析统一去空白。
+        assert!(parse_env_bool_flag("1"));
+        assert!(parse_env_bool_flag("  true "));
+        assert!(parse_env_bool_flag("TRUE"));
+        assert!(!parse_env_bool_flag("0"));
+        assert!(!parse_env_bool_flag(""));
+    }
+
+    #[test]
+    fn title_bar_regions_and_adapter_handle_non_finite_and_disabled_title_bar() {
+        let regions = TitleBarRegions::compute(f32::INFINITY, f32::NAN);
+        assert_eq!(regions.bar.size.x, 0.0);
+        assert_eq!(regions.bar.size.y, 24.0);
+        assert!(regions.drag.size.x.is_finite());
+
+        // 仅通过结构体字面量关闭 `title_bar.enabled` 时，适配器不应预留标题栏高度。
+        struct DummyApp;
+        impl UnboundApp for DummyApp {
+            fn title(&self) -> &str {
+                "Dummy"
+            }
+            fn draw(&mut self, _ctx: &AppContext, _canvas: &mut UiCanvas<'_>) {}
+        }
+        let cfg = AppConfig {
+            title_bar: TitleBarConfig::new().enabled(false),
+            ..Default::default()
+        };
+        let mut adapter = FacadeAppAdapter::new(cfg, DummyApp);
+        let mut ctx = AppContext::new(Vec2::new(800.0, 600.0));
+        adapter.init(&mut ctx);
+        assert_eq!(ctx.active_title_bar_height, 0.0);
+        assert_eq!(ctx.active_caption_buttons_width, 0.0);
     }
 }
