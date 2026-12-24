@@ -5427,6 +5427,8 @@ pub fn _register_text_ctx_emitters() {
     let _ = crate::command_palette::emit_command_group_header;
     let _ = crate::command_palette::emit_command_palette_empty_state;
     let _ = crate::floating_panel_frame::emit_floating_panel_frame;
+    let _ = crate::dock_shell::emit_dock_shell_chrome;
+    let _ = core::any::TypeId::of::<crate::dock_shell::DockShellDesc>();
     let _ = crate::list_box::emit_list_box_with_text_ctx;
     let _ = crate::tree_view::emit_tree_background;
     let _ = crate::tree_view::emit_tree_background_with_state;
