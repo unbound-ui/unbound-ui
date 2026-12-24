@@ -23,7 +23,11 @@
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+use std::fmt::{self, Write as _};
 use std::time::Instant;
+
+/// 单次测量允许的最大采样次数上限，防止异常调用方触发无界内存分配。
+const MAX_MEASURE_RUNS: usize = 10_000;
 
 use unbound_canvas::{LooseQuadtree, SnapConfig, Snapper};
 use unbound_headless::{FrameBuilder, Harness, NodeKind};
@@ -55,9 +59,22 @@ pub struct Measurement {
 
 impl Measurement {
     /// 观测值满足（缩放后）预算时为 true。
+    ///
+    /// 非有限值（`NaN` / `±Inf`）或负预算/负容忍度/负观测值一律视为不通过，
+    /// 避免脏数据或溢出阈值导致测试空过。
     #[must_use]
     pub fn passes(&self, tolerance: f64) -> bool {
-        self.observed_us <= self.budget_us * tolerance
+        if !self.observed_us.is_finite()
+            || self.observed_us < 0.0
+            || !self.budget_us.is_finite()
+            || self.budget_us < 0.0
+            || !tolerance.is_finite()
+            || tolerance < 0.0
+        {
+            return false;
+        }
+        let limit = self.budget_us * tolerance;
+        limit.is_finite() && self.observed_us <= limit
     }
 }
 
@@ -81,27 +98,29 @@ impl Report {
 
     #[must_use]
     pub fn passed(&self) -> bool {
-        self.failures().is_empty()
+        self.rows.iter().all(|row| row.passes(self.tolerance))
     }
 
     /// Markdown 表格，可直接粘贴至状态报告。
     #[must_use]
     pub fn to_markdown(&self) -> String {
-        let mut out = String::new();
+        let mut out = String::with_capacity(72 + self.rows.len() * 64);
         out.push_str("| KPI | Budget | Observed | Verdict |\n");
         out.push_str("| :--- | ---: | ---: | :--- |\n");
         for row in &self.rows {
-            out.push_str(&format!(
-                "| {} | {} | {} | {} |\n",
+            let verdict = if row.passes(self.tolerance) {
+                "pass"
+            } else {
+                "**FAIL**"
+            };
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} |",
                 row.name,
-                format_us(row.budget_us),
-                format_us(row.observed_us),
-                if row.passes(self.tolerance) {
-                    "pass"
-                } else {
-                    "**FAIL**"
-                }
-            ));
+                DisplayUs(row.budget_us),
+                DisplayUs(row.observed_us),
+                verdict,
+            );
         }
         out
     }
@@ -109,56 +128,118 @@ impl Report {
     /// 供终端输出的每行单行摘要。
     #[must_use]
     pub fn to_text(&self) -> String {
-        let mut out = String::new();
+        let mut out = String::with_capacity(self.rows.len() * 96);
         for row in &self.rows {
-            out.push_str(&format!(
-                "{:<42} {:>10} / {:>10}  {}  ({})\n",
+            let verdict = if row.passes(self.tolerance) {
+                "ok  "
+            } else {
+                "FAIL"
+            };
+            let _ = writeln!(
+                out,
+                "{:<42} {:>10} / {:>10}  {}  ({})",
                 row.name,
-                format_us(row.observed_us),
-                format_us(row.budget_us),
-                if row.passes(self.tolerance) {
-                    "ok  "
-                } else {
-                    "FAIL"
-                },
-                row.detail
-            ));
+                DisplayUs(row.observed_us),
+                DisplayUs(row.budget_us),
+                verdict,
+                row.detail,
+            );
         }
         out
     }
 }
 
-fn format_us(us: f64) -> String {
-    if us >= 1000.0 {
-        format!("{:.1}ms", us / 1000.0)
-    } else {
-        format!("{us:.1}µs")
+/// 零分配微秒/毫秒格式化器，安全处理非有限浮点值。
+struct DisplayUs(f64);
+
+impl fmt::Display for DisplayUs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let us = self.0;
+        if us.is_nan() {
+            f.pad("NaN")
+        } else if us.is_infinite() {
+            if us.is_sign_positive() {
+                f.pad("+inf")
+            } else {
+                f.pad("-inf")
+            }
+        } else if us >= 1000.0 {
+            let mut buf = [0u8; 32];
+            let s = fmt_scaled_to_buf(&mut buf, us / 1000.0, "ms");
+            f.pad(s)
+        } else {
+            let mut buf = [0u8; 32];
+            let s = fmt_scaled_to_buf(&mut buf, us, "µs");
+            f.pad(s)
+        }
     }
+}
+
+/// 将单个有限浮点值与单位写入栈上小缓冲，支持 `fmt::Formatter::pad` 对齐而不触发堆分配。
+fn fmt_scaled_to_buf<'a>(buf: &'a mut [u8; 32], value: f64, unit: &str) -> &'a str {
+    struct StackWriter<'b> {
+        buf: &'b mut [u8],
+        pos: usize,
+    }
+    impl fmt::Write for StackWriter<'_> {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            let bytes = s.as_bytes();
+            let avail = self.buf.len().saturating_sub(self.pos);
+            let n = bytes.len().min(avail);
+            self.buf[self.pos..self.pos + n].copy_from_slice(&bytes[..n]);
+            self.pos += n;
+            Ok(())
+        }
+    }
+    let mut writer = StackWriter { buf, pos: 0 };
+    let _ = write!(writer, "{value:.1}{unit}");
+    let len = writer.pos;
+    std::str::from_utf8(&buf[..len]).unwrap_or("0.0µs")
 }
 
 /// 样本集合的中位数。
 ///
 /// 中位数能在嘈杂的共享机器上保持稳健：它既能忽略单次运行的离群值，
-/// 又不会像平均值那样掩盖性能退化。
-///
+/// 又不会像平均值那样掩盖性能退化。空集合或全为非有限样本时返回 `NaN` 而非 panic。
+#[cfg(test)]
 fn median(samples: &[f64]) -> f64 {
-    let mut sorted = samples.to_vec();
-    sorted.sort_unstable_by(|a, b| a.total_cmp(b));
-    // 偶数个样本时取上中位数：两者中更保守的一侧。
+    let mut finite: Vec<f64> = samples.iter().copied().filter(|v| v.is_finite()).collect();
+    if finite.is_empty() {
+        return f64::NAN;
+    }
+    let mid = finite.len() / 2;
+    let (_, median_val, _) = finite.select_nth_unstable_by(mid, f64::total_cmp);
+    *median_val
+}
+
+/// 从已按 `f64::total_cmp` 升序排列的有限样本切片直接读取上中位数。
+fn median_sorted(sorted: &[f64]) -> f64 {
+    if sorted.is_empty() {
+        return f64::NAN;
+    }
     sorted[sorted.len() / 2]
 }
 
-/// 运行 `f` 共 `runs` 次，报告中位数及原始样本。
+/// 运行 `f` 共 `runs` 次，报告中位数及已排序的原始样本。
+///
+/// 采样次数受 [`MAX_MEASURE_RUNS`] 约束以防止无界内存分配；`runs == 0` 时
+/// 返回 `(f64::NAN, Vec::new())` 而非 panic。仅原地排序一次，避免重复分配与二次排序。
 fn measure(runs: usize, mut f: impl FnMut(usize)) -> (f64, Vec<f64>) {
-    assert!(runs > 0, "a measurement needs at least one run");
-    let mut samples = Vec::with_capacity(runs);
-    for run in 0..runs {
+    let capped = runs.min(MAX_MEASURE_RUNS);
+    if capped == 0 {
+        return (f64::NAN, Vec::new());
+    }
+    let mut samples = Vec::with_capacity(capped);
+    for run in 0..capped {
         let start = Instant::now();
         f(run);
-        samples.push(start.elapsed().as_secs_f64() * 1e6);
+        let elapsed_us = start.elapsed().as_secs_f64() * 1e6;
+        if elapsed_us.is_finite() {
+            samples.push(elapsed_us);
+        }
     }
-    let observed = median(&samples);
-    samples.sort_unstable_by(|a, b| a.total_cmp(b));
+    samples.sort_unstable_by(f64::total_cmp);
+    let observed = median_sorted(&samples);
     (observed, samples)
 }
 
@@ -422,11 +503,9 @@ pub fn theme_lut() -> Measurement {
         ThemeKind::HighContrast,
     ];
     let (observed, samples) = measure(kinds.len(), |run| {
-        let started = Instant::now();
         let outcome = state.switch(kinds[run]);
         // 读取查找表以防止工作被编译器优化消除。
         std::hint::black_box(state.lut().bytes());
-        std::hint::black_box(started.elapsed());
         bytes = outcome.bytes_uploaded;
     });
     Measurement {
@@ -570,5 +649,83 @@ mod tests {
             "the theme KPI needs several samples, got {}",
             measurement.samples.len()
         );
+    }
+
+    #[test]
+    fn passes_rejects_non_finite_negative_and_overflow_inputs() {
+        let make = |budget_us, observed_us| Measurement {
+            name: "edge",
+            budget_us,
+            observed_us,
+            samples: Vec::new(),
+            detail: String::new(),
+        };
+
+        assert!(!make(10.0, f64::NAN).passes(1.0));
+        assert!(!make(10.0, f64::INFINITY).passes(1.0));
+        assert!(!make(10.0, f64::NEG_INFINITY).passes(1.0));
+        assert!(!make(10.0, -0.1).passes(1.0));
+        assert!(!make(f64::NAN, 1.0).passes(1.0));
+        assert!(!make(f64::INFINITY, 1.0).passes(1.0));
+        assert!(!make(-10.0, 0.0).passes(1.0));
+        assert!(!make(10.0, 1.0).passes(f64::NAN));
+        assert!(!make(10.0, 1.0).passes(f64::INFINITY));
+        assert!(!make(10.0, 1.0).passes(-1.0));
+        assert!(!make(f64::MAX, 1.0).passes(2.0));
+        assert!(make(10.0, 10.0).passes(1.0));
+        assert!(make(0.0, 0.0).passes(0.0));
+    }
+
+    #[test]
+    fn median_and_measure_handle_empty_and_non_finite_samples() {
+        assert!(median(&[]).is_nan());
+        assert!(median(&[f64::NAN, f64::INFINITY, f64::NEG_INFINITY]).is_nan());
+        assert_eq!(median(&[f64::NAN, 12.0, 4.0, f64::INFINITY, 8.0]), 8.0);
+        assert_eq!(median(&[10.0, 20.0]), 20.0);
+
+        let (obs_zero, samples_zero) = measure(0, |_| {});
+        assert!(obs_zero.is_nan());
+        assert!(samples_zero.is_empty());
+
+        let (obs, samples) = measure(5, |i| {
+            std::hint::black_box(i);
+        });
+        assert_eq!(samples.len(), 5);
+        assert!(obs.is_finite() && obs >= 0.0);
+        assert!(samples.windows(2).all(|w| w[0] <= w[1]));
+        assert_eq!(obs, samples[samples.len() / 2]);
+    }
+
+    #[test]
+    fn report_formatting_handles_non_finite_values_cleanly() {
+        let report = Report {
+            rows: vec![
+                Measurement {
+                    name: "nan_case",
+                    budget_us: 10.0,
+                    observed_us: f64::NAN,
+                    samples: Vec::new(),
+                    detail: "empty".to_string(),
+                },
+                Measurement {
+                    name: "inf_case",
+                    budget_us: f64::INFINITY,
+                    observed_us: f64::NEG_INFINITY,
+                    samples: Vec::new(),
+                    detail: "non-finite".to_string(),
+                },
+            ],
+            tolerance: 1.0,
+        };
+        assert!(!report.passed());
+        let md = report.to_markdown();
+        assert!(md.contains("| nan_case | 10.0µs | NaN | **FAIL** |"));
+        assert!(md.contains("| inf_case | +inf | -inf | **FAIL** |"));
+        let txt = report.to_text();
+        assert!(txt.contains("NaN"));
+        assert!(txt.contains("+inf"));
+        assert!(txt.contains("-inf"));
+        assert!(!txt.contains("infms"));
+        assert!(!txt.contains("NaNµs"));
     }
 }

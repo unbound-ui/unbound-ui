@@ -113,6 +113,12 @@ impl RgbaImage {
         &self.data
     }
 
+    /// 可变访问底层 RGBA8 字节切片（供内部原地模糊与着色热路径复用）。
+    #[must_use]
+    pub(crate) fn as_bytes_mut(&mut self) -> &mut [u8] {
+        &mut self.data
+    }
+
     /// 消费图像并取回底层 RGBA8 字节数组。
     #[must_use]
     pub fn into_raw(self) -> Vec<u8> {
@@ -179,6 +185,12 @@ impl RgbaImage {
         if self.width == dst_width && self.height == dst_height {
             return self.clone();
         }
+        if self.width == dst_width {
+            return resize_vertical_triangle(self, dst_height);
+        }
+        if self.height == dst_height {
+            return resize_horizontal_triangle(self, dst_width);
+        }
         let intermediate = resize_horizontal_triangle(self, dst_width);
         resize_vertical_triangle(&intermediate, dst_height)
     }
@@ -208,18 +220,27 @@ fn triangle_kernel(x: f64) -> f64 {
     if abs < 1.0 { 1.0 - abs } else { 0.0 }
 }
 
-/// 预计算一维可分离三角滤波的采样区间与归一化权重。
-struct FilterTap {
-    start: usize,
+/// 扁平化一维三角滤波采样描述符：所有权重打包进单一连续 `Vec<f64>`，消除逐像素小堆分配。
+struct FilterTapRange {
+    src_start: usize,
+    weight_start: usize,
+    len: usize,
+}
+
+struct TriangleTaps {
+    ranges: Vec<FilterTapRange>,
     weights: Vec<f64>,
 }
 
-fn build_triangle_taps(src_len: usize, dst_len: usize) -> Vec<FilterTap> {
+fn build_triangle_taps(src_len: usize, dst_len: usize) -> TriangleTaps {
     let ratio = src_len as f64 / dst_len as f64;
     let filter_scale = ratio.max(1.0);
     let support = filter_scale;
 
-    let mut taps = Vec::with_capacity(dst_len);
+    let est_taps_per_pixel = (support * 2.0).ceil() as usize + 1;
+    let mut ranges = Vec::with_capacity(dst_len);
+    let mut weights = Vec::with_capacity(dst_len.saturating_mul(est_taps_per_pixel));
+
     for dst_idx in 0..dst_len {
         let center = (dst_idx as f64 + 0.5) * ratio - 0.5;
         let left = (center - support).ceil().max(0.0) as usize;
@@ -228,26 +249,29 @@ fn build_triangle_taps(src_len: usize, dst_len: usize) -> Vec<FilterTap> {
             .min((src_len - 1) as f64)
             .max(left as f64) as usize;
 
-        let mut weights = Vec::with_capacity(right - left + 1);
+        let weight_start = weights.len();
         let mut weight_sum = 0.0;
         for src_idx in left..=right {
             let w = triangle_kernel((src_idx as f64 - center) / filter_scale);
             weights.push(w);
             weight_sum += w;
         }
+        let slice = &mut weights[weight_start..];
         if weight_sum > 0.0 {
-            for w in &mut weights {
-                *w /= weight_sum;
+            let inv_sum = 1.0 / weight_sum;
+            for w in slice {
+                *w *= inv_sum;
             }
-        } else if let Some(first) = weights.first_mut() {
+        } else if let Some(first) = slice.first_mut() {
             *first = 1.0;
         }
-        taps.push(FilterTap {
-            start: left,
-            weights,
+        ranges.push(FilterTapRange {
+            src_start: left,
+            weight_start,
+            len: right - left + 1,
         });
     }
-    taps
+    TriangleTaps { ranges, weights }
 }
 
 fn resize_horizontal_triangle(src: &RgbaImage, dst_width: u32) -> RgbaImage {
@@ -256,17 +280,18 @@ fn resize_horizontal_triangle(src: &RgbaImage, dst_width: u32) -> RgbaImage {
     let height = src.height as usize;
     let taps = build_triangle_taps(src_w, dst_w);
 
-    let mut data = vec![0u8; dst_w * height * 4];
+    let mut data = vec![0u8; dst_w.saturating_mul(height).saturating_mul(4)];
     let src_stride = src_w * 4;
     let dst_stride = dst_w * 4;
 
     for y in 0..height {
         let src_row = &src.data[y * src_stride..(y + 1) * src_stride];
         let dst_row = &mut data[y * dst_stride..(y + 1) * dst_stride];
-        for (x, tap) in taps.iter().enumerate() {
+        for (x, tap) in taps.ranges.iter().enumerate() {
+            let tap_weights = &taps.weights[tap.weight_start..tap.weight_start + tap.len];
             let mut acc = [0.0f64; 4];
-            for (offset, &weight) in tap.weights.iter().enumerate() {
-                let p_idx = (tap.start + offset) * 4;
+            for (offset, &weight) in tap_weights.iter().enumerate() {
+                let p_idx = (tap.src_start + offset) * 4;
                 acc[0] += f64::from(src_row[p_idx]) * weight;
                 acc[1] += f64::from(src_row[p_idx + 1]) * weight;
                 acc[2] += f64::from(src_row[p_idx + 2]) * weight;
@@ -293,16 +318,17 @@ fn resize_vertical_triangle(src: &RgbaImage, dst_height: u32) -> RgbaImage {
     let dst_h = dst_height as usize;
     let taps = build_triangle_taps(src_h, dst_h);
 
-    let mut data = vec![0u8; width * dst_h * 4];
+    let mut data = vec![0u8; width.saturating_mul(dst_h).saturating_mul(4)];
     let stride = width * 4;
 
-    for (y, tap) in taps.iter().enumerate() {
+    for (y, tap) in taps.ranges.iter().enumerate() {
+        let tap_weights = &taps.weights[tap.weight_start..tap.weight_start + tap.len];
         let dst_row = &mut data[y * stride..(y + 1) * stride];
         for x in 0..width {
             let mut acc = [0.0f64; 4];
             let x_off = x * 4;
-            for (offset, &weight) in tap.weights.iter().enumerate() {
-                let p_idx = (tap.start + offset) * stride + x_off;
+            for (offset, &weight) in tap_weights.iter().enumerate() {
+                let p_idx = (tap.src_start + offset) * stride + x_off;
                 acc[0] += f64::from(src.data[p_idx]) * weight;
                 acc[1] += f64::from(src.data[p_idx + 1]) * weight;
                 acc[2] += f64::from(src.data[p_idx + 2]) * weight;
@@ -371,25 +397,35 @@ fn decode_png(bytes: &[u8]) -> Result<RgbaImage, String> {
     let info = reader
         .next_frame(&mut buf)
         .map_err(|error| format!("png frame decode failed: {error}"))?;
-    let src = &buf[..info.buffer_size()];
+    let frame_len = info.buffer_size();
+    let expected_rgba = (info.width as usize)
+        .checked_mul(info.height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "png dimensions overflow".to_string())?;
     let rgba = match info.color_type {
-        png::ColorType::Rgba => src.to_vec(),
+        png::ColorType::Rgba => {
+            buf.truncate(frame_len);
+            buf
+        }
         png::ColorType::Rgb => {
-            let mut out = Vec::with_capacity((info.width as usize) * (info.height as usize) * 4);
+            let src = &buf[..frame_len];
+            let mut out = Vec::with_capacity(expected_rgba);
             for chunk in src.chunks_exact(3) {
                 out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
             }
             out
         }
         png::ColorType::GrayscaleAlpha => {
-            let mut out = Vec::with_capacity((info.width as usize) * (info.height as usize) * 4);
+            let src = &buf[..frame_len];
+            let mut out = Vec::with_capacity(expected_rgba);
             for chunk in src.chunks_exact(2) {
                 out.extend_from_slice(&[chunk[0], chunk[0], chunk[0], chunk[1]]);
             }
             out
         }
         png::ColorType::Grayscale => {
-            let mut out = Vec::with_capacity((info.width as usize) * (info.height as usize) * 4);
+            let src = &buf[..frame_len];
+            let mut out = Vec::with_capacity(expected_rgba);
             for &luma in src {
                 out.extend_from_slice(&[luma, luma, luma, 255]);
             }
@@ -474,5 +510,21 @@ mod tests {
         for px in resized.pixels() {
             assert_eq!(px, &[42, 128, 210, 255]);
         }
+    }
+
+    #[test]
+    fn single_axis_and_zero_dimension_resizes_are_handled_safely() {
+        let img = RgbaImage::from_pixel(16, 12, [90, 140, 200, 255]);
+        let h_only = img.resize_triangle(8, 12);
+        assert_eq!(h_only.dimensions(), (8, 12));
+        assert!(h_only.pixels().all(|px| px == [90, 140, 200, 255]));
+
+        let v_only = img.resize_triangle(16, 6);
+        assert_eq!(v_only.dimensions(), (16, 6));
+        assert!(v_only.pixels().all(|px| px == [90, 140, 200, 255]));
+
+        let zero = img.resize_triangle(0, 6);
+        assert_eq!(zero.dimensions(), (0, 6));
+        assert!(zero.as_bytes().is_empty());
     }
 }

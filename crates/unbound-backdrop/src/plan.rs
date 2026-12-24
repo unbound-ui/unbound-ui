@@ -44,16 +44,26 @@ impl PixelRect {
         self.width == 0 || self.height == 0
     }
 
-    /// 右边界（物理像素，不含）。
+    /// 右边界（物理像素，不含）；以 `i64` 计算并按 `i32::MAX` 饱和，避免 `u32 as i32` 绕回负值。
     #[must_use]
     pub const fn right(&self) -> i32 {
-        self.x.saturating_add(self.width as i32)
+        let sum = (self.x as i64) + (self.width as i64);
+        if sum > i32::MAX as i64 {
+            i32::MAX
+        } else {
+            sum as i32
+        }
     }
 
-    /// 下边界（物理像素，不含）。
+    /// 下边界（物理像素，不含）；以 `i64` 计算并按 `i32::MAX` 饱和，避免 `u32 as i32` 绕回负值。
     #[must_use]
     pub const fn bottom(&self) -> i32 {
-        self.y.saturating_add(self.height as i32)
+        let sum = (self.y as i64) + (self.height as i64);
+        if sum > i32::MAX as i64 {
+            i32::MAX
+        } else {
+            sum as i32
+        }
     }
 }
 
@@ -205,6 +215,12 @@ pub const MATERIAL_REQUEST_TABLE: [MaterialRequest; MaterialKind::ALL.len()] = [
 /// 按映射表查出某个材质种类使用的系统通道。
 #[must_use]
 pub fn material_channel(material: MaterialKind) -> MaterialChannel {
+    let idx = material.index();
+    if let Some(row) = MATERIAL_REQUEST_TABLE.get(idx) {
+        if row.kind == material {
+            return row.channel;
+        }
+    }
     MATERIAL_REQUEST_TABLE
         .iter()
         .find(|row| row.kind == material)
@@ -302,10 +318,14 @@ impl WallpaperTexture {
         }
     }
 
-    /// 磨砂 sigma（屏幕物理像素），已把负值归一化为 0。
+    /// 磨砂 sigma（屏幕物理像素），已把负值与非有限值（`NaN` / `±Inf`）归一化为 0。
     #[must_use]
     pub fn effective_sigma(&self) -> f32 {
-        self.sigma.max(0.0)
+        if self.sigma.is_finite() && self.sigma > 0.0 {
+            self.sigma
+        } else {
+            0.0
+        }
     }
 }
 
@@ -570,19 +590,34 @@ pub fn sample_uv(window: Option<PixelRect>, screen: Option<PixelRect>) -> UvRect
     if window.is_empty() || screen.is_empty() {
         return UvRect::FULL;
     }
-    let left = window.x.max(screen.x);
-    let top = window.y.max(screen.y);
-    let right = window.right().min(screen.right());
-    let bottom = window.bottom().min(screen.bottom());
+    let win_left = i64::from(window.x);
+    let win_top = i64::from(window.y);
+    let win_right = win_left + i64::from(window.width);
+    let win_bottom = win_top + i64::from(window.height);
+
+    let scr_left = i64::from(screen.x);
+    let scr_top = i64::from(screen.y);
+    let scr_right = scr_left + i64::from(screen.width);
+    let scr_bottom = scr_top + i64::from(screen.height);
+
+    let left = win_left.max(scr_left);
+    let top = win_top.max(scr_top);
+    let right = win_right.min(scr_right);
+    let bottom = win_bottom.min(scr_bottom);
     if right <= left || bottom <= top {
         return UvRect::FULL;
     }
-    UvRect::new(
-        (left - screen.x) as f32 / screen.width as f32,
-        (top - screen.y) as f32 / screen.height as f32,
-        (right - left) as f32 / screen.width as f32,
-        (bottom - top) as f32 / screen.height as f32,
-    )
+    let inv_w = 1.0 / f64::from(screen.width);
+    let inv_h = 1.0 / f64::from(screen.height);
+    let u = (((left - scr_left) as f64) * inv_w).clamp(0.0, 1.0) as f32;
+    let v = (((top - scr_top) as f64) * inv_h).clamp(0.0, 1.0) as f32;
+    let w = (((right - left) as f64) * inv_w).clamp(0.0, 1.0) as f32;
+    let h = (((bottom - top) as f64) * inv_h).clamp(0.0, 1.0) as f32;
+    if u.is_finite() && v.is_finite() && w.is_finite() && h.is_finite() {
+        UvRect::new(u, v, w, h)
+    } else {
+        UvRect::FULL
+    }
 }
 
 #[cfg(test)]
@@ -1356,5 +1391,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn pixel_rect_bounds_and_sample_uv_never_overflow_on_extreme_coordinates() {
+        let huge = PixelRect::new(100, -50, u32::MAX, u32::MAX);
+        assert_eq!(huge.right(), i32::MAX);
+        assert_eq!(huge.bottom(), i32::MAX);
+
+        let screen = PixelRect::new(i32::MIN + 10, i32::MIN + 10, 1000, 1000);
+        let window = PixelRect::new(i32::MIN + 260, i32::MIN + 510, 500, 250);
+        let uv = sample_uv(Some(window), Some(screen));
+        assert!((uv.x - 0.25).abs() < 1e-6);
+        assert!((uv.y - 0.5).abs() < 1e-6);
+        assert!((uv.width - 0.5).abs() < 1e-6);
+        assert!((uv.height - 0.25).abs() < 1e-6);
+
+        let spanning = PixelRect::new(-100, -100, u32::MAX, u32::MAX);
+        let uv_span = sample_uv(Some(spanning), Some(SCREEN));
+        assert_eq!(uv_span, UvRect::FULL);
+    }
+
+    #[test]
+    fn wallpaper_texture_effective_sigma_sanitizes_non_finite_and_negative_values() {
+        let mut texture = WallpaperTexture {
+            width: 1920,
+            height: 1080,
+            screen_width: 1920,
+            screen_height: 1080,
+            dpi_scale: 1.0,
+            max_width: 0,
+            sigma: f32::NAN,
+            dark: true,
+            material: MaterialKind::Mica,
+        };
+        assert_eq!(texture.effective_sigma(), 0.0);
+        texture.sigma = f32::INFINITY;
+        assert_eq!(texture.effective_sigma(), 0.0);
+        texture.sigma = f32::NEG_INFINITY;
+        assert_eq!(texture.effective_sigma(), 0.0);
+        texture.sigma = -4.0;
+        assert_eq!(texture.effective_sigma(), 0.0);
+        texture.sigma = 16.0;
+        assert_eq!(texture.effective_sigma(), 16.0);
+        assert_eq!(texture.effective_max_width(), DEFAULT_MAX_WIDTH);
     }
 }

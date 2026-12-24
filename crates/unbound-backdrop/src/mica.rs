@@ -20,6 +20,28 @@ pub const DEFAULT_MAX_WIDTH: u32 = 640;
 /// ——那是 Acrylic 的做法，Mica 要保留构图与明暗层次。
 pub const DEFAULT_SIGMA: f32 = 16.0;
 
+/// 规范化磨砂 sigma：非有限值（`NaN` / `±Inf`）与非正值统一归零，防止模糊半径溢出或触发 NaN 传播。
+#[inline]
+#[must_use]
+pub(crate) fn sanitize_sigma(sigma: f32) -> f32 {
+    if sigma.is_finite() && sigma > 0.0 {
+        sigma
+    } else {
+        0.0
+    }
+}
+
+/// 规范化纹理最大宽度：`0` 统一回落到 [`DEFAULT_MAX_WIDTH`]。
+#[inline]
+#[must_use]
+pub(crate) const fn effective_max_width(max_width: u32) -> u32 {
+    if max_width == 0 {
+        DEFAULT_MAX_WIDTH
+    } else {
+        max_width
+    }
+}
+
 /// 一次生成请求。
 #[derive(Clone, Copy, Debug)]
 pub struct MicaRequest {
@@ -93,10 +115,12 @@ impl MicaRequest {
         if self.material != other.material {
             return false;
         }
-        if self.dark != other.dark || self.max_width.max(1) != other.max_width.max(1) {
+        if self.dark != other.dark
+            || effective_max_width(self.max_width) != effective_max_width(other.max_width)
+        {
             return false;
         }
-        if (self.sigma.max(0.0) - other.sigma.max(0.0)).abs() > f32::EPSILON {
+        if (sanitize_sigma(self.sigma) - sanitize_sigma(other.sigma)).abs() > f32::EPSILON {
             return false;
         }
         if self.screen_width.max(1) != other.screen_width.max(1)
@@ -157,40 +181,37 @@ pub fn generate_from_rgba8(
         wallpaper_rgba,
     )?;
     let screen = (request.screen_width.max(1), request.screen_height.max(1));
-    let rendered = render_texture(
+    let mut image = render_blurred_only(
         &wallpaper,
         screen,
         (0, 0, screen.0, screen.1),
-        request.max_width.max(1),
-        request.sigma.max(0.0),
+        effective_max_width(request.max_width),
+        sanitize_sigma(request.sigma),
     )?;
-    let tinted = tint(
-        &rendered.blurred,
+    tint_in_place(
+        &mut image,
         &ToneRecipe::for_material(request.material, request.dark),
     );
-    Some(tinted.into_raw())
+    Some(image.into_raw())
 }
 
 #[must_use]
 pub fn generate(request: &MicaRequest) -> Option<MicaImage> {
     let screen = (request.screen_width.max(1), request.screen_height.max(1));
-    let max_width = if request.max_width == 0 {
-        DEFAULT_MAX_WIDTH
-    } else {
-        request.max_width
-    };
+    let max_width = effective_max_width(request.max_width);
     let (wallpaper, ..) = load_wallpaper_for_query(request.query, max_width).ok()?;
-    let rendered = render_texture(
+    let mut image = render_blurred_only(
         &wallpaper,
         screen,
         (0, 0, screen.0, screen.1),
         max_width,
-        request.sigma.max(0.0),
+        sanitize_sigma(request.sigma),
     )?;
-    encode(tint(
-        &rendered.blurred,
+    tint_in_place(
+        &mut image,
         &ToneRecipe::for_material(request.material, request.dark),
-    ))
+    );
+    encode(image)
 }
 
 /// 把像素图编码为 PNG。
@@ -235,6 +256,9 @@ impl TextureGeometry {
 
     /// 一个纹理像素对应多少屏幕物理像素。
     pub fn screen_per_texture(&self) -> (f64, f64) {
+        if self.target_size.0 == 0 || self.target_size.1 == 0 {
+            return (0.0, 0.0);
+        }
         let (span_x, span_y) = self.screen_span();
         (
             span_x / f64::from(self.target_size.0),
@@ -248,12 +272,16 @@ impl TextureGeometry {
     /// 在 4K 屏上也必须宽 16 像素，否则壁纸或屏幕分辨率一变观感就跟着漂。
     /// 换算按「一个纹理像素等于多少屏幕像素」的比例反推。
     pub fn texture_sigma(&self, sigma_screen: f32) -> f32 {
-        let (per_x, per_y) = self.screen_per_texture();
-        let per_texture = 0.5 * (per_x + per_y);
-        if per_texture <= 0.0 {
+        let sigma_screen = sanitize_sigma(sigma_screen);
+        if sigma_screen == 0.0 {
             return 0.0;
         }
-        sigma_screen / per_texture as f32
+        let (per_x, per_y) = self.screen_per_texture();
+        let per_texture = 0.5 * (per_x + per_y);
+        if !per_texture.is_finite() || per_texture <= 0.0 {
+            return 0.0;
+        }
+        sanitize_sigma(sigma_screen / per_texture as f32)
     }
 }
 
@@ -264,6 +292,59 @@ impl TextureGeometry {
 ///
 /// 降采样先于模糊：Triangle 低通 + 小图模糊与原分辨率模糊视觉一致，成本低
 /// 一个量级；模糊半径按屏幕锚定换算，缩小不会削弱磨砂。
+/// 裁剪并降采样到目标纹理尺寸，同时产出纹理几何。
+///
+/// 当 cover 裁剪正好覆盖整张壁纸时直接零拷贝借用原图，避免多余整图复制。
+fn prepare_small_texture(
+    wallpaper: &RgbaImage,
+    screen: (u32, u32),
+    viewport: (i32, i32, u32, u32),
+    max_width: u32,
+) -> Option<(RgbaImage, TextureGeometry)> {
+    let crop = cover_crop(
+        wallpaper.dimensions(),
+        (f64::from(screen.0), f64::from(screen.1)),
+        viewport,
+    )?;
+    let max_width = effective_max_width(max_width);
+    let crop_width = crop.rect.2 - crop.rect.0;
+    let crop_height = crop.rect.3 - crop.rect.1;
+    let ratio = (f64::from(max_width) / f64::from(crop_width)).min(1.0);
+    let target_width = ((f64::from(crop_width) * ratio).round() as u32).max(1);
+    let target_height = ((f64::from(crop_height) * ratio).round() as u32).max(1);
+
+    let full_wallpaper = crop.rect == (0, 0, wallpaper.width(), wallpaper.height());
+    let small = if full_wallpaper {
+        wallpaper.resize_triangle(target_width, target_height)
+    } else {
+        let crop_image = wallpaper.crop_imm(crop.rect.0, crop.rect.1, crop_width, crop_height);
+        crop_image.resize_triangle(target_width, target_height)
+    };
+
+    let geometry = TextureGeometry {
+        scale: crop.scale,
+        crop_size: (crop_width, crop_height),
+        target_size: (target_width, target_height),
+    };
+    Some((small, geometry))
+}
+
+/// 仅产出磨砂后纹理（供生产生成路径复用，避免保留未使用的参考副本并原地执行模糊）。
+fn render_blurred_only(
+    wallpaper: &RgbaImage,
+    screen: (u32, u32),
+    viewport: (i32, i32, u32, u32),
+    max_width: u32,
+    sigma: f32,
+) -> Option<RgbaImage> {
+    let (mut small, geometry) = prepare_small_texture(wallpaper, screen, viewport, max_width)?;
+    let sigma = sanitize_sigma(sigma);
+    if sigma > f32::EPSILON {
+        blur_in_place(&mut small, geometry.texture_sigma(sigma));
+    }
+    Some(small)
+}
+
 pub(crate) fn render_texture(
     wallpaper: &RgbaImage,
     screen: (u32, u32),
@@ -271,38 +352,15 @@ pub(crate) fn render_texture(
     max_width: u32,
     sigma: f32,
 ) -> Option<RenderedTexture> {
-    let crop = cover_crop(
-        wallpaper.dimensions(),
-        (f64::from(screen.0), f64::from(screen.1)),
-        viewport,
-    )?;
-    let crop_image = wallpaper.crop_imm(
-        crop.rect.0,
-        crop.rect.1,
-        crop.rect.2 - crop.rect.0,
-        crop.rect.3 - crop.rect.1,
-    );
-    let (crop_width, crop_height) = crop_image.dimensions();
-
-    let ratio = (f64::from(max_width) / f64::from(crop_width)).min(1.0);
-    let target_width = ((f64::from(crop_width) * ratio).round() as u32).max(1);
-    let target_height = ((f64::from(crop_height) * ratio).round() as u32).max(1);
-    let small = crop_image.resize_triangle(target_width, target_height);
-
-    let geometry = TextureGeometry {
-        scale: crop.scale,
-        crop_size: (crop_width, crop_height),
-        target_size: (target_width, target_height),
-    };
-    let sigma = sigma.max(0.0);
-    let (blurred, reference) = if sigma <= f32::EPSILON {
-        (small.clone(), small)
-    } else {
-        (blur(&small, geometry.texture_sigma(sigma)), small)
-    };
+    let (small, geometry) = prepare_small_texture(wallpaper, screen, viewport, max_width)?;
+    let sigma = sanitize_sigma(sigma);
+    let mut blurred = small.clone();
+    if sigma > f32::EPSILON {
+        blur_in_place(&mut blurred, geometry.texture_sigma(sigma));
+    }
     Some(RenderedTexture {
         blurred,
-        reference,
+        reference: small,
         geometry,
     })
 }
@@ -447,9 +505,10 @@ impl ToneRecipe {
 /// - 明度以基准色为轴压缩，保留系数由配方给出，保证任何壁纸上的文字对比度；
 /// - 色偏按配方比例稀释并限幅，保留壁纸的低频色调，但不铺开彩雾；
 /// - 配方需要更深层次时再向第二层基准压缩一次。
-pub(crate) fn tint(image: &RgbaImage, recipe: &ToneRecipe) -> RgbaImage {
-    RgbaImage::from_fn(image.width(), image.height(), |x, y| {
-        let pixel = image.get_pixel(x, y);
+///
+/// 原地执行以消除额外整图堆分配。
+pub(crate) fn tint_in_place(image: &mut RgbaImage, recipe: &ToneRecipe) {
+    for pixel in image.as_bytes_mut().chunks_exact_mut(4) {
         let (r, g, b) = (
             f32::from(pixel[0]),
             f32::from(pixel[1]),
@@ -465,80 +524,120 @@ pub(crate) fn tint(image: &RgbaImage, recipe: &ToneRecipe) -> RgbaImage {
                 .clamp(-recipe.chroma_limit, recipe.chroma_limit);
             (depth + bias).clamp(0.0, 255.0).round() as u8
         };
-        [mix(r), mix(g), mix(b), 255]
-    })
+        pixel[0] = mix(r);
+        pixel[1] = mix(g);
+        pixel[2] = mix(b);
+        pixel[3] = 255;
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn tint(image: &RgbaImage, recipe: &ToneRecipe) -> RgbaImage {
+    let mut out = image.clone();
+    tint_in_place(&mut out, recipe);
+    out
 }
 
 /// 磨砂模糊：三次 box blur 近似高斯，O(n) 前缀和滑动窗口。
 ///
-/// `imageops::blur` 对每个像素重新求邻域和（O(n×半径)），sigma=20 时 debug
-/// 构建约 1.27s；前缀和实现每像素 O(1)，同样参数约 30ms，视觉一致。
-fn blur(image: &RgbaImage, sigma: f32) -> RgbaImage {
-    // 三次 box blur 的等效方差 ≈ r(r+1)，反解 r ≈ sigma·√(3/4)+0.5。
-    let radius = ((sigma * 0.866) as usize + 1).max(1);
-    let mut result = image.clone();
-    for _ in 0..3 {
-        result = box_blur_pass(&result, radius);
+/// 原地复用单一前缀和缓冲区完成全部 3 轮水平/垂直模糊，将整图克隆与前缀缓冲分配
+/// 从 10 次压降至 1 次；同时对非有限与超大 `sigma` 按图像最大边长安全钳制，杜绝整数溢出。
+fn blur_in_place(image: &mut RgbaImage, sigma: f32) {
+    let (width, height) = image.dimensions();
+    let (width, height) = (width as usize, height as usize);
+    if width == 0 || height == 0 {
+        return;
     }
+    let sigma = sanitize_sigma(sigma);
+    if sigma == 0.0 {
+        return;
+    }
+    let max_dim = width.max(height);
+    // 三次 box blur 的等效方差 ≈ r(r+1)，反解 r ≈ sigma·√(3/4)+0.5；
+    // 超过 max_dim 的半径在边界钳制窗口下与 max_dim 完全等价，直接封顶消除溢出。
+    let scaled = (f64::from(sigma) * 0.866).min(max_dim as f64);
+    let radius = ((scaled as usize).saturating_add(1)).clamp(1, max_dim);
+
+    let mut prefix = vec![[0u64; 4]; max_dim + 1];
+    let data = image.as_bytes_mut();
+    for _ in 0..3 {
+        box_blur_pass_in_place(data, width, height, radius, &mut prefix);
+    }
+}
+
+#[cfg(test)]
+fn blur(image: &RgbaImage, sigma: f32) -> RgbaImage {
+    let mut result = image.clone();
+    blur_in_place(&mut result, sigma);
     result
 }
 
-/// 单次 box blur（水平 + 垂直各一遍），边界 clamp 复制，前缀和实现 O(1) 窗口均值。
-fn box_blur_pass(image: &RgbaImage, radius: usize) -> RgbaImage {
-    let (width, height) = image.dimensions();
-    let (width, height) = (width as usize, height as usize);
+/// 单次原地 box blur（水平 + 垂直各一遍），边界 clamp 复制，前缀和实现 O(1) 窗口均值。
+fn box_blur_pass_in_place(
+    data: &mut [u8],
+    width: usize,
+    height: usize,
+    radius: usize,
+    prefix: &mut [[u64; 4]],
+) {
     let radius = radius.max(1);
-    let mut result = image.clone();
+    let stride = width * 4;
 
-    // 水平 pass
-    {
-        let mut prefix = vec![[0i64; 4]; width + 1];
+    // 水平 pass（整行先累加进 prefix，再从 prefix 原地写回该行）
+    for y in 0..height {
+        let row = &mut data[y * stride..(y + 1) * stride];
+        prefix[0] = [0; 4];
+        for (x, px) in row.chunks_exact(4).enumerate() {
+            let prev = prefix[x];
+            prefix[x + 1] = [
+                prev[0] + u64::from(px[0]),
+                prev[1] + u64::from(px[1]),
+                prev[2] + u64::from(px[2]),
+                prev[3] + u64::from(px[3]),
+            ];
+        }
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let left = x.saturating_sub(radius);
+            let right = x.saturating_add(radius).min(width - 1);
+            let count = (right - left + 1) as u64;
+            let p_right = prefix[right + 1];
+            let p_left = prefix[left];
+            px[0] = ((p_right[0] - p_left[0]) / count) as u8;
+            px[1] = ((p_right[1] - p_left[1]) / count) as u8;
+            px[2] = ((p_right[2] - p_left[2]) / count) as u8;
+            px[3] = ((p_right[3] - p_left[3]) / count) as u8;
+        }
+    }
+
+    // 垂直 pass（整列先累加进 prefix，再从 prefix 原地写回该列）
+    for x in 0..width {
+        let col_offset = x * 4;
+        prefix[0] = [0; 4];
+        let mut idx = col_offset;
         for y in 0..height {
-            prefix[0] = [0; 4];
-            for x in 0..width {
-                let pixel = image.get_pixel(x as u32, y as u32);
-                for channel in 0..4 {
-                    prefix[x + 1][channel] = prefix[x][channel] + pixel[channel] as i64;
-                }
-            }
-            for x in 0..width {
-                let left = x.saturating_sub(radius);
-                let right = (x + radius).min(width - 1);
-                let count = (right - left + 1) as i64;
-                let mut out = [0u8; 4];
-                for channel in 0..4 {
-                    out[channel] =
-                        ((prefix[right + 1][channel] - prefix[left][channel]) / count) as u8;
-                }
-                result.put_pixel(x as u32, y as u32, out);
-            }
+            let prev = prefix[y];
+            prefix[y + 1] = [
+                prev[0] + u64::from(data[idx]),
+                prev[1] + u64::from(data[idx + 1]),
+                prev[2] + u64::from(data[idx + 2]),
+                prev[3] + u64::from(data[idx + 3]),
+            ];
+            idx += stride;
+        }
+        let mut out_idx = col_offset;
+        for y in 0..height {
+            let top = y.saturating_sub(radius);
+            let bottom = y.saturating_add(radius).min(height - 1);
+            let count = (bottom - top + 1) as u64;
+            let p_bottom = prefix[bottom + 1];
+            let p_top = prefix[top];
+            data[out_idx] = ((p_bottom[0] - p_top[0]) / count) as u8;
+            data[out_idx + 1] = ((p_bottom[1] - p_top[1]) / count) as u8;
+            data[out_idx + 2] = ((p_bottom[2] - p_top[2]) / count) as u8;
+            data[out_idx + 3] = ((p_bottom[3] - p_top[3]) / count) as u8;
+            out_idx += stride;
         }
     }
-    // 垂直 pass
-    {
-        let mut prefix = vec![[0i64; 4]; height + 1];
-        for x in 0..width {
-            prefix[0] = [0; 4];
-            for y in 0..height {
-                let pixel = result.get_pixel(x as u32, y as u32);
-                for channel in 0..4 {
-                    prefix[y + 1][channel] = prefix[y][channel] + pixel[channel] as i64;
-                }
-            }
-            for y in 0..height {
-                let top = y.saturating_sub(radius);
-                let bottom = (y + radius).min(height - 1);
-                let count = (bottom - top + 1) as i64;
-                let mut out = [0u8; 4];
-                for channel in 0..4 {
-                    out[channel] =
-                        ((prefix[bottom + 1][channel] - prefix[top][channel]) / count) as u8;
-                }
-                result.put_pixel(x as u32, y as u32, out);
-            }
-        }
-    }
-    result
 }
 
 #[cfg(test)]
@@ -842,5 +941,42 @@ mod tests {
                 "dark MicaAlt luminance must stay in calm dark band, got {px:?}"
             );
         }
+    }
+
+    #[test]
+    fn non_finite_and_extreme_sigma_never_panic_or_poison_cache_matching() {
+        let mut base = MicaRequest::new(1920, 1080, true);
+        base.sigma = 0.0;
+
+        for bad_sigma in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -12.0] {
+            let mut req = base;
+            req.sigma = bad_sigma;
+            assert!(
+                base.matches(&req) && req.matches(&base),
+                "non-finite or negative sigma {bad_sigma} must normalize to 0.0"
+            );
+        }
+
+        // max_width == 0 等价于 DEFAULT_MAX_WIDTH
+        let mut zero_width = base;
+        zero_width.max_width = 0;
+        let mut default_width = base;
+        default_width.max_width = DEFAULT_MAX_WIDTH;
+        assert!(zero_width.matches(&default_width));
+
+        // 极端与非有限 sigma 经 generate_from_rgba8 与 blur 均不得 panic
+        let wallpaper = RgbaImage::from_pixel(16, 16, [80, 120, 200, 255]);
+        for sigma in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 1.0e20] {
+            let mut req = MicaRequest::new(16, 16, true);
+            req.max_width = 16;
+            req.sigma = sigma;
+            let raw = generate_from_rgba8(16, 16, wallpaper.as_bytes().to_vec(), &req)
+                .expect("generate_from_rgba8 must succeed for sanitized sigma");
+            assert_eq!(raw.len(), 16 * 16 * 4);
+            assert!(raw.chunks_exact(4).all(|px| px[3] == 255));
+        }
+
+        let blurred_extreme = blur(&wallpaper, 1.0e30);
+        assert_eq!(blurred_extreme, wallpaper);
     }
 }

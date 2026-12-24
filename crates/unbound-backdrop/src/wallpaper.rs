@@ -65,6 +65,7 @@ fn injected_primary_screen_metrics() -> Option<PrimaryScreenMetrics> {
 /// 已解码并降采样后的壁纸。按「文件修改时间 + 大小 + 目标最大边长」失效，
 /// 避免反复解码 4K JPEG，同时确保全局缓存仅常驻降采样结果而不滞留全分辨率原图。
 struct CachedWallpaper {
+    path: PathBuf,
     modified: SystemTime,
     len: u64,
     max_dim: u32,
@@ -171,6 +172,9 @@ pub fn parse_kde_wallpaper_config(content: &str) -> Option<PathBuf> {
 }
 
 fn percent_decode_path(input: &str) -> String {
+    if !input.as_bytes().contains(&b'%') {
+        return input.to_owned();
+    }
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -185,7 +189,8 @@ fn percent_decode_path(input: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out)
+        .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned())
 }
 
 fn hex_nibble(byte: u8) -> Option<u8> {
@@ -666,12 +671,7 @@ pub fn load_wallpaper_for_query(
         WallpaperContent::SolidColor(rgba) => {
             clear_wallpaper_cache();
             let side = 64u32.min(max_dim);
-            let mut img = RgbaImage::new(side, side);
-            for y in 0..side {
-                for x in 0..side {
-                    img.put_pixel(x, y, rgba);
-                }
-            }
+            let img = RgbaImage::from_pixel(side, side, rgba);
             Ok((Arc::new(img), SystemTime::UNIX_EPOCH, 0))
         }
     }
@@ -811,7 +811,11 @@ fn load_wallpaper_from_path(
             .lock()
             .map_err(|_| "wallpaper cache poisoned".to_string())?;
         if let Some(entry) = guard.as_ref() {
-            if entry.modified == modified && entry.len == len && entry.max_dim == max_dim {
+            if entry.path == path
+                && entry.modified == modified
+                && entry.len == len
+                && entry.max_dim == max_dim
+            {
                 return Ok((Arc::clone(&entry.image), modified, len));
             }
         }
@@ -832,6 +836,7 @@ fn load_wallpaper_from_path(
         .lock()
         .map_err(|_| "wallpaper cache poisoned".to_string())?;
     *guard = Some(CachedWallpaper {
+        path: path.to_path_buf(),
         modified,
         len,
         max_dim,
@@ -900,8 +905,13 @@ pub fn primary_screen_scale() -> f32 {
 #[must_use]
 pub fn primary_screen_logical_size() -> Option<(u32, u32)> {
     if let Some(metrics) = injected_primary_screen_metrics() {
-        let width = (f64::from(metrics.width) / f64::from(metrics.scale)).round() as u32;
-        let height = (f64::from(metrics.height) / f64::from(metrics.scale)).round() as u32;
+        let scaled_w = f64::from(metrics.width) / f64::from(metrics.scale);
+        let scaled_h = f64::from(metrics.height) / f64::from(metrics.scale);
+        if !scaled_w.is_finite() || !scaled_h.is_finite() {
+            return None;
+        }
+        let width = scaled_w.round() as u32;
+        let height = scaled_h.round() as u32;
         return (width > 0 && height > 0).then_some((width, height));
     }
     #[cfg(target_os = "windows")]
