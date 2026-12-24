@@ -813,6 +813,16 @@ impl Tween {
             true
         }
     }
+
+    /// 以非缩放时间步 `unscaled_dt` 推进缓动过渡（不受游戏暂停 `time_scale = 0` 影响）。
+    pub fn step_unscaled(&mut self, unscaled_dt: f32) -> bool {
+        self.step(unscaled_dt, MotionPolicy::normal())
+    }
+
+    /// 在显式 [`MotionPolicy`] 下以非缩放时间步 `unscaled_dt` 推进缓动过渡。
+    pub fn step_unscaled_with_policy(&mut self, unscaled_dt: f32, policy: MotionPolicy) -> bool {
+        self.step(unscaled_dt, policy)
+    }
 }
 
 #[cfg(test)]
@@ -1353,5 +1363,22 @@ mod tests {
         let dt = fast.effective_dt_for(MotionCategory::Movement, f32::MAX);
         assert!(dt.is_finite());
         assert_eq!(dt, f32::MAX);
+    }
+
+    #[test]
+    fn tween_step_unscaled_converges_independently_of_gameplay_pause() {
+        let mut tween = MotionToken::PanelResize.tween(0.0, 1.0);
+        let mut frames = 0u32;
+        while tween.step_unscaled(1.0 / 60.0) {
+            frames += 1;
+            assert!(frames < 120, "unscaled tween must converge within 2s");
+        }
+        assert!(tween.is_settled());
+        assert_eq!(tween.value(), 1.0);
+
+        // 减弱动画策略下仍遵循无障碍瞬切。
+        let mut reduced = MotionToken::PanelResize.tween(0.0, 1.0);
+        assert!(!reduced.step_unscaled_with_policy(1.0 / 60.0, MotionPolicy::reduced()));
+        assert_eq!(reduced.value(), 1.0);
     }
 }

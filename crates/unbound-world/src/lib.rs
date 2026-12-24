@@ -28,10 +28,14 @@ use std::borrow::Cow;
 use rustc_hash::{FxHashMap, FxHashSet};
 use slotmap::{Key, SlotMap, new_key_type};
 use unbound_abi::{NodeFlags, NodeTag, RawAction, RawNodeDesc, bitflags_like};
-use unbound_math::{CORNER_N_ROUND, Rect, Vec2, canonicalize_corner_n, project_rounded_radii};
+use unbound_math::{
+    Affine2, CORNER_N_ROUND, Rect, Vec2, canonicalize_corner_n, project_rounded_radii,
+};
 
+pub mod render_transform;
 pub mod virtualize;
 
+pub use render_transform::RenderTransform;
 pub use virtualize::{TreeRow, VirtualGrid, VirtualList, VirtualTree, WindowUpdate};
 
 new_key_type! {
@@ -82,6 +86,18 @@ impl DirtyLevel {
 }
 
 bitflags_like! {
+    /// 3 级节点脏标记：`Paint`（自身绘制/变换）、`Layout`（自身布局）与 `Child`（后代存在脏节点）。
+    pub struct DirtyFlags: u8 {
+        /// 仅自身绘制或 `RenderTransform` 变更：不触发 `taffy` 布局重排，也不向祖先传播。
+        const PAINT  = 1 << 0;
+        /// 自身布局约束或尺寸变更：向祖先传播直至最近 `RelayoutBoundary` 或根节点。
+        const LAYOUT = 1 << 1;
+        /// 子树中存在脏后代：向祖先传播直至根节点，供自顶向下遍历剪枝。
+        const CHILD  = 1 << 2;
+    }
+}
+
+bitflags_like! {
     /// 每节点状态位标记，打包在单个 `u32` 中，使节点标记与几何信息
     /// 共同装入同一个缓存行。
     pub struct NodeState: u32 {
@@ -104,6 +120,8 @@ bitflags_like! {
         const VIRTUALIZED       = 1 << 7;
         /// 节点绑定了交互动作。
         const INTERACTIVE       = 1 << 8;
+        /// 高频易变节点（如血条、伤害飘字、小地图图标）：每帧直通渲染更新，不污染父链布局缓存。
+        const VOLATILE          = 1 << 9;
     }
 }
 
@@ -192,6 +210,12 @@ impl NodeData {
     #[must_use]
     pub fn is_relayout_boundary(&self) -> bool {
         self.state.contains(NodeState::RELAYOUT_BOUNDARY)
+    }
+
+    /// 判断节点是否标记为高频易变（`Volatile`）。
+    #[must_use]
+    pub fn is_volatile(&self) -> bool {
+        self.state.contains(NodeState::VOLATILE)
     }
 
     #[must_use]
@@ -332,7 +356,10 @@ impl NodeDebugMeta {
 pub struct WorldStats {
     pub nodes: u32,
     pub paint_dirty: u32,
+    pub transform_dirty: u32,
     pub layout_dirty: u32,
+    pub child_dirty: u32,
+    pub volatile_nodes: u32,
     pub topology_dirty: bool,
     pub relayout_boundaries: u32,
     pub nodes_visited: u32,
@@ -342,7 +369,11 @@ impl WorldStats {
     /// 当上一帧完全无需工作时返回 true。
     #[must_use]
     pub fn is_idle(&self) -> bool {
-        self.paint_dirty == 0 && self.layout_dirty == 0 && !self.topology_dirty
+        self.paint_dirty == 0
+            && self.transform_dirty == 0
+            && self.layout_dirty == 0
+            && self.child_dirty == 0
+            && !self.topology_dirty
     }
 }
 
@@ -351,8 +382,12 @@ pub struct UiWorld {
     nodes: SlotMap<NodeId, NodeData>,
     texts: FxHashMap<NodeId, String>,
     debug_metas: FxHashMap<NodeId, NodeDebugMeta>,
+    render_transforms: FxHashMap<NodeId, RenderTransform>,
     paint_dirty: FxHashSet<NodeId>,
+    transform_dirty: FxHashSet<NodeId>,
     layout_dirty: FxHashSet<NodeId>,
+    child_dirty: FxHashSet<NodeId>,
+    volatile_nodes: FxHashSet<NodeId>,
     topology_dirty: bool,
     root: NodeId,
     /// 上一次脏传播期间访问过的节点数（用于诊断）。
@@ -370,7 +405,10 @@ impl core::fmt::Debug for UiWorld {
         f.debug_struct("UiWorld")
             .field("nodes", &self.nodes.len())
             .field("paint_dirty", &self.paint_dirty.len())
+            .field("transform_dirty", &self.transform_dirty.len())
             .field("layout_dirty", &self.layout_dirty.len())
+            .field("child_dirty", &self.child_dirty.len())
+            .field("volatile_nodes", &self.volatile_nodes.len())
             .field("topology_dirty", &self.topology_dirty)
             .finish_non_exhaustive()
     }
@@ -393,8 +431,12 @@ impl UiWorld {
             nodes,
             texts: FxHashMap::default(),
             debug_metas: FxHashMap::default(),
+            render_transforms: FxHashMap::default(),
             paint_dirty: FxHashSet::default(),
+            transform_dirty: FxHashSet::default(),
             layout_dirty: FxHashSet::default(),
+            child_dirty: FxHashSet::default(),
+            volatile_nodes: FxHashSet::default(),
             topology_dirty: true,
             root,
             visited: 0,
@@ -562,8 +604,12 @@ impl UiWorld {
             }
             self.texts.remove(&current);
             self.debug_metas.remove(&current);
+            self.render_transforms.remove(&current);
             self.paint_dirty.remove(&current);
+            self.transform_dirty.remove(&current);
             self.layout_dirty.remove(&current);
+            self.child_dirty.remove(&current);
+            self.volatile_nodes.remove(&current);
         }
         self.topology_dirty = true;
     }
@@ -816,19 +862,26 @@ impl UiWorld {
             outer_geometry_changed || layout_inner_or_grid_changed(&node.desc, &desc);
         let radius_changed = node.desc.radius != desc.radius;
         let was_boundary = node.is_relayout_boundary();
-        let preserved = node.state & (NodeState::LAID_OUT | NodeState::VIRTUALIZED);
+        let preserved =
+            node.state & (NodeState::LAID_OUT | NodeState::VIRTUALIZED | NodeState::VOLATILE);
         node.desc = desc;
         node.state = state_from_desc(&node.desc) | preserved;
         let is_boundary = node.is_relayout_boundary();
+        let is_volatile = node.is_volatile();
         let clips_children = node.state.contains(NodeState::CLIPS_CHILDREN);
         if was_boundary != is_boundary {
             self.mark_topology_dirty();
         } else if layout_changed {
-            self.mark_layout_dirty(id);
-            // 即使节点自身是 RELAYOUT_BOUNDARY，其外框尺寸/绝对定位 inset 变更仍由父节点排版决定，
-            // 必须同步标脏父节点，防止局部 solve_boundaries 锁死旧 origin 导致兄弟节点重叠错位。
-            if outer_geometry_changed && is_boundary && parent != id {
-                self.mark_layout_dirty(parent);
+            if is_volatile {
+                // Volatile 节点高频更新直通重绘，不污染父链布局缓存。
+                self.mark_paint_dirty(id);
+            } else {
+                self.mark_layout_dirty(id);
+                // 即使节点自身是 RELAYOUT_BOUNDARY，其外框尺寸/绝对定位 inset 变更仍由父节点排版决定，
+                // 必须同步标脏父节点，防止局部 solve_boundaries 锁死旧 origin 导致兄弟节点重叠错位。
+                if outer_geometry_changed && is_boundary && parent != id {
+                    self.mark_layout_dirty(parent);
+                }
             }
         } else {
             if radius_changed && clips_children {
@@ -910,7 +963,117 @@ impl UiWorld {
         self.mark_paint_dirty(id);
     }
 
-    /// 标记节点为仅重绘脏并立即停止：祖先节点不关心颜色变更，因此无需向上传播。
+    /// 读取节点的纯视觉 [`RenderTransform`]（未显式设置或节点不存在时返回恒等变换）。
+    #[must_use]
+    pub fn render_transform(&self, id: NodeId) -> RenderTransform {
+        self.render_transforms
+            .get(&id)
+            .copied()
+            .unwrap_or(RenderTransform::IDENTITY)
+    }
+
+    /// 更新节点的纯视觉 [`RenderTransform`]，与 Flexbox 布局彻底解耦。
+    ///
+    /// 仅当变换确实发生变化时标记 `paint_dirty` 与 `transform_dirty` 并返回 `true`，
+    /// 绝不标记 `layout_dirty`、`child_dirty` 或 `topology_dirty`。
+    pub fn set_render_transform(&mut self, id: NodeId, transform: RenderTransform) -> bool {
+        if !self.nodes.contains_key(id) {
+            return false;
+        }
+        let clean = transform.sanitized();
+        let current = self.render_transform(id);
+        if current.eq_bits(&clean) {
+            return false;
+        }
+        if clean.is_identity() {
+            self.render_transforms.remove(&id);
+        } else {
+            self.render_transforms.insert(id, clean);
+        }
+        self.paint_dirty.insert(id);
+        self.transform_dirty.insert(id);
+        true
+    }
+
+    /// 重置节点的 [`RenderTransform`] 为恒等变换（仅在原变换非恒等时标脏绘制/变换）。
+    pub fn clear_render_transform(&mut self, id: NodeId) -> bool {
+        self.set_render_transform(id, RenderTransform::IDENTITY)
+    }
+
+    /// 计算节点当前 [`RenderTransform`] 在世界空间中的 [`Affine2`] 矩阵。
+    #[must_use]
+    pub fn render_transform_affine(&self, id: NodeId) -> Affine2 {
+        let Some(node) = self.nodes.get(id) else {
+            return Affine2::IDENTITY;
+        };
+        self.render_transform(id).to_affine(node.world_rect)
+    }
+
+    /// 消费并清空待上传的 `RenderTransform` 脏节点集合。
+    pub fn take_transform_dirty(&mut self) -> FxHashSet<NodeId> {
+        core::mem::take(&mut self.transform_dirty)
+    }
+
+    /// 判断节点是否存在待上传的 `RenderTransform` 变更。
+    #[must_use]
+    pub fn has_transform_dirty(&self, id: NodeId) -> bool {
+        self.transform_dirty.contains(&id)
+    }
+
+    /// 标记或取消节点的高频易变（`Volatile`）状态。
+    ///
+    /// `Volatile` 节点适用于每帧高频跳动的血条、伤害飘字、小地图图标：
+    /// 其每帧直通渲染更新，绝不向上污染父链布局缓存。
+    pub fn set_volatile(&mut self, id: NodeId, volatile: bool) -> bool {
+        let Some(node) = self.nodes.get_mut(id) else {
+            return false;
+        };
+        let was_volatile = node.is_volatile();
+        if was_volatile == volatile {
+            return false;
+        }
+        if volatile {
+            node.state |= NodeState::VOLATILE;
+            self.volatile_nodes.insert(id);
+        } else {
+            node.state.remove(NodeState::VOLATILE);
+            self.volatile_nodes.remove(&id);
+        }
+        true
+    }
+
+    /// 查询节点是否处于 `Volatile` 高频易变旁路模式。
+    #[must_use]
+    pub fn is_volatile(&self, id: NodeId) -> bool {
+        self.nodes.get(id).is_some_and(NodeData::is_volatile)
+    }
+
+    /// 遍历当前注册的全部 `Volatile` 节点。
+    pub fn volatile_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.volatile_nodes.iter().copied()
+    }
+
+    /// 返回当前注册的 `Volatile` 节点数量。
+    #[must_use]
+    pub fn volatile_count(&self) -> usize {
+        self.volatile_nodes.len()
+    }
+
+    /// 每帧将全部 `Volatile` 节点直通标记为仅重绘脏，不触碰任何父链布局缓存。
+    ///
+    /// 返回本次直通标记的 `Volatile` 节点数量。
+    pub fn flush_volatile_paint(&mut self) -> usize {
+        let mut count = 0usize;
+        for &id in &self.volatile_nodes {
+            if self.nodes.contains_key(id) {
+                self.paint_dirty.insert(id);
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// 标记节点为仅重绘脏并立即停止：祖先节点不关心颜色或视觉变换变更，因此无需向上传播。
     ///
     pub fn mark_paint_dirty(&mut self, id: NodeId) {
         if self.nodes.contains_key(id) {
@@ -918,33 +1081,98 @@ impl UiWorld {
         }
     }
 
-    /// 标记节点为布局脏，并向上传播**直至最近的重布局边界**。
-    /// 这是增量开销模型的核心：固定尺寸卡片内的文本变更只需重算一张卡片，而非整棵树。
+    /// 标记节点及其祖先链为 `Child` 脏（表示子树中存在待处理变更），不触发任何节点布局脏。
+    pub fn mark_child_dirty(&mut self, id: NodeId) {
+        if !self.nodes.contains_key(id) {
+            return;
+        }
+        self.propagate_child_dirty_from(id);
+    }
+
+    fn propagate_child_dirty_from(&mut self, start: NodeId) {
+        let mut current = start;
+        while !current.is_null() {
+            let Some(node) = self.nodes.get(current) else {
+                break;
+            };
+            if !self.child_dirty.insert(current) {
+                break;
+            }
+            current = node.parent;
+        }
+    }
+
+    /// 查询节点当前组合的 3 级脏标记（`Paint` / `Layout` / `Child`）。
+    #[must_use]
+    pub fn dirty_flags(&self, id: NodeId) -> DirtyFlags {
+        let mut flags = DirtyFlags::EMPTY;
+        if self.paint_dirty.contains(&id) {
+            flags |= DirtyFlags::PAINT;
+        }
+        if self.layout_dirty.contains(&id) {
+            flags |= DirtyFlags::LAYOUT;
+        }
+        if self.child_dirty.contains(&id) {
+            flags |= DirtyFlags::CHILD;
+        }
+        flags
+    }
+
+    /// 判断节点是否带有 `Child` 脏标记。
+    #[must_use]
+    pub fn has_child_dirty(&self, id: NodeId) -> bool {
+        self.child_dirty.contains(&id)
+    }
+
+    /// 按深度排序的 `Child` 脏节点只读快照（不排空）。
+    #[must_use]
+    pub fn child_dirty_snapshot(&self) -> Vec<NodeId> {
+        let mut list: Vec<NodeId> = self.child_dirty.iter().copied().collect();
+        list.sort_by_key(|id| (self.nodes.get(*id).map_or(0, |n| n.depth), *id));
+        list
+    }
+
+    /// 消费并清空 `Child` 脏节点集合。
+    pub fn take_child_dirty(&mut self) -> FxHashSet<NodeId> {
+        core::mem::take(&mut self.child_dirty)
+    }
+
+    /// 标记节点为布局脏，并向上传播**直至最近的重布局边界**；同时沿父链向根节点传播 `Child` 脏。
     ///
+    /// 若节点标记为 `Volatile`，则直接走高频渲染旁路：仅标记 `paint_dirty`，
+    /// 绝不向父链传播 `layout_dirty` 或 `child_dirty`。
     pub fn mark_layout_dirty(&mut self, id: NodeId) {
         let Some(node) = self.nodes.get(id) else {
             return;
         };
         self.visited = 0;
+        if node.is_volatile() {
+            self.paint_dirty.insert(id);
+            return;
+        }
+        let parent_id = node.parent;
+        let is_boundary = node.is_relayout_boundary();
         // 若节点已在 `layout_dirty` 中，其上溯至最近重布局边界的祖先链必然已标脏，直接 O(1) 截断。
         if !self.layout_dirty.insert(id) {
             return;
         }
-        // 边界自身即为其停止点。
-        if node.is_relayout_boundary() {
-            return;
-        }
-        let mut current = node.parent;
-        while !current.is_null() {
-            self.visited = self.visited.saturating_add(1);
-            let Some(parent) = self.nodes.get(current) else {
-                break;
-            };
-            // 一旦遇到已标脏祖先或重布局边界即可立即截断，避免同子树批量标脏时重复上溯。
-            if !self.layout_dirty.insert(current) || parent.is_relayout_boundary() {
-                break;
+        // 边界自身即为其布局脏停止点，但仍需向祖先链传播 `Child` 脏以便自顶向下遍历剪枝。
+        if !is_boundary {
+            let mut current = parent_id;
+            while !current.is_null() {
+                self.visited = self.visited.saturating_add(1);
+                let Some(parent) = self.nodes.get(current) else {
+                    break;
+                };
+                // 一旦遇到已标脏祖先或重布局边界即可立即截断，避免同子树批量标脏时重复上溯。
+                if !self.layout_dirty.insert(current) || parent.is_relayout_boundary() {
+                    break;
+                }
+                current = parent.parent;
             }
-            current = parent.parent;
+        }
+        if !parent_id.is_null() {
+            self.propagate_child_dirty_from(parent_id);
         }
         // 子节点变大可能会改变祖先的测量尺寸，但仅限于边界之内；
         // 越过边界后尺寸按定义是固定的。
@@ -1048,7 +1276,10 @@ impl UiWorld {
         WorldStats {
             nodes: u32::try_from(self.nodes.len()).unwrap_or(u32::MAX),
             paint_dirty: u32::try_from(self.paint_dirty.len()).unwrap_or(u32::MAX),
+            transform_dirty: u32::try_from(self.transform_dirty.len()).unwrap_or(u32::MAX),
             layout_dirty: u32::try_from(self.layout_dirty.len()).unwrap_or(u32::MAX),
+            child_dirty: u32::try_from(self.child_dirty.len()).unwrap_or(u32::MAX),
+            volatile_nodes: u32::try_from(self.volatile_nodes.len()).unwrap_or(u32::MAX),
             topology_dirty: self.topology_dirty,
             relayout_boundaries: u32::try_from(self.relayout_boundary_count()).unwrap_or(u32::MAX),
             nodes_visited: self.visited,
@@ -1058,7 +1289,9 @@ impl UiWorld {
     /// 清除所有脏标记（完整帧结束后调用）。
     pub fn clear_dirty(&mut self) {
         self.paint_dirty.clear();
+        self.transform_dirty.clear();
         self.layout_dirty.clear();
+        self.child_dirty.clear();
         self.topology_dirty = false;
         self.visited = 0;
     }
@@ -2243,5 +2476,176 @@ mod tests {
         assert!((w.node(scroller).scroll_offset.y - 120.0).abs() < 1e-4);
         assert!(w.set_scroll(scroller, Vec2::new(f32::NEG_INFINITY, f32::INFINITY)));
         assert!((w.node(scroller).scroll_offset.y - 0.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn render_transform_updates_only_paint_and_transform_without_layout() {
+        let (mut w, root) = world();
+        let hud = w.insert(
+            root,
+            RawNodeDesc::container()
+                .size(400.0, 200.0)
+                .flags(NodeFlags::CLIP),
+            loc(),
+        );
+        let badge = w.insert(hud, RawNodeDesc::container().size(80.0, 24.0), loc());
+
+        let mut rects = FxHashMap::default();
+        rects.insert(root, Rect::new(0.0, 0.0, 1280.0, 720.0));
+        rects.insert(hud, Rect::new(20.0, 20.0, 400.0, 200.0));
+        rects.insert(badge, Rect::new(10.0, 10.0, 80.0, 24.0));
+        w.apply_rects(&rects);
+        w.clear_dirty();
+
+        let mut taffy_layout_runs = 0u32;
+        for frame in 1..=60 {
+            let transform = RenderTransform::IDENTITY
+                .with_translation(Vec2::new(frame as f32 * 2.0, -(frame as f32)))
+                .with_scale(Vec2::new(1.0 + frame as f32 * 0.01, 1.0))
+                .with_rotation(frame as f32 * 0.05)
+                .with_anchor(Vec2::new(0.5, 0.5));
+            assert!(w.set_render_transform(badge, transform));
+
+            let stats = w.stats();
+            assert_eq!(stats.paint_dirty, 1);
+            assert_eq!(stats.transform_dirty, 1);
+            assert_eq!(stats.layout_dirty, 0);
+            assert_eq!(stats.child_dirty, 0);
+            assert!(!stats.topology_dirty);
+            assert_eq!(w.dirty_flags(badge), DirtyFlags::PAINT);
+            assert_eq!(w.dirty_flags(hud), DirtyFlags::EMPTY);
+            assert_eq!(w.dirty_flags(root), DirtyFlags::EMPTY);
+            assert!(w.has_transform_dirty(badge));
+
+            // 模拟 Taffy 布局求解器：仅在存在拓扑脏或布局脏边界时才触发重算。
+            if w.topology_dirty() || !w.dirty_boundaries().is_empty() {
+                taffy_layout_runs += 1;
+            }
+
+            let expected_affine = transform.to_affine(w.node(badge).world_rect);
+            assert_eq!(w.render_transform_affine(badge), expected_affine);
+            assert!(w.take_transform_dirty().contains(&badge));
+            assert!(w.take_paint_dirty().contains(&badge));
+            assert!(w.stats().is_idle());
+        }
+
+        assert_eq!(
+            taffy_layout_runs, 0,
+            "RenderTransform updates must never trigger taffy Flexbox layout"
+        );
+
+        // 重复写入相同变换为无操作，不产生冗余绘制脏。
+        let current = w.render_transform(badge);
+        assert!(!w.set_render_transform(badge, current));
+        assert!(w.stats().is_idle());
+
+        // 清空回恒等变换会触发一次绘制/变换上传，仍不触发布局。
+        assert!(w.clear_render_transform(badge));
+        assert_eq!(w.render_transform(badge), RenderTransform::IDENTITY);
+        assert_eq!(w.render_transform_affine(badge), Affine2::IDENTITY);
+        assert_eq!(w.stats().layout_dirty, 0);
+    }
+
+    #[test]
+    fn three_level_dirty_flags_paint_layout_child_propagation() {
+        let (mut w, root) = world();
+        let left_panel = w.insert(
+            root,
+            RawNodeDesc::container()
+                .size(320.0, 200.0)
+                .flags(NodeFlags::CLIP),
+            loc(),
+        );
+        let right_panel = w.insert(
+            root,
+            RawNodeDesc::container()
+                .size(320.0, 200.0)
+                .flags(NodeFlags::CLIP),
+            loc(),
+        );
+        let inner = w.insert(left_panel, RawNodeDesc::container(), loc());
+        let label = w.insert(inner, RawNodeDesc::text(), loc());
+        w.clear_dirty();
+
+        // 1. Paint 级脏标记仅命中自身，不向任何父链传播。
+        w.mark_paint_dirty(label);
+        assert_eq!(w.dirty_flags(label), DirtyFlags::PAINT);
+        assert_eq!(w.dirty_flags(inner), DirtyFlags::EMPTY);
+        assert_eq!(w.dirty_flags(left_panel), DirtyFlags::EMPTY);
+        assert_eq!(w.dirty_flags(root), DirtyFlags::EMPTY);
+        w.clear_dirty();
+
+        // 2. Layout 级脏标记止步于最近 RelayoutBoundary（left_panel），
+        //    同时 Child 级脏标记沿父链传播至 root，兄弟子树 right_panel 保持干净。
+        w.mark_layout_dirty(label);
+        assert_eq!(w.dirty_flags(label), DirtyFlags::LAYOUT);
+        assert_eq!(w.dirty_flags(inner), DirtyFlags::LAYOUT | DirtyFlags::CHILD);
+        assert_eq!(
+            w.dirty_flags(left_panel),
+            DirtyFlags::LAYOUT | DirtyFlags::CHILD
+        );
+        assert_eq!(w.dirty_flags(root), DirtyFlags::CHILD);
+        assert_eq!(w.dirty_flags(right_panel), DirtyFlags::EMPTY);
+        assert_eq!(w.child_dirty_snapshot(), vec![root, left_panel, inner]);
+        assert_eq!(w.dirty_boundaries(), vec![left_panel]);
+        w.clear_dirty();
+
+        // 3. 显式 Child 脏标记仅沿祖先链传播，绝不污染布局或绘制脏集合。
+        w.mark_child_dirty(inner);
+        assert_eq!(w.dirty_flags(inner), DirtyFlags::CHILD);
+        assert_eq!(w.dirty_flags(left_panel), DirtyFlags::CHILD);
+        assert_eq!(w.dirty_flags(root), DirtyFlags::CHILD);
+        assert_eq!(w.stats().layout_dirty, 0);
+        assert_eq!(w.stats().paint_dirty, 0);
+        assert!(w.take_child_dirty().contains(&root));
+        assert!(w.stats().is_idle());
+    }
+
+    #[test]
+    fn volatile_node_bypasses_parent_layout_cache_on_every_frame() {
+        let (mut w, root) = world();
+        let hud_layer = w.insert(root, RawNodeDesc::container(), loc());
+        let hp_bar = w.insert(hud_layer, RawNodeDesc::container().size(180.0, 16.0), loc());
+        let damage_text = w.insert(hud_layer, RawNodeDesc::text(), loc());
+        w.clear_dirty();
+
+        assert!(w.set_volatile(hp_bar, true));
+        assert!(w.set_volatile(damage_text, true));
+        assert!(!w.set_volatile(hp_bar, true));
+        assert!(w.is_volatile(hp_bar));
+        assert_eq!(w.volatile_count(), 2);
+
+        for frame in 1..=10 {
+            // 每帧直通渲染刷新 + 高频文本/视觉变换/布局变更，均不得污染父链布局缓存。
+            assert_eq!(w.flush_volatile_paint(), 2);
+            w.set_text(damage_text, format!("-{}", frame * 42));
+            w.mark_layout_dirty(hp_bar);
+            let _ = w.set_render_transform(
+                damage_text,
+                RenderTransform::from_translation(Vec2::new(0.0, -(frame as f32) * 3.0)),
+            );
+
+            assert_eq!(w.stats().layout_dirty, 0);
+            assert_eq!(w.stats().child_dirty, 0);
+            assert!(w.dirty_boundaries().is_empty());
+            assert_eq!(w.dirty_flags(hud_layer), DirtyFlags::EMPTY);
+            assert_eq!(w.dirty_flags(root), DirtyFlags::EMPTY);
+
+            let paint = w.take_paint_dirty();
+            assert!(paint.contains(&hp_bar));
+            assert!(paint.contains(&damage_text));
+            let _ = w.take_transform_dirty();
+            assert!(w.stats().is_idle());
+        }
+
+        // 移除 Volatile 节点会同步清理注册表，解除标记后恢复常规布局传播。
+        w.remove(damage_text);
+        assert_eq!(w.volatile_count(), 1);
+        assert!(w.set_volatile(hp_bar, false));
+        assert_eq!(w.volatile_count(), 0);
+        w.clear_dirty();
+        w.mark_layout_dirty(hp_bar);
+        assert!(w.dirty_flags(hud_layer).contains(DirtyFlags::LAYOUT));
+        assert!(w.dirty_flags(root).contains(DirtyFlags::CHILD));
     }
 }
