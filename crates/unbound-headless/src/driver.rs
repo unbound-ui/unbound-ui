@@ -28,6 +28,7 @@ use unbound_input::{CursorKind, HitRegion, PointerConfig, PointerEvent, Router};
 use unbound_math::Vec2;
 use unbound_world::{NodeId, UiWorld};
 
+use crate::clock::{ClockAdvanceReport, TestClock};
 use crate::{Frame, Harness, Report};
 
 /// 新建 [`TestApp`] 时创建的语义根节点。
@@ -88,8 +89,8 @@ pub struct TestApp {
     focus: Option<u64>,
     /// 上一次指针位置（窗口像素）。
     pointer: Option<Vec2>,
-    /// 路由器用于为事件打时间戳的逻辑时钟。
-    time: f64,
+    /// 与 `TestClock` 对齐的确定性虚拟模拟时钟（零 `sleep`、零墙钟依赖）。
+    clock: TestClock,
     /// 每次调用 [`install`](Self::install) 时递增。
     generation: u64,
 }
@@ -115,9 +116,20 @@ impl TestApp {
             pan: Vec2::ZERO,
             focus: None,
             pointer: None,
-            time: 0.0,
+            clock: TestClock::virtual_default(),
             generation: 0,
         }
+    }
+
+    /// 只读借用内置确定性模拟时钟 [`TestClock`]。
+    #[must_use]
+    pub const fn clock(&self) -> &TestClock {
+        &self.clock
+    }
+
+    /// 可变借用内置确定性模拟时钟 [`TestClock`]。
+    pub fn clock_mut(&mut self) -> &mut TestClock {
+        &mut self.clock
     }
 
     /// 推进逻辑时钟（单位：秒）。
@@ -126,19 +138,62 @@ impl TestApp {
     /// 或将两个合成事件隔离开到不同帧中。
     /// 非有限或负增量会被忽略，保持逻辑时钟单调有限。
     pub fn advance(&mut self, seconds: f64) {
-        if !seconds.is_finite() || seconds < 0.0 {
-            return;
-        }
-        let next = self.time + seconds;
-        if next.is_finite() {
-            self.time = next;
-        }
+        self.clock.advance_secs(seconds);
+    }
+
+    /// 以固定虚拟帧步长推进 `ms` 毫秒，绝不调用 `sleep`。
+    pub fn advance_ms(&mut self, ms: u64) -> ClockAdvanceReport {
+        self.clock.advance_ms(ms)
+    }
+
+    /// 以固定虚拟帧步长推进 `ms` 毫秒，并在每一帧回调 `on_step(dt_secs)`。
+    pub fn advance_ms_with<F>(&mut self, ms: u64, on_step: F) -> ClockAdvanceReport
+    where
+        F: FnMut(f32),
+    {
+        self.clock.advance_ms_with(ms, on_step)
+    }
+
+    /// 以固定虚拟帧步长推进 `ms` 毫秒，每帧回调 `on_step(scaled_dt, unscaled_dt)`。
+    pub fn advance_ms_split<F>(&mut self, ms: u64, on_step: F) -> ClockAdvanceReport
+    where
+        F: FnMut(f32, f32),
+    {
+        self.clock.advance_ms_split(ms, on_step)
+    }
+
+    /// 连续推进 `count` 个固定虚拟帧，每帧回调 `on_step(dt_secs)`。
+    pub fn advance_frames_with<F>(&mut self, count: usize, on_step: F) -> ClockAdvanceReport
+    where
+        F: FnMut(f32),
+    {
+        self.clock.advance_frames_with(count, on_step)
+    }
+
+    /// 以固定虚拟帧步长确定性推进，直至 `on_step(dt)` 返回 `false`（已收敛）或达到 `max_frames`。
+    pub fn advance_until_settled<F>(&mut self, max_frames: usize, on_step: F) -> ClockAdvanceReport
+    where
+        F: FnMut(f32) -> bool,
+    {
+        self.clock.advance_until_settled(max_frames, on_step)
+    }
+
+    /// 以固定虚拟帧步长确定性推进并传递 `(scaled_dt, unscaled_dt)`，直至收敛或达到 `max_frames`。
+    pub fn advance_until_settled_split<F>(
+        &mut self,
+        max_frames: usize,
+        on_step: F,
+    ) -> ClockAdvanceReport
+    where
+        F: FnMut(f32, f32) -> bool,
+    {
+        self.clock.advance_until_settled_split(max_frames, on_step)
     }
 
     /// 当前逻辑时间（秒）。
     #[must_use]
     pub fn time(&self) -> f64 {
-        self.time
+        self.clock.now_secs()
     }
 
     /// 迄今已安装的场景次数。
@@ -237,14 +292,14 @@ impl TestApp {
     /// 返回路由器捕获的节点（如有）。
     pub fn pointer_down(&mut self) -> Option<u64> {
         let position = self.screen_to_canvas(self.pointer_position());
-        self.router.pointer_down(position, self.time);
+        self.router.pointer_down(position, self.time());
         self.router.pointer().pressed()
     }
 
     /// 在当前指针位置释放鼠标左键。
     pub fn pointer_up(&mut self) -> Vec<PointerEvent> {
         let position = self.screen_to_canvas(self.pointer_position());
-        self.router.pointer_up(position, self.time)
+        self.router.pointer_up(position, self.time())
     }
 
     /// Moves the pointer to `screen`, presses, and releases in a single step.

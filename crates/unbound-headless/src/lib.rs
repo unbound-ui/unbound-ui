@@ -28,6 +28,7 @@
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+pub mod clock;
 pub mod driver;
 pub mod frame;
 pub mod rules;
@@ -37,6 +38,7 @@ use core::fmt::Write as _;
 use core::time::Duration;
 use std::time::Instant;
 
+pub use clock::{ClockAdvanceReport, ClockMode, TestClock, VIRTUAL_FRAME_DT_SECS};
 pub use frame::{Frame, FrameBuilder, NodeKind, NodeSnapshot, SourceLoc, TextColors};
 pub use rules::{Diagnostic, Rule, check};
 pub use snapshot::{FrameSnapshot, SnapNode, TimeTravel, capture, open, restore};

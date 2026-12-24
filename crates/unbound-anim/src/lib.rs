@@ -290,6 +290,23 @@ impl Spring {
         self.step(policy.effective_dt_for(category, dt))
     }
 
+    /// 以非缩放时间步 `unscaled_dt` 推进弹簧（忽略游戏暂停 `time_scale = 0` 或慢动作缩放）。
+    ///
+    /// 适用于暂停菜单、HUD 覆盖层与系统提示等在游戏时间暂停时仍须流畅过渡的弹簧。
+    pub fn step_unscaled(&mut self, unscaled_dt: f32) -> bool {
+        self.step(unscaled_dt)
+    }
+
+    /// 在 [`MotionPolicy`] 可访问性约束下，以显式非缩放时间步 `unscaled_dt` 推进弹簧。
+    pub fn step_unscaled_with_category(
+        &mut self,
+        unscaled_dt: f32,
+        policy: MotionPolicy,
+        category: MotionCategory,
+    ) -> bool {
+        self.step_with_category(unscaled_dt, policy, category)
+    }
+
     /// 上一步的过冲量（占总行程的比例）。供测试验证预设确实为临界阻尼。
     ///
     #[must_use]
@@ -358,6 +375,29 @@ impl Spring2 {
     ) -> bool {
         let a = self.x.step_with_category(dt, policy, category);
         let b = self.y.step_with_category(dt, policy, category);
+        a || b
+    }
+
+    /// 以非缩放时间步 `unscaled_dt` 推进双轴弹簧（不受游戏暂停或慢动作影响）。
+    pub fn step_unscaled(&mut self, unscaled_dt: f32) -> bool {
+        let a = self.x.step_unscaled(unscaled_dt);
+        let b = self.y.step_unscaled(unscaled_dt);
+        a || b
+    }
+
+    /// 在 [`MotionPolicy`] 约束下，以非缩放时间步 `unscaled_dt` 推进双轴弹簧。
+    pub fn step_unscaled_with_category(
+        &mut self,
+        unscaled_dt: f32,
+        policy: MotionPolicy,
+        category: MotionCategory,
+    ) -> bool {
+        let a = self
+            .x
+            .step_unscaled_with_category(unscaled_dt, policy, category);
+        let b = self
+            .y
+            .step_unscaled_with_category(unscaled_dt, policy, category);
         a || b
     }
 
@@ -441,6 +481,86 @@ impl CubicBezier {
     }
 }
 
+/// 动画时钟源类型：区分跟随游戏缩放时间与独立非缩放真实时间。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AnimClockKind {
+    /// 跟随缩放时间步 `scaled_dt`（随游戏暂停 `time_scale = 0` 或慢动作同步冻结/减速）。
+    #[default]
+    Scaled,
+    /// 跟随非缩放时间步 `unscaled_dt`（游戏暂停或慢动作期间暂停菜单与 HUD 仍流畅播放）。
+    Unscaled,
+}
+
+/// 单帧双时钟时间增量（缩放时间 + 非缩放时间）。
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct AnimDelta {
+    /// 经游戏 `time_scale` 缩放后的时间步（秒）。
+    pub scaled_dt: f32,
+    /// 未经游戏时间倍率缩放的真实/无头步进时间步（秒）。
+    pub unscaled_dt: f32,
+}
+
+impl AnimDelta {
+    /// 构造双时钟增量，自动将非有限或负值清洗为 `0.0`。
+    #[inline]
+    #[must_use]
+    pub fn new(scaled_dt: f32, unscaled_dt: f32) -> Self {
+        Self {
+            scaled_dt: if scaled_dt.is_finite() && scaled_dt > 0.0 {
+                scaled_dt
+            } else {
+                0.0
+            },
+            unscaled_dt: if unscaled_dt.is_finite() && unscaled_dt > 0.0 {
+                unscaled_dt
+            } else {
+                0.0
+            },
+        }
+    }
+
+    /// 由非缩放步长与 `time_scale` 派生双时钟增量（`time_scale = 0.0` 即游戏暂停态）。
+    #[inline]
+    #[must_use]
+    pub fn from_time_scale(unscaled_dt: f32, time_scale: f32) -> Self {
+        let clean_unscaled = if unscaled_dt.is_finite() && unscaled_dt > 0.0 {
+            unscaled_dt
+        } else {
+            0.0
+        };
+        let clean_scale = if time_scale.is_finite() && time_scale > 0.0 {
+            time_scale
+        } else {
+            0.0
+        };
+        Self::new(clean_unscaled * clean_scale, clean_unscaled)
+    }
+
+    /// 构造游戏暂停态增量（`scaled_dt = 0.0`，`unscaled_dt` 正常推进）。
+    #[inline]
+    #[must_use]
+    pub fn paused(unscaled_dt: f32) -> Self {
+        Self::new(0.0, unscaled_dt)
+    }
+
+    /// 构造常速增量（`scaled_dt == unscaled_dt`）。
+    #[inline]
+    #[must_use]
+    pub fn uniform(dt: f32) -> Self {
+        Self::new(dt, dt)
+    }
+
+    /// 返回指定时钟源对应的时间步（秒）。
+    #[inline]
+    #[must_use]
+    pub const fn dt_for(self, clock: AnimClockKind) -> f32 {
+        match clock {
+            AnimClockKind::Scaled => self.scaled_dt,
+            AnimClockKind::Unscaled => self.unscaled_dt,
+        }
+    }
+}
+
 /// 弹簧驱动的属性通道。以纯数据形式表示，使动画器可存储为扁平数组
 /// （视图树中不使用闭包）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -460,6 +580,8 @@ pub struct Animation {
     pub channel: Channel,
     /// 该动画实例归属的四分类动效类别。
     pub category: MotionCategory,
+    /// 该动画实例绑定的时钟源（缩放时间或非缩放时间）。
+    pub clock: AnimClockKind,
     pub spring: Spring,
     /// 可无分配复用的空闲槽位。
     pub generation: u32,
@@ -584,11 +706,16 @@ impl Animator {
     }
 
     /// 单次查找并更新或新增 `(node, channel)` 弹簧动画，同时精确同步 `active_count`。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal helper unifies clock and endpoint variants"
+    )]
     fn upsert_animation(
         &mut self,
         node: u64,
         channel: Channel,
         category: MotionCategory,
+        clock: AnimClockKind,
         preset: SpringPreset,
         from: Option<f32>,
         to: f32,
@@ -601,6 +728,7 @@ impl Animator {
             let existing = &mut self.animations[slot];
             let was_active = !existing.spring.is_settled();
             existing.category = category;
+            existing.clock = clock;
             existing.spring.stiffness = stiffness;
             existing.spring.damping = damping;
             if let Some(from_val) = from {
@@ -666,6 +794,7 @@ impl Animator {
             node,
             channel,
             category,
+            clock,
             spring,
             generation: 0,
         });
@@ -684,7 +813,15 @@ impl Animator {
         preset: SpringPreset,
         target: f32,
     ) {
-        self.upsert_animation(node, channel, category, preset, None, target);
+        self.upsert_animation(
+            node,
+            channel,
+            category,
+            AnimClockKind::Scaled,
+            preset,
+            None,
+            target,
+        );
     }
 
     /// 以显式指定的 [`MotionCategory`] 启动从 `from` 运动到 `to` 的动画。
@@ -697,7 +834,90 @@ impl Animator {
         from: f32,
         to: f32,
     ) {
-        self.upsert_animation(node, channel, category, preset, Some(from), to);
+        self.upsert_animation(
+            node,
+            channel,
+            category,
+            AnimClockKind::Scaled,
+            preset,
+            Some(from),
+            to,
+        );
+    }
+
+    /// 启动绑定非缩放时钟（[`AnimClockKind::Unscaled`]）的弹簧动画。
+    ///
+    /// 即使游戏处于暂停（`time_scale = 0`）或慢动作状态，只要调用方传入 `unscaled_dt`，
+    /// 该动画仍会按真实时间流畅推进。
+    pub fn animate_unscaled(
+        &mut self,
+        node: u64,
+        channel: Channel,
+        category: MotionCategory,
+        preset: SpringPreset,
+        target: f32,
+    ) {
+        self.upsert_animation(
+            node,
+            channel,
+            category,
+            AnimClockKind::Unscaled,
+            preset,
+            None,
+            target,
+        );
+    }
+
+    /// 启动从 `from` 到 `to` 且绑定非缩放时钟（[`AnimClockKind::Unscaled`]）的弹簧动画。
+    pub fn animate_from_unscaled(
+        &mut self,
+        node: u64,
+        channel: Channel,
+        category: MotionCategory,
+        preset: SpringPreset,
+        from: f32,
+        to: f32,
+    ) {
+        self.upsert_animation(
+            node,
+            channel,
+            category,
+            AnimClockKind::Unscaled,
+            preset,
+            Some(from),
+            to,
+        );
+    }
+
+    /// 以显式时钟源（[`AnimClockKind`]）启动或重设弹簧动画。
+    pub fn animate_with_clock(
+        &mut self,
+        node: u64,
+        channel: Channel,
+        category: MotionCategory,
+        clock: AnimClockKind,
+        preset: SpringPreset,
+        target: f32,
+    ) {
+        self.upsert_animation(node, channel, category, clock, preset, None, target);
+    }
+
+    /// 以显式时钟源（[`AnimClockKind`]）启动从 `from` 到 `to` 的弹簧动画。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "explicitly configures node, channel, category, clock, preset, and endpoints"
+    )]
+    pub fn animate_from_with_clock(
+        &mut self,
+        node: u64,
+        channel: Channel,
+        category: MotionCategory,
+        clock: AnimClockKind,
+        preset: SpringPreset,
+        from: f32,
+        to: f32,
+    ) {
+        self.upsert_animation(node, channel, category, clock, preset, Some(from), to);
     }
 
     /// 获取通道当前值（若正在动画中）。
@@ -716,10 +936,43 @@ impl Animator {
 
     /// 在显式传入的 [`MotionPolicy`] 下推进所有弹簧并压缩已静止条目。
     pub fn step_with_policy(&mut self, dt: f32, policy: MotionPolicy) {
+        self.step_split_with_policy(dt, dt, policy);
+    }
+
+    /// 以分离的缩放时间 `scaled_dt` 与非缩放时间 `unscaled_dt` 推进全部弹簧。
+    pub fn step_split(&mut self, scaled_dt: f32, unscaled_dt: f32) {
+        self.step_split_with_policy(scaled_dt, unscaled_dt, self.policy);
+    }
+
+    /// 以 [`AnimDelta`] 推进全部弹簧。
+    pub fn step_delta(&mut self, delta: AnimDelta) {
+        self.step_split_with_policy(delta.scaled_dt, delta.unscaled_dt, self.policy);
+    }
+
+    /// 仅推进非缩放时钟动画（等效于游戏暂停 `scaled_dt = 0.0`）。
+    pub fn step_unscaled(&mut self, unscaled_dt: f32) {
+        self.step_split_with_policy(0.0, unscaled_dt, self.policy);
+    }
+
+    /// 在显式 [`MotionPolicy`] 下仅推进非缩放时钟动画（`scaled_dt = 0.0`）。
+    pub fn step_unscaled_with_policy(&mut self, unscaled_dt: f32, policy: MotionPolicy) {
+        self.step_split_with_policy(0.0, unscaled_dt, policy);
+    }
+
+    /// 在显式 [`MotionPolicy`] 下分别按 `scaled_dt` 与 `unscaled_dt` 推进所有弹簧并压缩已静止条目。
+    pub fn step_split_with_policy(
+        &mut self,
+        scaled_dt: f32,
+        unscaled_dt: f32,
+        policy: MotionPolicy,
+    ) {
+        let delta = AnimDelta::new(scaled_dt, unscaled_dt);
         let mut active = 0u32;
         let mut i = 0;
         while i < self.animations.len() {
             let category = self.animations[i].category;
+            let clock = self.animations[i].clock;
+            let dt = delta.dt_for(clock);
             let still_moving = self.animations[i]
                 .spring
                 .step_with_category(dt, policy, category);
@@ -1585,5 +1838,72 @@ mod tests {
             f32::NAN,
         );
         assert_eq!(animator.value(0, Channel::TranslateX), Some(0.0));
+    }
+
+    #[test]
+    fn unscaled_clock_advances_pause_menu_while_scaled_freezes_at_zero_time_scale() {
+        let mut animator = Animator::new();
+        // 节点 101 为游戏内缩放动画，节点 202 为暂停菜单非缩放动画。
+        animator.animate_from(
+            101,
+            Channel::TranslateY,
+            MotionCategory::Movement,
+            SpringPreset::Snappy,
+            0.0,
+            100.0,
+        );
+        animator.animate_from_unscaled(
+            202,
+            Channel::Opacity,
+            MotionCategory::SurfaceFade,
+            SpringPreset::Snappy,
+            0.0,
+            1.0,
+        );
+
+        let paused_delta = AnimDelta::from_time_scale(1.0 / 60.0, 0.0);
+        assert_eq!(paused_delta.scaled_dt, 0.0);
+        assert!((paused_delta.unscaled_dt - 1.0 / 60.0).abs() < 1e-6);
+
+        // 游戏暂停期间推进 120 帧：暂停菜单动画完全收敛并被压缩移除，游戏内动画保持在 0.0 冻结。
+        for _ in 0..120 {
+            animator.step_delta(paused_delta);
+        }
+        assert_eq!(
+            animator.value(202, Channel::Opacity),
+            None,
+            "unscaled pause-menu animation must settle while game is paused"
+        );
+        assert_eq!(
+            animator.value(101, Channel::TranslateY),
+            Some(0.0),
+            "scaled gameplay animation must remain frozen at time_scale = 0"
+        );
+        assert_eq!(animator.active_animations(), 1);
+
+        // 恢复游戏时间后，游戏内缩放动画正常推进并收敛。
+        let resumed_delta = AnimDelta::from_time_scale(1.0 / 60.0, 1.0);
+        for _ in 0..120 {
+            animator.step_delta(resumed_delta);
+        }
+        assert_eq!(animator.active_animations(), 0);
+        assert!(animator.is_empty());
+    }
+
+    #[test]
+    fn spring_and_spring2_step_unscaled_converge_deterministically() {
+        let mut s1 = Spring::new(SpringPreset::Gentle, 0.0);
+        s1.set_target(1.0);
+        let mut s2 = Spring2::new(SpringPreset::Snappy, Vec2::ZERO);
+        s2.set_target(Vec2::new(50.0, -30.0));
+
+        for _ in 0..180 {
+            s1.step_unscaled(1.0 / 60.0);
+            s2.step_unscaled(1.0 / 60.0);
+        }
+        assert!(s1.is_settled());
+        assert_eq!(s1.value, 1.0);
+        assert!(s2.is_settled());
+        assert_eq!(s2.value(), Vec2::new(50.0, -30.0));
     }
 }

@@ -297,3 +297,32 @@ fn non_finite_inputs_do_not_corrupt_camera_or_clock() {
     let drag = fresh.drag(Vec2::new(10.0, 10.0), Vec2::new(f32::INFINITY, 20.0));
     assert!(drag.pressed.is_none() && drag.events.is_empty());
 }
+
+#[test]
+fn deterministic_clock_stepping_advances_time_and_converges_without_sleep() {
+    let mut app = TestApp::new((1280.0, 720.0));
+    assert_eq!(app.clock().mode(), unbound_headless::ClockMode::Virtual);
+    assert_eq!(app.time(), 0.0);
+
+    // 1. 按毫秒确定性分帧推进并同步逻辑时间。
+    let mut seen_dt = Vec::new();
+    let report = app.advance_ms_with(500, |dt| seen_dt.push(dt));
+    assert_eq!(report.steps, 30);
+    assert_eq!(seen_dt.len(), 30);
+    assert_eq!(app.clock().now_ms(), 500);
+    assert!((app.time() - 0.5).abs() < 1e-6);
+
+    // 2. 游戏暂停（time_scale = 0.0）下，scaled_dt 为 0 而 unscaled_dt 仍按 60Hz 推进直至收敛。
+    app.clock_mut().set_time_scale(0.0);
+    let mut pause_menu_alpha = 0.0f32;
+    let mut gameplay_accum = 0.0f32;
+    let settled = app.advance_until_settled_split(120, |scaled_dt, unscaled_dt| {
+        gameplay_accum += scaled_dt;
+        pause_menu_alpha = (pause_menu_alpha + unscaled_dt * 5.0).min(1.0);
+        pause_menu_alpha < 1.0 - 1e-5
+    });
+    assert_eq!(gameplay_accum, 0.0);
+    assert!((pause_menu_alpha - 1.0).abs() < 1e-5);
+    assert_eq!(settled.steps, 12);
+    assert_eq!(app.clock().now_ms(), 700);
+}
