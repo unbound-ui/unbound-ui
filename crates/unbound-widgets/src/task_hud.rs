@@ -1699,10 +1699,10 @@ impl TaskHudDesc {
         if !r.contains_point(pos) {
             return None;
         }
+        if TaskHudMetrics::hide_button_rect(r).contains_point(pos) {
+            return Some(TaskHudHitTarget::Hide);
+        }
         if self.collapsed || self.total_task_count > 1 || self.tasks.len() > 1 {
-            if TaskHudMetrics::hide_button_rect(r).contains_point(pos) {
-                return Some(TaskHudHitTarget::Hide);
-            }
             if TaskHudMetrics::toggle_button_rect(r).contains_point(pos) {
                 return Some(TaskHudHitTarget::Toggle);
             }
@@ -2004,7 +2004,7 @@ pub fn build_task_hud_overlay_avoiding(
     glyphs: &[GlyphQuad],
     exclusions: &[Rect],
 ) -> WidgetOutput {
-    if desc.tasks.is_empty() && desc.total_task_count == 0 {
+    if desc.hidden || (desc.tasks.is_empty() && desc.total_task_count == 0) {
         return WidgetOutput::default();
     }
     let base_rect = desc.resolved_floating_rect(viewport);
@@ -2902,6 +2902,47 @@ mod tests {
         assert_eq!(
             TaskStatus::Running.localized_label(Locale::ZhCn),
             crate::BuiltinWidgetLabels::for_locale(Locale::ZhCn).task_status_running
+        );
+    }
+
+    #[test]
+    fn single_task_expanded_hit_tests_hide_button_and_hidden_overlay_is_empty() {
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        let item = TaskActivityItem::new(7, "Migration Undo", 0.5)
+            .with_status(TaskStatus::Running, None);
+        let mut desc = TaskHudDesc::new(Rect::ZERO, vec![item]);
+        let floating = desc.resolved_floating_rect(viewport);
+        desc.rect = floating;
+
+        let hide_rect = TaskHudMetrics::hide_button_rect(floating);
+        assert_eq!(
+            desc.hit_test_action_target(hide_rect.center()),
+            Some(TaskHudHitTarget::Hide),
+            "single-task expanded TaskHud must hit-test its close/hide button"
+        );
+
+        let visible_out = build_task_hud_overlay_avoiding(
+            42,
+            viewport,
+            &desc,
+            ControlState::default(),
+            &[],
+            &[],
+        );
+        assert_eq!(visible_out.overlays.len(), 1);
+
+        desc.hidden = true;
+        let hidden_out = build_task_hud_overlay_avoiding(
+            42,
+            viewport,
+            &desc,
+            ControlState::default(),
+            &[],
+            &[],
+        );
+        assert!(
+            hidden_out.overlays.is_empty(),
+            "build_task_hud_overlay_avoiding must return empty output when desc.hidden is true"
         );
     }
 }

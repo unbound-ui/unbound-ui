@@ -169,6 +169,24 @@ impl TabFlyoutSection {
         }
     }
 
+    /// 返回按指定语种本地化的分组展示标题。
+    #[must_use]
+    pub const fn localized_title(self, locale: crate::Locale) -> &'static str {
+        match locale {
+            crate::Locale::ZhCn => match self {
+                Self::OpenTabs => "打开的标签页",
+                Self::RecentlyClosed => "最近关闭",
+                Self::OtherWorkspaces => "其他工作区",
+            },
+            crate::Locale::ZhTw => match self {
+                Self::OpenTabs => "開啟的分頁",
+                Self::RecentlyClosed => "最近關閉",
+                Self::OtherWorkspaces => "其他工作區",
+            },
+            _ => self.title(),
+        }
+    }
+
     const fn stable_offset(self) -> u64 {
         match self {
             Self::OpenTabs => 1,
@@ -489,13 +507,99 @@ pub fn collect_recently_closed_entries(
     out
 }
 
+/// 返回指定语种下「标签操作与跨空间搜索」浮层顶区动作条目的本地化文案。
+#[must_use]
+pub const fn localized_top_action_label(
+    action: TabActionsTopAction,
+    vertical_tabs: bool,
+    hover_preview_suppressed: bool,
+    locale: crate::Locale,
+) -> &'static str {
+    match locale {
+        crate::Locale::ZhCn => match action {
+            TabActionsTopAction::ToggleVerticalTabs => {
+                if vertical_tabs {
+                    "关闭垂直标签页"
+                } else {
+                    "开启垂直标签页"
+                }
+            }
+            TabActionsTopAction::ToggleHoverPreview => {
+                if hover_preview_suppressed {
+                    "开启标签页悬停预览"
+                } else {
+                    "关闭标签页悬停预览"
+                }
+            }
+            TabActionsTopAction::OrganizeTabs => "整理标签页",
+            TabActionsTopAction::ManageWorkspaces => "管理工作区",
+        },
+        crate::Locale::ZhTw => match action {
+            TabActionsTopAction::ToggleVerticalTabs => {
+                if vertical_tabs {
+                    "關閉垂直分頁"
+                } else {
+                    "開啟垂直分頁"
+                }
+            }
+            TabActionsTopAction::ToggleHoverPreview => {
+                if hover_preview_suppressed {
+                    "開啟分頁懸停預覽"
+                } else {
+                    "關閉分頁懸停預覽"
+                }
+            }
+            TabActionsTopAction::OrganizeTabs => "整理分頁",
+            TabActionsTopAction::ManageWorkspaces => "管理工作區",
+        },
+        _ => match action {
+            TabActionsTopAction::ToggleVerticalTabs => {
+                if vertical_tabs {
+                    "Turn off vertical tabs"
+                } else {
+                    "Turn on vertical tabs"
+                }
+            }
+            TabActionsTopAction::ToggleHoverPreview => {
+                if hover_preview_suppressed {
+                    "Turn on tab hover preview"
+                } else {
+                    "Turn off tab hover preview"
+                }
+            }
+            TabActionsTopAction::OrganizeTabs => "Organize tabs",
+            TabActionsTopAction::ManageWorkspaces => "Manage workspaces",
+        },
+    }
+}
+
+/// 返回指定语种下搜索框占位文案与空结果文案。
+#[must_use]
+const fn localized_search_placeholder(locale: crate::Locale) -> &'static str {
+    match locale {
+        crate::Locale::ZhCn => "搜索标签页",
+        crate::Locale::ZhTw => "搜尋分頁",
+        _ => "Search tabs",
+    }
+}
+
+#[must_use]
+const fn localized_empty_tabs_label(locale: crate::Locale) -> &'static str {
+    match locale {
+        crate::Locale::ZhCn => "无匹配标签页",
+        crate::Locale::ZhTw => "無符合的分頁",
+        _ => "No matching tabs",
+    }
+}
+
 /// 构造浮层内嵌 `SearchBox` 的标准描述符（`InlineFilter` 模式 + 拼音/双拼支持）。
 #[must_use]
 pub fn flyout_search_box_desc(rect: Rect) -> SearchBoxDesc {
+    let placeholder = localized_search_placeholder(crate::i18n::global_locale());
     SearchBoxDesc::new(rect)
         .with_mode(SearchBoxMode::InlineFilter)
-        .with_label("Search tabs")
-        .with_placeholder("Search tabs")
+        .with_label(placeholder)
+        .with_placeholder(placeholder)
         .with_search_config(SearchConfig::new())
 }
 
@@ -682,17 +786,19 @@ impl TabActionsFlyoutState {
         let matcher = SearchMatcher::with_config(SearchConfig::new());
         let mut rows = Vec::new();
 
+        let locale = crate::i18n::global_locale();
         // 1. 当前窗口/当前工作空间已打开标签（最高优先级）。
         let open_rows = match_open_tabs(open_tabs, trimmed, &matcher);
         if !open_rows.is_empty() {
             let collapsed = !self.is_section_effectively_expanded(TabFlyoutSection::OpenTabs);
+            let title = TabFlyoutSection::OpenTabs.localized_title(locale).to_owned();
             rows.push(TabFlyoutRow {
                 kind: TabFlyoutRowKind::SectionHeader {
                     section: TabFlyoutSection::OpenTabs,
-                    title: TabFlyoutSection::OpenTabs.title().to_owned(),
+                    title: title.clone(),
                     collapsed,
                 },
-                title: TabFlyoutSection::OpenTabs.title().to_owned(),
+                title,
                 subtitle: None,
                 title_char_ranges: Vec::new(),
                 score: 0,
@@ -706,13 +812,16 @@ impl TabActionsFlyoutState {
         let closed_rows = match_recently_closed(recently_closed, trimmed, &matcher, now_epoch_ms);
         if !closed_rows.is_empty() {
             let collapsed = !self.is_section_effectively_expanded(TabFlyoutSection::RecentlyClosed);
+            let title = TabFlyoutSection::RecentlyClosed
+                .localized_title(locale)
+                .to_owned();
             rows.push(TabFlyoutRow {
                 kind: TabFlyoutRowKind::SectionHeader {
                     section: TabFlyoutSection::RecentlyClosed,
-                    title: TabFlyoutSection::RecentlyClosed.title().to_owned(),
+                    title: title.clone(),
                     collapsed,
                 },
-                title: TabFlyoutSection::RecentlyClosed.title().to_owned(),
+                title,
                 subtitle: None,
                 title_char_ranges: Vec::new(),
                 score: 0,
@@ -727,13 +836,16 @@ impl TabActionsFlyoutState {
         if !external_rows.is_empty() {
             let collapsed =
                 !self.is_section_effectively_expanded(TabFlyoutSection::OtherWorkspaces);
+            let title = TabFlyoutSection::OtherWorkspaces
+                .localized_title(locale)
+                .to_owned();
             rows.push(TabFlyoutRow {
                 kind: TabFlyoutRowKind::SectionHeader {
                     section: TabFlyoutSection::OtherWorkspaces,
-                    title: TabFlyoutSection::OtherWorkspaces.title().to_owned(),
+                    title: title.clone(),
                     collapsed,
                 },
-                title: TabFlyoutSection::OtherWorkspaces.title().to_owned(),
+                title,
                 subtitle: None,
                 title_char_ranges: Vec::new(),
                 score: 0,
@@ -1179,26 +1291,15 @@ impl UiWidget for TabActionsFlyoutWidget {
         );
         let aligned_shortcut_col = (aligned_shortcut_col_w > 0.0).then_some(aligned_shortcut_col_w);
 
+        let locale = crate::i18n::global_locale();
         for (action, row_r) in &geom.action_rects {
             let act_key = tab_actions_flyout_action_node(self.base_key, *action);
-            let label = match action {
-                TabActionsTopAction::ToggleVerticalTabs => {
-                    if self.vertical_tabs {
-                        "Turn off vertical tabs"
-                    } else {
-                        "Turn on vertical tabs"
-                    }
-                }
-                TabActionsTopAction::ToggleHoverPreview => {
-                    if self.state.hover_preview_suppressed {
-                        "Turn on tab hover preview"
-                    } else {
-                        "Turn off tab hover preview"
-                    }
-                }
-                TabActionsTopAction::OrganizeTabs => "Organize tabs",
-                TabActionsTopAction::ManageWorkspaces => "Manage workspaces",
-            };
+            let label = localized_top_action_label(
+                *action,
+                self.vertical_tabs,
+                self.state.hover_preview_suppressed,
+                locale,
+            );
             let icon = match action {
                 TabActionsTopAction::ToggleVerticalTabs => FluentIcon::Layers,
                 TabActionsTopAction::ToggleHoverPreview => FluentIcon::Eye,
@@ -1399,7 +1500,7 @@ impl UiWidget for TabActionsFlyoutWidget {
                 row_h,
             );
             let shaped = text_ctx.shape_line_ellipsized(
-                "No matching tabs",
+                localized_empty_tabs_label(locale),
                 empty_rect,
                 12.0,
                 400,
@@ -2531,5 +2632,56 @@ mod tests {
             state.handle_row_activation_key(&rows, false),
             Some(TabFlyoutKeyActivation::ActivateRow(1))
         );
+    }
+
+    #[test]
+    fn tab_actions_flyout_localizes_actions_and_sections_for_zh_and_en() {
+        use crate::Locale;
+        assert_eq!(
+            localized_top_action_label(
+                TabActionsTopAction::ToggleVerticalTabs,
+                false,
+                false,
+                Locale::ZhCn
+            ),
+            "开启垂直标签页"
+        );
+        assert_eq!(
+            localized_top_action_label(
+                TabActionsTopAction::ToggleVerticalTabs,
+                true,
+                false,
+                Locale::ZhCn
+            ),
+            "关闭垂直标签页"
+        );
+        assert_eq!(
+            localized_top_action_label(
+                TabActionsTopAction::ToggleHoverPreview,
+                false,
+                false,
+                Locale::ZhCn
+            ),
+            "关闭标签页悬停预览"
+        );
+        assert_eq!(
+            localized_top_action_label(
+                TabActionsTopAction::ToggleHoverPreview,
+                false,
+                true,
+                Locale::ZhCn
+            ),
+            "开启标签页悬停预览"
+        );
+        assert_eq!(
+            TabFlyoutSection::OpenTabs.localized_title(Locale::ZhCn),
+            "打开的标签页"
+        );
+        assert_eq!(
+            TabFlyoutSection::OpenTabs.localized_title(Locale::EnUs),
+            "Open tabs"
+        );
+        assert_eq!(localized_search_placeholder(Locale::ZhCn), "搜索标签页");
+        assert_eq!(localized_empty_tabs_label(Locale::ZhCn), "无匹配标签页");
     }
 }
