@@ -171,10 +171,17 @@ pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
 #[inline]
 #[must_use]
 pub fn snap_to_pixel(v: f32, dpi_scale: f32) -> f32 {
+    if !v.is_finite() {
+        return 0.0;
+    }
     if dpi_scale <= 0.0 || !dpi_scale.is_finite() {
         return v;
     }
-    (v * dpi_scale).round() / dpi_scale
+    let scaled = v * dpi_scale;
+    if !scaled.is_finite() {
+        return v;
+    }
+    scaled.round() / dpi_scale
 }
 
 /// 将长度（宽度/高度）对齐到整物理像素，下限为一物理像素，
@@ -183,10 +190,18 @@ pub fn snap_to_pixel(v: f32, dpi_scale: f32) -> f32 {
 #[must_use]
 pub fn snap_size_to_pixel(v: f32, dpi_scale: f32) -> f32 {
     if dpi_scale <= 0.0 || !dpi_scale.is_finite() {
-        return v;
+        return if v.is_finite() { v } else { 0.0 };
     }
-    let snapped = (v * dpi_scale).round();
-    (if snapped < 1.0 { 1.0 } else { snapped }) / dpi_scale
+    let inv_dpi = 1.0 / dpi_scale;
+    if !v.is_finite() {
+        return if inv_dpi.is_finite() { inv_dpi } else { 0.0 };
+    }
+    let scaled = v * dpi_scale;
+    if !scaled.is_finite() {
+        return if v > inv_dpi { v } else { inv_dpi };
+    }
+    let snapped = scaled.round();
+    (if snapped < 1.0 { 1.0 } else { snapped }) * inv_dpi
 }
 
 /// 当 `v` 为可用的有限数值时返回 `true`（供布局合法性检查使用）。
@@ -222,6 +237,19 @@ mod tests {
     fn sizes_never_collapse_to_zero() {
         assert_eq!(snap_size_to_pixel(0.1, 1.0), 1.0);
         assert_eq!(snap_size_to_pixel(0.4, 2.0), 0.5);
+    }
+
+    #[test]
+    fn pixel_snap_sanitizes_non_finite_and_overflow_inputs() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(snap_to_pixel(bad, 2.0), 0.0);
+            assert_eq!(snap_to_pixel(bad, 0.0), 0.0);
+            assert_eq!(snap_size_to_pixel(bad, 2.0), 0.5);
+            assert_eq!(snap_size_to_pixel(bad, 0.0), 0.0);
+        }
+        let huge = 1.0e38_f32;
+        assert!(snap_to_pixel(huge, 4.0).is_finite());
+        assert!(snap_size_to_pixel(huge, 4.0).is_finite());
     }
 
     #[test]

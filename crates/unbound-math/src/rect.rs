@@ -79,13 +79,17 @@ impl Rect {
     #[inline]
     #[must_use]
     pub fn area(&self) -> f32 {
-        self.size.x.max(0.0) * self.size.y.max(0.0)
+        if self.is_empty() {
+            0.0
+        } else {
+            self.size.x * self.size.y
+        }
     }
 
     #[inline]
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.size.x <= 0.0 || self.size.y <= 0.0
+        !(self.size.x > 0.0 && self.size.y > 0.0)
     }
 
     #[inline]
@@ -151,33 +155,57 @@ impl Rect {
     #[inline]
     #[must_use]
     pub fn intersect(&self, other: &Rect) -> Rect {
+        if !self.is_finite() || !other.is_finite() {
+            return Rect::ZERO;
+        }
         let min = self.min().max(other.min());
         let max = self.max().min(other.max());
-        if max.x <= min.x || max.y <= min.y {
-            Rect {
-                origin: min,
-                size: Vec2::ZERO,
+        if !(max.x > min.x && max.y > min.y) {
+            if min.is_finite() {
+                Rect {
+                    origin: min,
+                    size: Vec2::ZERO,
+                }
+            } else {
+                Rect::ZERO
             }
         } else {
-            Rect::from_min_max(min, max)
+            let out = Rect::from_min_max(min, max);
+            if out.is_finite() { out } else { Rect::ZERO }
         }
     }
 
     #[inline]
     #[must_use]
     pub fn union(&self, other: &Rect) -> Rect {
-        if self.is_empty() {
-            return *other;
+        let self_valid = self.is_finite() && !self.is_empty();
+        let other_valid = other.is_finite() && !other.is_empty();
+        match (self_valid, other_valid) {
+            (false, false) => {
+                if other.is_finite() {
+                    *other
+                } else if self.is_finite() {
+                    *self
+                } else {
+                    Rect::ZERO
+                }
+            }
+            (false, true) => *other,
+            (true, false) => *self,
+            (true, true) => {
+                let out =
+                    Rect::from_min_max(self.min().min(other.min()), self.max().max(other.max()));
+                if out.is_finite() { out } else { Rect::ZERO }
+            }
         }
-        if other.is_empty() {
-            return *self;
-        }
-        Rect::from_min_max(self.min().min(other.min()), self.max().max(other.max()))
     }
 
     #[inline]
     #[must_use]
     pub fn inflate(&self, by: f32) -> Rect {
+        if !by.is_finite() {
+            return *self;
+        }
         Rect::new(
             self.origin.x - by,
             self.origin.y - by,
@@ -258,27 +286,55 @@ pub fn project_rounded_radii(
     outer: Rect,
     outer_radii: [f32; 4],
 ) -> [f32; 4] {
-    let mut out = inner_radii;
+    let mut out = [
+        if inner_radii[0].is_finite() {
+            inner_radii[0].max(0.0)
+        } else {
+            0.0
+        },
+        if inner_radii[1].is_finite() {
+            inner_radii[1].max(0.0)
+        } else {
+            0.0
+        },
+        if inner_radii[2].is_finite() {
+            inner_radii[2].max(0.0)
+        } else {
+            0.0
+        },
+        if inner_radii[3].is_finite() {
+            inner_radii[3].max(0.0)
+        } else {
+            0.0
+        },
+    ];
+    if !inner.is_finite() || !outer.is_finite() {
+        return out;
+    }
     let inner_min = inner.min();
+    let inner_max = inner.max();
     let outer_min = outer.min();
     let outer_max = outer.max();
-    for (corner, radius) in outer_radii.iter().enumerate() {
-        let r = *radius;
-        if r <= 0.0 {
+    for (corner, &r) in outer_radii.iter().enumerate() {
+        if !r.is_finite() || r <= 0.0 {
             continue;
         }
         // 按轴计算内角到外角的距离。
         let (dx, dy) = match corner {
             0 => (inner_min.x - outer_min.x, inner_min.y - outer_min.y),
-            1 => (outer_max.x - inner.max().x, inner_min.y - outer_min.y),
-            2 => (outer_max.x - inner.max().x, outer_max.y - inner.max().y),
-            _ => (inner_min.x - outer_min.x, outer_max.y - inner.max().y),
+            1 => (outer_max.x - inner_max.x, inner_min.y - outer_min.y),
+            2 => (outer_max.x - inner_max.x, outer_max.y - inner_max.y),
+            _ => (inner_min.x - outer_min.x, outer_max.y - inner_max.y),
         };
+        if !dx.is_finite() || !dy.is_finite() {
+            continue;
+        }
         // 内角至少需要保留外半径减去所在内边距；对于非均匀内边距，
         // 取两轴中的较大值作为保守选择。
-        //
         let projected = (r - dx.max(dy)).max(0.0);
-        out[corner] = out[corner].max(projected);
+        if projected.is_finite() {
+            out[corner] = out[corner].max(projected);
+        }
     }
     out
 }
@@ -365,5 +421,35 @@ mod tests {
         // 远离外层圆弧的内层矩形不需要任何圆角半径。
         let far = project_rounded_radii(inner, [4.0; 4], outer, [8.0; 4]);
         assert_eq!(far, [4.0; 4]);
+    }
+
+    #[test]
+    fn non_finite_and_degenerate_rects_stay_safe() {
+        let nan_rect = Rect::new(0.0, 0.0, f32::NAN, 10.0);
+        assert!(nan_rect.is_empty());
+        assert_eq!(nan_rect.area(), 0.0);
+
+        let zero_by_inf = Rect::new(0.0, 0.0, 0.0, f32::INFINITY);
+        assert!(zero_by_inf.is_empty());
+        assert_eq!(zero_by_inf.area(), 0.0);
+
+        let valid = Rect::new(2.0, 3.0, 10.0, 20.0);
+        let inter = valid.intersect(&nan_rect);
+        assert!(inter.is_empty() && inter.is_finite());
+
+        assert_eq!(valid.union(&nan_rect), valid);
+        assert_eq!(nan_rect.union(&valid), valid);
+        assert_eq!(nan_rect.union(&nan_rect), Rect::ZERO);
+
+        assert_eq!(valid.inflate(f32::NAN), valid);
+        assert_eq!(valid.inflate(f32::INFINITY), valid);
+
+        let projected = project_rounded_radii(
+            valid,
+            [f32::NAN, 4.0, -2.0, f32::INFINITY],
+            Rect::new(0.0, 0.0, 100.0, 100.0),
+            [f32::NAN, f32::INFINITY, 10.0, -5.0],
+        );
+        assert!(projected.iter().all(|v| v.is_finite() && *v >= 0.0));
     }
 }

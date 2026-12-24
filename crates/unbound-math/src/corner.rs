@@ -33,6 +33,77 @@ const LOG_CODE_BASE: u8 = 4;
 /// 6-bit 连续对数档位最大步进值（`63 - 4 = 59`）。
 const LOG_CODE_STEPS: f32 = 59.0;
 
+/// `1.0 / CORNER_N_MAX.log2()` 预计算倒数，避免编码热路径重复求对数与除法。
+const INV_LOG2_CORNER_N_MAX: f32 = std::f32::consts::LOG10_2;
+
+/// 6-bit 码值（`0..=63`）到超椭圆指数 `n` 的编译期精确查找表（零 `powf` 调用）。
+const DECODE_CORNER_N_U6_LUT: [f32; 64] = [
+    2.0_f32,
+    1.0_f32,
+    3.0_f32,
+    4.5_f32,
+    1.0_f32,
+    1.0397984_f32,
+    1.0811808_f32,
+    1.12421_f32,
+    1.1689519_f32,
+    1.2154742_f32,
+    1.2638482_f32,
+    1.3141474_f32,
+    1.3664484_f32,
+    1.4208308_f32,
+    1.4773777_f32,
+    1.5361749_f32,
+    1.5973122_f32,
+    1.6608827_f32,
+    1.7269832_f32,
+    1.7957145_f32,
+    1.8671811_f32,
+    1.9414918_f32,
+    2.0187602_f32,
+    2.0991037_f32,
+    2.1826446_f32,
+    2.2695105_f32,
+    2.3598335_f32,
+    2.453751_f32,
+    2.5514064_f32,
+    2.6529486_f32,
+    2.7585316_f32,
+    2.8683167_f32,
+    2.9824712_f32,
+    3.1011686_f32,
+    3.2245905_f32,
+    3.3529239_f32,
+    3.4863653_f32,
+    3.625117_f32,
+    3.7693906_f32,
+    3.9194067_f32,
+    4.0753927_f32,
+    4.2375865_f32,
+    4.406236_f32,
+    4.5815973_f32,
+    4.763938_f32,
+    4.9535346_f32,
+    5.1506777_f32,
+    5.355667_f32,
+    5.568814_f32,
+    5.790444_f32,
+    6.020894_f32,
+    6.2605166_f32,
+    6.5096745_f32,
+    6.76875_f32,
+    7.038136_f32,
+    7.318242_f32,
+    7.609496_f32,
+    7.912341_f32,
+    8.227241_f32,
+    8.554672_f32,
+    8.895134_f32,
+    9.249146_f32,
+    9.617248_f32,
+    9.999999_f32,
+];
+
 /// 将超椭圆指数 $n \in [1.0, 10.0]$ 映射为 CSS `corner-shape: superellipse(K)` 参数 $K = \log_2 n$。
 ///
 /// 非有限输入（`NaN`）安全回退至标准圆弧对应值 $K = 1.0$（$n = 2.0$）。
@@ -85,8 +156,7 @@ pub fn encode_corner_n_u6(n: f32) -> u8 {
         return 3;
     }
     let k = clamped.log2();
-    let k_max = CORNER_N_MAX.log2();
-    let t = (k / k_max).clamp(0.0, 1.0);
+    let t = (k * INV_LOG2_CORNER_N_MAX).clamp(0.0, 1.0);
     let step = (t * LOG_CODE_STEPS).round() as u8;
     LOG_CODE_BASE + step.min(59)
 }
@@ -97,16 +167,7 @@ pub fn encode_corner_n_u6(n: f32) -> u8 {
 #[inline]
 #[must_use]
 pub fn decode_corner_n_u6(code: u8) -> f32 {
-    match code & 0x3F {
-        0 => CORNER_N_ROUND,
-        1 => CORNER_N_BEVEL,
-        2 => CORNER_N_XIAOMI,
-        3 => CORNER_N_IOS_SQUIRCLE,
-        c => {
-            let k = f32::from(c - LOG_CODE_BASE) / LOG_CODE_STEPS * CORNER_N_MAX.log2();
-            2.0_f32.powf(k).clamp(CORNER_N_MIN, CORNER_N_MAX)
-        }
-    }
+    DECODE_CORNER_N_U6_LUT[usize::from(code & 0x3F)]
 }
 
 /// 将任意超椭圆指数规范化为经过 6-bit 量化往返后的精确值。
@@ -128,6 +189,13 @@ pub fn canonicalize_corner_n(n: f32) -> f32 {
 #[inline]
 #[must_use]
 pub fn sd_superellipse_box(p: [f32; 2], half_size: [f32; 2], radii: [f32; 4], n: f32) -> f32 {
+    if !p[0].is_finite()
+        || !p[1].is_finite()
+        || !half_size[0].is_finite()
+        || !half_size[1].is_finite()
+    {
+        return f32::MAX;
+    }
     // 按象限选取对应圆角半径，顺序与 GLSL `sd_rounded_box` 严格一致：
     // p.x > 0: p.y > 0 => BR (radii[2]), else TR (radii[1])
     // p.x <= 0: p.y > 0 => BL (radii[3]), else TL (radii[0])
@@ -149,31 +217,33 @@ pub fn sd_superellipse_box(p: [f32; 2], half_size: [f32; 2], radii: [f32; 4], n:
     if r <= 1e-4 || !n.is_finite() || n <= 0.0 || (n - CORNER_N_ROUND).abs() < PRESET_EPSILON {
         let outside = qx.max(0.0).hypot(qy.max(0.0));
         let inside = qx.max(qy).min(0.0);
-        return outside + inside - r;
+        let sd = outside + inside - r;
+        return if sd.is_finite() { sd } else { f32::MAX };
     }
 
     if qx > 0.0 && qy > 0.0 {
         let n_clamped = n.clamp(CORNER_N_MIN, CORNER_N_MAX);
-        let ux = qx / r;
-        let uy = qy / r;
-        let m = ux.max(uy);
-        if m <= 1e-6 {
+        // 直接以 max(qx, qy) 归一化，消除 `qx / r` 在小半径 + 远点下的溢出与 `Inf * 0 = NaN` 风险。
+        let m_q = qx.max(qy);
+        if m_q <= 1e-6 * r {
             return -r;
         }
-        let inv_m = 1.0 / m;
-        let tx = ux * inv_m;
-        let ty = uy * inv_m;
+        let inv_mq = 1.0 / m_q;
+        let tx = qx * inv_mq;
+        let ty = qy * inv_mq;
         let sum_t = tx.powf(n_clamped) + ty.powf(n_clamped);
         let norm_t = sum_t.powf(1.0 / n_clamped);
-        let l = m * norm_t;
-        let gx = (tx / norm_t).powf(n_clamped - 1.0);
-        let gy = (ty / norm_t).powf(n_clamped - 1.0);
+        let inv_norm_t = 1.0 / norm_t;
+        let gx = (tx * inv_norm_t).powf(n_clamped - 1.0);
+        let gy = (ty * inv_norm_t).powf(n_clamped - 1.0);
         let g = gx.hypot(gy);
-        r * (l - 1.0) / g.max(1e-4)
+        let sd = (m_q * norm_t - r) / g.max(1e-4);
+        if sd.is_finite() { sd } else { f32::MAX }
     } else {
         let outside = qx.max(0.0).hypot(qy.max(0.0));
         let inside = qx.max(qy).min(0.0);
-        outside + inside - r
+        let sd = outside + inside - r;
+        if sd.is_finite() { sd } else { f32::MAX }
     }
 }
 
@@ -368,5 +438,29 @@ mod tests {
         assert!(sd_superellipse_box([-49.0, -49.0], half, radii, CORNER_N_XIAOMI) < 0.0);
         assert!(sd_superellipse_box([49.0, -49.0], half, radii, CORNER_N_XIAOMI) < 0.0);
         assert!(sd_superellipse_box([-49.0, 49.0], half, radii, CORNER_N_XIAOMI) < 0.0);
+    }
+
+    #[test]
+    fn sd_superellipse_box_survives_non_finite_and_extreme_far_points() {
+        let half = [50.0, 50.0];
+        let radii = [12.0; 4];
+
+        for bad_p in [
+            [f32::NAN, 0.0],
+            [0.0, f32::INFINITY],
+            [f32::NEG_INFINITY, 1.0],
+        ] {
+            let sd = sd_superellipse_box(bad_p, half, radii, CORNER_N_XIAOMI);
+            assert!(sd.is_finite() && sd > 0.0, "bad point {bad_p:?} got {sd}");
+        }
+        for bad_half in [[f32::NAN, 50.0], [50.0, f32::INFINITY]] {
+            let sd = sd_superellipse_box([0.0, 0.0], bad_half, radii, CORNER_N_XIAOMI);
+            assert!(sd.is_finite() && sd > 0.0, "bad half {bad_half:?} got {sd}");
+        }
+
+        // 小圆角半径 + 极远采样点（1e35）：旧实现 qx/r 溢出为 Inf 导致 NaN，新实现必须有限且为正。
+        let far_sd =
+            sd_superellipse_box([1.0e35, 1.0e35], [10.0, 10.0], [1e-3; 4], CORNER_N_XIAOMI);
+        assert!(far_sd.is_finite() && far_sd > 0.0, "far_sd={far_sd}");
     }
 }
