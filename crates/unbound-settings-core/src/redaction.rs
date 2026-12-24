@@ -1,10 +1,8 @@
-//! 框架级敏感字段脱敏导入/导出（[`export_redacted_value`] / [`ExportOptions`] / [`ImportStrategy`]）。
+//! 框架级敏感字段脱敏导入/导出（[`redact_document_value`] / [`ExportOptions`] / [`ImportStrategy`]）。
 //!
 //! 导出设置快照用于分享、诊断或跨设备同步时，强制依据 [`SettingSchemaRegistry`] 中的
 //! `sensitive: true` 标记剥离或掩码替换密码、Bearer Token 等敏感凭据；
 //! 导入时默认保留本机现有敏感凭据，绝不用脱敏占位符覆盖真实密钥。
-
-use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -86,10 +84,10 @@ pub fn redact_document_value(
     mode: ExportRedactionMode,
 ) -> ExportResult {
     let mut redacted_keys = Vec::new();
-    let sensitive_paths: BTreeSet<&str> = schema.sensitive_keys().collect();
 
     if let Some(root) = doc.as_object_mut() {
-        for path in sensitive_paths {
+        // `schema.sensitive_keys()` 本身按 BTreeMap 字典序唯一输出，直接迭代无需临时 BTreeSet。
+        for path in schema.sensitive_keys() {
             let mut touched = apply_redaction_at_path(root, path, mode);
             // 若该敏感键位于扩展命名空间（`extensions.<ns>.<field>`），同时尝试在 `extensions` 下脱敏。
             if !touched && let Some(ext) = root.get_mut("extensions").and_then(Value::as_object_mut)
@@ -127,19 +125,20 @@ fn apply_redaction_at_path(
     let mut current = root;
 
     while let Some(seg) = segments.next() {
+        if seg.is_empty() {
+            return false;
+        }
         if segments.peek().is_none() {
-            if !current.contains_key(seg) {
-                return false;
-            }
             match mode {
-                ExportRedactionMode::Strip => {
-                    current.remove(seg);
-                }
+                ExportRedactionMode::Strip => return current.remove(seg).is_some(),
                 ExportRedactionMode::MaskPlaceholder => {
-                    current.insert(seg.to_owned(), Value::String(REDACTION_SENTINEL.to_owned()));
+                    if let Some(slot) = current.get_mut(seg) {
+                        *slot = Value::String(REDACTION_SENTINEL.to_owned());
+                        return true;
+                    }
+                    return false;
                 }
             }
-            return true;
         }
         match current.get_mut(seg).and_then(Value::as_object_mut) {
             Some(next_obj) => current = next_obj,

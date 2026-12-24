@@ -495,6 +495,12 @@ impl SettingDefinition {
                         expected: SettingValueType::Int,
                     })?;
                 if let ValueConstraint::IntRange { min, max, clamp } = self.constraint {
+                    if min > max {
+                        return Err(ValidationError::OutOfRange {
+                            key: self.id.clone(),
+                            detail: format!("invalid integer range [{min}, {max}]"),
+                        });
+                    }
                     if raw < min || raw > max {
                         if clamp {
                             let clamped = raw.clamp(min, max);
@@ -524,6 +530,12 @@ impl SettingDefinition {
                     });
                 }
                 if let ValueConstraint::FloatRange { min, max, clamp } = self.constraint {
+                    if !min.is_finite() || !max.is_finite() || min > max {
+                        return Err(ValidationError::OutOfRange {
+                            key: self.id.clone(),
+                            detail: format!("invalid float range [{min}, {max}]"),
+                        });
+                    }
                     if raw < min || raw > max {
                         if clamp {
                             let clamped = raw.clamp(min, max);
@@ -559,7 +571,7 @@ impl SettingDefinition {
                             });
                         }
                         if let Some(limit) = max_chars
-                            && raw.chars().count() > *limit
+                            && raw.chars().nth(*limit).is_some()
                         {
                             return Err(ValidationError::StringRuleViolation {
                                 key: self.id.clone(),
@@ -605,6 +617,8 @@ impl SettingDefinition {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SettingSchemaRegistry {
     definitions: BTreeMap<String, SettingDefinition>,
+    /// 按域索引的有序键名列表（加速 `by_domain` 查询，避免全表线性扫描）。
+    domain_index: BTreeMap<String, Vec<String>>,
 }
 
 impl SettingSchemaRegistry {
@@ -613,6 +627,7 @@ impl SettingSchemaRegistry {
     pub fn new() -> Self {
         Self {
             definitions: BTreeMap::new(),
+            domain_index: BTreeMap::new(),
         }
     }
 
@@ -624,7 +639,23 @@ impl SettingSchemaRegistry {
 
     /// 注册或覆盖一条设置项定义。
     pub fn register(&mut self, definition: SettingDefinition) {
-        self.definitions.insert(definition.id.clone(), definition);
+        let id = definition.id.clone();
+        let new_domain = definition.domain.clone();
+        if let Some(prev) = self.definitions.insert(id.clone(), definition) {
+            if prev.domain == new_domain {
+                return;
+            }
+            if let Some(prev_keys) = self.domain_index.get_mut(&prev.domain) {
+                prev_keys.retain(|k| k != &id);
+                if prev_keys.is_empty() {
+                    self.domain_index.remove(&prev.domain);
+                }
+            }
+        }
+        let keys = self.domain_index.entry(new_domain).or_default();
+        if let Err(pos) = keys.binary_search(&id) {
+            keys.insert(pos, id);
+        }
     }
 
     /// 批量注册设置项定义。
@@ -666,11 +697,10 @@ impl SettingSchemaRegistry {
         self.definitions.values()
     }
 
-    /// 迭代指定域（模块）下的全部定义。
+    /// 迭代指定域（模块）下的全部定义（通过域二级索引直接定位，避免全表线性扫描）。
     pub fn by_domain<'a>(&'a self, domain: &'a str) -> impl Iterator<Item = &'a SettingDefinition> {
-        self.definitions
-            .values()
-            .filter(move |def| def.domain == domain)
+        let keys = self.domain_index.get(domain).map_or(&[][..], Vec::as_slice);
+        keys.iter().filter_map(|id| self.definitions.get(id))
     }
 
     /// 迭代全部标记为敏感（`sensitive == true`）的设置项键名。

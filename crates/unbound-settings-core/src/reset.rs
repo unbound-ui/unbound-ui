@@ -74,15 +74,18 @@ impl DeadKeyGuard {
         I: IntoIterator<Item = &'a str>,
     {
         let live_set: BTreeSet<&str> = live_keys.into_iter().collect();
-        let schema_set: BTreeSet<&str> = schema.all_keys().collect();
 
-        let dangling_definitions = schema_set
-            .difference(&live_set)
-            .map(|k| (*k).to_owned())
+        // `schema.all_keys()` 本身已按 BTreeMap 键字典序去重，无需再分配临时 BTreeSet。
+        let dangling_definitions = schema
+            .all_keys()
+            .filter(|k| !live_set.contains(k))
+            .map(str::to_owned)
             .collect();
         let unregistered_keys = live_set
-            .difference(&schema_set)
-            .map(|k| (*k).to_owned())
+            .iter()
+            .copied()
+            .filter(|k| !schema.contains(k))
+            .map(str::to_owned)
             .collect();
 
         DeadKeyReport {
@@ -194,14 +197,25 @@ impl ResetRegistry {
     }
 }
 
-/// 数值宽容等价判定（兼容 `1` 与 `1.0` 在 JSON 反序列化中的表示差异）。
+/// 数值宽容等价判定（兼容 `1` 与 `1.0` 在 JSON 反序列化中的表示差异，同时保留 64 位整数精确语义）。
 #[must_use]
 pub fn json_values_equivalent(lhs: &Value, rhs: &Value) -> bool {
     if lhs == rhs {
         return true;
     }
+    // 双整数优先精确比对，避免 > 2^53 的 64 位整数经 f64 转换后丢失精度而误判相等。
+    if let (Some(a), Some(b)) = (lhs.as_i64(), rhs.as_i64()) {
+        return a == b;
+    }
+    if let (Some(a), Some(b)) = (lhs.as_u64(), rhs.as_u64()) {
+        return a == b;
+    }
+    if (lhs.is_i64() || lhs.is_u64()) && (rhs.is_i64() || rhs.is_u64()) {
+        // 一正一负（如 i64 负值与 u64 正值）必然不等。
+        return false;
+    }
     if let (Some(a), Some(b)) = (lhs.as_f64(), rhs.as_f64()) {
-        return (a - b).abs() <= 1e-6;
+        return a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-6;
     }
     false
 }

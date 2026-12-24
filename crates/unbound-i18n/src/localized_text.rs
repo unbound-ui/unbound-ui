@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use crate::locale::Locale;
-use crate::tag::{normalize_bcp47_tag, same_script_zh_alias};
+use crate::tag::{normalize_bcp47_tag_stack, same_script_zh_alias};
 
 /// 纯数据多语种本地化文本值类型（必含英文回退，支持任意 BCP-47 标签扩展）。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -37,13 +37,14 @@ impl LocalizedText {
     /// 为任意 BCP-47 语种标签附加或覆盖译文。
     #[must_use]
     pub fn with_translation(mut self, tag: impl AsRef<str>, text: impl Into<String>) -> Self {
-        let normalized = normalize_bcp47_tag(tag.as_ref());
+        let Some(stack) = normalize_bcp47_tag_stack(tag.as_ref()) else {
+            return self;
+        };
         let value = text.into();
-        match normalized.as_str() {
+        match stack.as_str() {
             "en" | "en-us" => self.en = value,
-            "" => {}
             _ => {
-                self.translations.insert(normalized, value);
+                self.translations.insert(stack.into_string(), value);
             }
         }
         self
@@ -87,13 +88,34 @@ impl LocalizedText {
         self.en.as_str()
     }
 
-    /// 按内置 [`Locale`] 解析本地化文本。
+    /// 按内置 [`Locale`] 解析本地化文本（高频渲染热路径，零堆分配）。
     #[must_use]
     pub fn resolve(&self, locale: Locale) -> &str {
-        self.resolve_tag(locale.tag())
+        if locale == Locale::EnUs || self.translations.is_empty() {
+            return self.en.as_str();
+        }
+        if let Some(found) = self
+            .translations
+            .get(locale.normalized_tag())
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            return found;
+        }
+        // 非中文语种允许回退至主语言前缀（例如 `fr-fr` → `fr`）；中文严格禁止跨简繁回退。
+        if !locale.is_zh()
+            && let Some(found) = self
+                .translations
+                .get(locale.primary_tag())
+                .map(String::as_str)
+                .filter(|s| !s.is_empty())
+        {
+            return found;
+        }
+        self.en.as_str()
     }
 
-    /// 按 BCP-47 语种标签解析本地化文本。
+    /// 按 BCP-47 语种标签解析本地化文本（常规标签零堆分配）。
     ///
     /// 回退顺序严格遵循：
     /// 1. 精确匹配规范化标签；
@@ -102,40 +124,43 @@ impl LocalizedText {
     /// 4. 缺失或为空时确定性回退至英文。
     #[must_use]
     pub fn resolve_tag(&self, tag: &str) -> &str {
-        let normalized = normalize_bcp47_tag(tag);
-        if normalized.is_empty() || normalized == "en" || normalized == "en-us" {
+        if self.translations.is_empty() {
+            return self.en.as_str();
+        }
+        let Some(stack) = normalize_bcp47_tag_stack(tag) else {
+            return self.en.as_str();
+        };
+        let normalized = stack.as_str();
+        if normalized == "en" || normalized == "en-us" {
             return self.en.as_str();
         }
         if let Some(found) = self
             .translations
-            .get(&normalized)
+            .get(normalized)
             .map(String::as_str)
             .filter(|s| !s.is_empty())
         {
             return found;
         }
-        if let Some(alias_key) = same_script_zh_alias(&normalized) {
-            if let Some(found) = self
+        if let Some(alias_key) = same_script_zh_alias(normalized)
+            && let Some(found) = self
                 .translations
                 .get(alias_key)
                 .map(String::as_str)
                 .filter(|s| !s.is_empty())
-            {
-                return found;
-            }
+        {
+            return found;
         }
         // 回退至主语种前缀；中文严格禁止跨简繁回退（例如 `zh-tw` 不得回退 `zh` 或 `zh-cn`）。
-        if let Some((primary, _)) = normalized.split_once('-') {
-            if primary != "zh" {
-                if let Some(found) = self
-                    .translations
-                    .get(primary)
-                    .map(String::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    return found;
-                }
-            }
+        if let Some((primary, _)) = normalized.split_once('-')
+            && primary != "zh"
+            && let Some(found) = self
+                .translations
+                .get(primary)
+                .map(String::as_str)
+                .filter(|s| !s.is_empty())
+        {
+            return found;
         }
         self.en.as_str()
     }
@@ -159,16 +184,15 @@ impl LocalizedText {
         &self.translations
     }
 
-    /// 返回指定规范化 BCP-47 语种标签的显式非空译文（不回退至英文）。
+    /// 返回指定规范化 BCP-47 语种标签的显式非空译文（不回退至英文，常规标签零堆分配）。
     #[must_use]
     pub fn explicit_translation(&self, tag: &str) -> Option<&str> {
-        let normalized = normalize_bcp47_tag(tag);
-        match normalized.as_str() {
+        let stack = normalize_bcp47_tag_stack(tag)?;
+        match stack.as_str() {
             "en" | "en-us" => (!self.en.trim().is_empty()).then_some(self.en.as_str()),
-            "" => None,
-            _ => self
+            normalized => self
                 .translations
-                .get(&normalized)
+                .get(normalized)
                 .map(String::as_str)
                 .filter(|s| !s.trim().is_empty()),
         }
@@ -203,6 +227,7 @@ mod tests {
 
         assert_eq!(text.resolve(Locale::EnUs), "Settings");
         assert_eq!(text.resolve(Locale::ZhCn), "设置");
+        assert_eq!(text.resolve(Locale::FrFr), "Paramètres");
         // 核心红线：zh-TW 缺失时严禁回退 zh-CN 或 zh，必须直退英文。
         assert_eq!(text.resolve(Locale::ZhTw), "Settings");
         assert_eq!(text.resolve_tag("zh-HK"), "Settings");
@@ -212,9 +237,11 @@ mod tests {
         assert_eq!(text.resolve_tag("zh-SG"), "设置");
         // 非中文主语种前缀回退。
         assert_eq!(text.resolve_tag("fr-CA"), "Paramètres");
-        // C/POSIX 过滤后直退英文。
+        // C/POSIX 与畸形标签过滤后直退英文。
         assert_eq!(text.resolve_tag("C"), "Settings");
         assert_eq!(text.resolve_tag("POSIX"), "Settings");
+        assert_eq!(text.resolve_tag("zh\0CN"), "Settings");
+        assert_eq!(text.resolve_tag("---"), "Settings");
     }
 
     #[test]
@@ -223,6 +250,8 @@ mod tests {
             ("en-US", "Save"),
             ("zh-TW", "儲存"),
             ("ja_JP.UTF-8", "保存"),
+            ("C", "Ignored"),
+            ("zh\0CN", "Ignored"),
         ]);
         assert_eq!(text.en(), "Save");
         assert_eq!(text.resolve_tag("zh-HK"), "儲存");
@@ -232,6 +261,7 @@ mod tests {
         assert_eq!(text.resolve(Locale::JaJp), "保存");
         assert_eq!(text.explicit_translation("zh-TW"), Some("儲存"));
         assert_eq!(text.explicit_translation("zh-CN"), None);
+        assert_eq!(text.explicit_translation("C"), None);
         assert_eq!(text.all_texts().count(), 3);
         assert!(!text.is_empty());
     }

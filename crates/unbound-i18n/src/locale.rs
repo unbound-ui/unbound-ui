@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::direction::LayoutDirection;
-use crate::tag::{normalize_bcp47_tag_opt, same_script_zh_alias};
+use crate::tag::{normalize_bcp47_tag_stack, same_script_zh_alias};
 
 /// 「跟随系统语言」哨兵标签（用于配置存储与设置模块首选项）。
 pub const AUTO_LOCALE_TAG: &str = "auto";
@@ -44,48 +44,8 @@ pub fn set_global_locale(locale: Locale) {
     GLOBAL_LOCALE.store(locale as u8, Ordering::Relaxed);
 }
 
-/// 零重依赖读取当前进程环境与操作系统的首选语言标签列表。
-fn detect_system_locale_tags() -> Vec<String> {
-    if let Ok(raw) = std::env::var("UNBOUND_LOCALE") {
-        let mut out = Vec::new();
-        for item in raw.split([':', ',', ';']) {
-            if let Some(tag) = normalize_bcp47_tag_opt(item) {
-                out.push(tag);
-            }
-        }
-        if !out.is_empty() {
-            return out;
-        }
-    }
-
-    let mut out = Vec::new();
-    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(raw) = std::env::var(key) {
-            if let Some(tag) = normalize_bcp47_tag_opt(&raw) {
-                out.push(tag);
-            }
-        }
-    }
-    if let Ok(raw) = std::env::var("LANGUAGE") {
-        for item in raw.split(':') {
-            if let Some(tag) = normalize_bcp47_tag_opt(item) {
-                out.push(tag);
-            }
-        }
-    }
-
-    #[cfg(windows)]
-    if out.is_empty() {
-        if let Some(tag) = detect_windows_user_locale() {
-            out.push(tag);
-        }
-    }
-
-    out
-}
-
 #[cfg(windows)]
-fn detect_windows_user_locale() -> Option<String> {
+fn detect_windows_user_locale() -> Option<Locale> {
     unsafe extern "system" {
         fn GetUserDefaultLocaleName(lp_locale_name: *mut u16, cch_locale_name: i32) -> i32;
     }
@@ -95,9 +55,9 @@ fn detect_windows_user_locale() -> Option<String> {
     if len <= 1 {
         return None;
     }
-    let slice = &buf[..(len as usize).saturating_sub(1)];
-    let raw = String::from_utf16_lossy(slice);
-    normalize_bcp47_tag_opt(&raw)
+    let clamped_len = (len as usize).min(buf.len()).saturating_sub(1);
+    let raw = String::from_utf16_lossy(&buf[..clamped_len]);
+    Locale::match_supported_tag(&raw)
 }
 
 impl Locale {
@@ -143,6 +103,33 @@ impl Locale {
             Self::KoKr => "ko-KR",
             Self::DeDe => "de-DE",
             Self::FrFr => "fr-FR",
+        }
+    }
+
+    /// 小写规范化 BCP-47 标签（用于零分配译文查找热路径）。
+    #[must_use]
+    pub const fn normalized_tag(self) -> &'static str {
+        match self {
+            Self::EnUs => "en-us",
+            Self::ZhCn => "zh-cn",
+            Self::ZhTw => "zh-tw",
+            Self::JaJp => "ja-jp",
+            Self::KoKr => "ko-kr",
+            Self::DeDe => "de-de",
+            Self::FrFr => "fr-fr",
+        }
+    }
+
+    /// 小写主语言前缀子标签（如 `"en"`、`"zh"`、`"ja"`、`"ko"`、`"de"`、`"fr"`）。
+    #[must_use]
+    pub const fn primary_tag(self) -> &'static str {
+        match self {
+            Self::EnUs => "en",
+            Self::ZhCn | Self::ZhTw => "zh",
+            Self::JaJp => "ja",
+            Self::KoKr => "ko",
+            Self::DeDe => "de",
+            Self::FrFr => "fr",
         }
     }
 
@@ -204,10 +191,11 @@ impl Locale {
     /// `zh`/`zh-hans*`/`zh-sg` → `ZhCn`）→ 主语言前缀（严格禁止 `zh-TW` 跨简繁回退 `zh-CN`）。
     #[must_use]
     fn match_supported_tag(tag: &str) -> Option<Self> {
-        let lower = normalize_bcp47_tag_opt(tag)?;
+        let stack = normalize_bcp47_tag_stack(tag)?;
+        let lower = stack.as_str();
 
         // 1. 精确匹配内置 7 语种标签。
-        match lower.as_str() {
+        match lower {
             "en-us" => return Some(Self::EnUs),
             "zh-cn" => return Some(Self::ZhCn),
             "zh-tw" => return Some(Self::ZhTw),
@@ -219,7 +207,7 @@ impl Locale {
         }
 
         // 2. 同文字中文别名（严格区分简繁，严禁跨简繁互退）。
-        if let Some(alias) = same_script_zh_alias(&lower) {
+        if let Some(alias) = same_script_zh_alias(lower) {
             return match alias {
                 "zh-tw" => Some(Self::ZhTw),
                 "zh-cn" => Some(Self::ZhCn),
@@ -269,8 +257,54 @@ impl Locale {
     /// 无法探测或系统语言不在内置语种范围内时回退至 [`Self::EnUs`]。
     #[must_use]
     pub fn from_system() -> Self {
-        let preferred = detect_system_locale_tags();
-        Self::from_preferred_tags(preferred.iter().map(String::as_str))
+        // 惰性按优先级逐项探测环境变量，首个有效命中即短路返回，避免 Vec<String> 堆分配。
+        if let Ok(raw) = std::env::var("UNBOUND_LOCALE") {
+            let mut saw_valid_tag = false;
+            for item in raw.split([':', ',', ';']) {
+                if normalize_bcp47_tag_stack(item).is_some() {
+                    saw_valid_tag = true;
+                    if let Some(locale) = Self::match_supported_tag(item) {
+                        return locale;
+                    }
+                }
+            }
+            if saw_valid_tag {
+                return Self::EnUs;
+            }
+        }
+
+        let mut saw_env_tag = false;
+        for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(raw) = std::env::var(key)
+                && normalize_bcp47_tag_stack(&raw).is_some()
+            {
+                saw_env_tag = true;
+                if let Some(locale) = Self::match_supported_tag(&raw) {
+                    return locale;
+                }
+            }
+        }
+        if let Ok(raw) = std::env::var("LANGUAGE") {
+            for item in raw.split(':') {
+                if normalize_bcp47_tag_stack(item).is_some() {
+                    saw_env_tag = true;
+                    if let Some(locale) = Self::match_supported_tag(item) {
+                        return locale;
+                    }
+                }
+            }
+        }
+
+        #[cfg(windows)]
+        if !saw_env_tag {
+            if let Some(locale) = detect_windows_user_locale() {
+                return locale;
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = saw_env_tag;
+
+        Self::EnUs
     }
 
     /// 解析配置语言标签：当 `tag` 忽略大小写等于 `"auto"`、`"system"` 或为空串时
@@ -318,6 +352,7 @@ mod tests {
             assert_eq!(locale.index(), idx);
             assert_eq!(Locale::from_index(idx), locale);
             assert_eq!(Locale::from_tag(locale.tag()), locale);
+            assert_eq!(Locale::from_tag(locale.normalized_tag()), locale);
             assert_eq!(locale.bcp47_tag(), locale.tag());
             assert_eq!(locale.display_name(), locale.native_name());
             assert!(!locale.native_name().is_empty());
@@ -337,10 +372,14 @@ mod tests {
         assert_eq!(Locale::from_tag("zh-SG"), Locale::ZhCn);
         assert_eq!(Locale::from_tag("zh-Hans"), Locale::ZhCn);
         assert_eq!(Locale::from_tag("zh-Hans-SG"), Locale::ZhCn);
+        assert_eq!(Locale::from_tag("zh-TW-x-custom"), Locale::ZhTw);
+        assert_eq!(Locale::from_tag("zh-CN-x-custom"), Locale::ZhCn);
         assert_eq!(Locale::from_tag("C"), Locale::EnUs);
         assert_eq!(Locale::from_tag("POSIX"), Locale::EnUs);
         assert_eq!(Locale::from_tag("es-ES"), Locale::EnUs);
         assert_eq!(Locale::from_tag(""), Locale::EnUs);
+        assert_eq!(Locale::from_tag("zh\0CN"), Locale::EnUs);
+        assert_eq!(Locale::from_tag("---"), Locale::EnUs);
         assert_eq!(
             Locale::from_preferred_tags(["C", "es-ES", "zh_Hant_TW.UTF-8", "ja-JP"]),
             Locale::ZhTw
