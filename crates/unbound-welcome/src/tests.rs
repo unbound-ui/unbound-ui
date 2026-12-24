@@ -1693,3 +1693,96 @@ fn headless_recent_items_grouping_delete_key_clear_all_and_undo_work_end_to_end(
     let _ = rt.frame(0.0);
     assert_eq!(rt.state().0.recent_items.len(), 3);
 }
+
+#[test]
+fn welcome_layout_and_wizard_boundaries_handle_non_finite_and_overflow_inputs() {
+    use super::{
+        DEFAULT_WELCOME_MAX_WIDTH_STANDALONE, DEFAULT_WELCOME_MAX_WIDTH_TAB,
+        WELCOME_WIZARD_FINISH_KEY, WELCOME_WIZARD_NEXT_KEY, WelcomeViewConfig,
+        resolve_welcome_columns,
+    };
+
+    // 非有限或非正视口/断点必须安全回退为单列布局。
+    assert_eq!(resolve_welcome_columns(f32::NAN, 840.0), 1);
+    assert_eq!(resolve_welcome_columns(1200.0, f32::NAN), 1);
+    assert_eq!(resolve_welcome_columns(1200.0, f32::NEG_INFINITY), 1);
+    assert_eq!(resolve_welcome_columns(1200.0, 0.0), 1);
+    assert_eq!(resolve_welcome_columns(-10.0, -20.0), 1);
+    assert_eq!(resolve_welcome_columns(840.0, 840.0), 2);
+
+    // 直接写入非有限或负值 max_content_width 时，effective_max_width 应安全回退默认值。
+    let mut cfg = WelcomeViewConfig {
+        max_content_width: Some(f32::NAN),
+        ..Default::default()
+    };
+    assert_eq!(
+        cfg.effective_max_width(WelcomeLayoutMode::WorkspaceTab),
+        DEFAULT_WELCOME_MAX_WIDTH_TAB
+    );
+    cfg.max_content_width = Some(-320.0);
+    assert_eq!(
+        cfg.effective_max_width(WelcomeLayoutMode::StandaloneCentered),
+        DEFAULT_WELCOME_MAX_WIDTH_STANDALONE
+    );
+
+    // 极端 current_step == usize::MAX 下解码 Next/Finish 不得整数溢出 panic。
+    let model = WelcomePageModel::new(WelcomeHero::new("App", "Sub"))
+        .with_step(WelcomeStep::new("s1", "Step 1"))
+        .with_step(WelcomeStep::new("s2", "Step 2"));
+    let mut state = WelcomeViewState::new();
+    state.current_step = usize::MAX;
+    assert_eq!(
+        WelcomeActionDecoder::decode(WELCOME_WIZARD_NEXT_KEY, &model, &state),
+        None
+    );
+    assert!(matches!(
+        WelcomeActionDecoder::decode(WELCOME_WIZARD_FINISH_KEY, &model, &state),
+        Some(WelcomeEvent::PrimaryActionTriggered(_))
+    ));
+    state.reset_scroll_to_top();
+    state.sync_from_model(&model);
+    assert_eq!(state.current_step, 1);
+}
+
+#[test]
+fn welcome_recent_item_render_sanitizes_bidi_and_control_characters() {
+    use super::{NoopWelcomeHooks, WelcomeViewConfig, render_welcome_view};
+    use unbound_app::testing::assert_headless_layout_invariants;
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+    };
+    use unbound_math::Vec2;
+
+    struct SanitizeWelcomeApp;
+    impl Application for SanitizeWelcomeApp {
+        type State = (WelcomePageModel, WelcomeViewState);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            let model = WelcomePageModel::new(WelcomeHero::new("App", "Sub")).with_recent_item(
+                WelcomeRecentItem::new("r1", "Project\u{202E}txt\x00", "/tmp/work\r\n\u{2066}dir")
+                    .with_invalid_reason("missing\u{202E}file\x07"),
+            );
+            let state = WelcomeViewState::from_model(&model);
+            (model, state)
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let cfg = WelcomeViewConfig::default();
+            let mut hooks = NoopWelcomeHooks;
+            render_welcome_view(ui, 0x5745_9900, &cfg, &state.0, &state.1, &mut hooks);
+        }
+    }
+
+    let mut rt = AppRuntime::new(SanitizeWelcomeApp, Vec2::new(1024.0, 720.0));
+    let _ = rt.frame(0.0);
+    assert_headless_layout_invariants(&rt);
+    let sem = rt.semantics();
+    let item_sem = sem
+        .get(WelcomeActionDecoder::recent_item_open_key(0))
+        .expect("sanitized recent item a11y node");
+    assert_eq!(item_sem.label.as_str(), "Projecttxt");
+}

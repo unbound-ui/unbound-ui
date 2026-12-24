@@ -8,6 +8,8 @@
 //!   AccessKit 无障碍角色标签，所有交互控件支持键盘焦点流转；
 //! - **ADR-0094 超椭圆圆角**：卡片与容器统一消费 `CornerRole` 令牌。
 
+use std::borrow::Cow;
+
 use accesskit::Role;
 use unbound_abi::{Align, Dim, Edges, Justify, NodeFlags, RawNodeDesc};
 use unbound_app::i18n::Locale;
@@ -50,11 +52,47 @@ pub const DEFAULT_WELCOME_TWO_COLUMN_BREAKPOINT: f32 = 840.0;
 /// 根据当前视口宽度与断点阈值解析卡片网格列数（`1` 或 `2`）。
 #[must_use]
 pub fn resolve_welcome_columns(viewport_width: f32, breakpoint: f32) -> usize {
-    if viewport_width.is_finite() && viewport_width >= breakpoint {
+    if viewport_width.is_finite()
+        && viewport_width > 0.0
+        && breakpoint.is_finite()
+        && breakpoint > 0.0
+        && viewport_width >= breakpoint
+    {
         2
     } else {
         1
     }
+}
+
+/// 判断字符是否为需要从欢迎页单行展示文本/路径中剥离的危险控制符或 Unicode BiDi 欺骗符。
+#[inline]
+const fn is_unsafe_display_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{0000}'..='\u{001F}'
+            | '\u{007F}'..='\u{009F}'
+            | '\u{061C}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// 零分配快路径清洗欢迎页展示文本/路径：常规安全文本直接借用，仅在含控制字符或 BiDi 注入符时过滤。
+fn sanitize_display_text(raw: &str) -> Cow<'_, str> {
+    if !raw.chars().any(is_unsafe_display_control) {
+        return Cow::Borrowed(raw);
+    }
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if matches!(ch, '\n' | '\r' | '\t') {
+            out.push(' ');
+        } else if !is_unsafe_display_control(ch) {
+            out.push(ch);
+        }
+    }
+    Cow::Owned(out)
 }
 
 /// 开始页声明式视图渲染配置。
@@ -124,13 +162,15 @@ impl WelcomeViewConfig {
             .unwrap_or_else(|| WelcomeStrings::for_locale(self.locale))
     }
 
-    /// 按布局模式解析当前生效的最大内容列宽度。
+    /// 按布局模式解析当前生效的最大内容列宽度（忽略直接写入的非有限或非正值）。
     #[must_use]
     pub fn effective_max_width(&self, layout_mode: WelcomeLayoutMode) -> f32 {
-        self.max_content_width.unwrap_or(match layout_mode {
-            WelcomeLayoutMode::WorkspaceTab => DEFAULT_WELCOME_MAX_WIDTH_TAB,
-            WelcomeLayoutMode::StandaloneCentered => DEFAULT_WELCOME_MAX_WIDTH_STANDALONE,
-        })
+        self.max_content_width
+            .filter(|w| w.is_finite() && *w > 0.0)
+            .unwrap_or(match layout_mode {
+                WelcomeLayoutMode::WorkspaceTab => DEFAULT_WELCOME_MAX_WIDTH_TAB,
+                WelcomeLayoutMode::StandaloneCentered => DEFAULT_WELCOME_MAX_WIDTH_STANDALONE,
+            })
     }
 }
 
@@ -257,14 +297,28 @@ pub fn render_welcome_view(
     view_state: &WelcomeViewState,
     hooks: &mut dyn WelcomeRenderHooks,
 ) -> NodeId {
-    let strings = config.resolved_strings();
+    let owned_strings;
+    let strings: &WelcomeStrings = match config.strings_override.as_ref() {
+        Some(overridden) => overridden,
+        None => {
+            owned_strings = WelcomeStrings::for_locale(config.locale);
+            &owned_strings
+        }
+    };
     let viewport = view.viewport_rect();
-    let columns = resolve_welcome_columns(viewport.size.x, config.two_column_breakpoint);
+    let effective_breakpoint =
+        if config.two_column_breakpoint.is_finite() && config.two_column_breakpoint > 0.0 {
+            config.two_column_breakpoint
+        } else {
+            DEFAULT_WELCOME_TWO_COLUMN_BREAKPOINT
+        };
+    let columns = resolve_welcome_columns(viewport.size.x, effective_breakpoint);
     let is_narrow = columns == 1;
     let is_wizard = model.is_wizard();
     let max_width = if is_wizard {
         config
             .max_content_width
+            .filter(|w| w.is_finite() && *w > 0.0)
             .unwrap_or(DEFAULT_WELCOME_MAX_WIDTH_WIZARD)
     } else {
         config.effective_max_width(view_state.layout_mode)
@@ -324,8 +378,12 @@ pub fn render_welcome_view(
                     if view_state.layout_mode == WelcomeLayoutMode::StandaloneCentered {
                         center_desc = center_desc.justify(Justify::Center);
                         let footer_reserve = if is_wizard { 72.0 } else { 0.0 };
-                        center_desc.min_height =
-                            Dim::px((viewport.size.y - pad_y * 2.0 - footer_reserve).max(0.0));
+                        let safe_vh = if viewport.size.y.is_finite() {
+                            (viewport.size.y - pad_y * 2.0 - footer_reserve).max(0.0)
+                        } else {
+                            0.0
+                        };
+                        center_desc.min_height = Dim::px(safe_vh);
                     }
                     center_desc.flex_shrink = 0.0;
 
@@ -354,15 +412,16 @@ pub fn render_welcome_view(
                         }
 
                         center.container(content_key, surface_desc, |col| {
-                            if let Some((step_idx, _)) = wizard_step_info {
-                                let step = &model.steps[step_idx];
+                            if let Some((step_idx, _)) = wizard_step_info
+                                && let Some(step) = model.steps.get(step_idx)
+                            {
                                 let render_step_body =
                                     |body: &mut ViewBuilder<'_>,
                                      hooks: &mut dyn WelcomeRenderHooks| {
                                         // 仅在 Step 1（current_step == 0）渲染顶部品牌 Hero，Step 2..N 直接以步骤标题开篇。
                                         if step_idx == 0 {
                                             render_hero(
-                                                body, key, model, &strings, is_narrow, hooks,
+                                                body, key, model, strings, is_narrow, hooks,
                                             );
                                         }
                                         render_wizard_step_header(
@@ -380,7 +439,7 @@ pub fn render_welcome_view(
                                             &step.sections,
                                             Some(step.title.as_str()),
                                             view_state,
-                                            &strings,
+                                            strings,
                                             1,
                                             section_density,
                                             hooks,
@@ -393,7 +452,7 @@ pub fn render_welcome_view(
                                                 .as_deref()
                                                 .or(model.quick_actions_title.as_deref()),
                                             &step.quick_actions,
-                                            &strings,
+                                            strings,
                                             qa_columns,
                                             section_density,
                                         );
@@ -428,9 +487,9 @@ pub fn render_welcome_view(
                                     });
                                 }
                             } else {
-                                render_hero(col, key, model, &strings, is_narrow, hooks);
+                                render_hero(col, key, model, strings, is_narrow, hooks);
                                 render_recent_items_section(
-                                    col, key, model, view_state, &strings, is_narrow,
+                                    col, key, model, view_state, strings, is_narrow,
                                 );
                                 render_sections_slice(
                                     col,
@@ -438,7 +497,7 @@ pub fn render_welcome_view(
                                     &model.sections,
                                     None,
                                     view_state,
-                                    &strings,
+                                    strings,
                                     columns,
                                     section_density,
                                     hooks,
@@ -448,11 +507,11 @@ pub fn render_welcome_view(
                                     key,
                                     model.quick_actions_title.as_deref(),
                                     &model.quick_actions,
-                                    &strings,
+                                    strings,
                                     columns,
                                     section_density,
                                 );
-                                render_footer(col, key, model, &strings, is_narrow, hooks);
+                                render_footer(col, key, model, strings, is_narrow, hooks);
                             }
                         });
                     });
@@ -466,7 +525,7 @@ pub fn render_welcome_view(
                     model,
                     step_idx,
                     total_steps,
-                    &strings,
+                    strings,
                     max_width,
                     pad_x,
                     viewport.size.x,
@@ -671,37 +730,27 @@ fn render_recent_items_section(
                 return;
             }
 
-            let pinned_indices: Vec<usize> = model
-                .recent_items
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, item)| item.pinned.then_some(idx))
-                .collect();
-            let unpinned_indices: Vec<usize> = model
-                .recent_items
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, item)| (!item.pinned).then_some(idx))
-                .collect();
+            let has_pinned = model.recent_items.iter().any(|item| item.pinned);
+            let has_unpinned = model.recent_items.iter().any(|item| !item.pinned);
 
-            if !pinned_indices.is_empty() {
+            if has_pinned {
                 render_recent_group(
                     sec,
                     mix_key(recent_key, 0x0100),
                     strings.recent_pinned_group_label.as_ref(),
-                    &pinned_indices,
+                    true,
                     &model.recent_items,
                     strings,
                     is_narrow,
                 );
             }
 
-            if !unpinned_indices.is_empty() {
+            if has_unpinned {
                 render_recent_group(
                     sec,
                     mix_key(recent_key, 0x0200),
                     strings.recent_unpinned_group_label.as_ref(),
-                    &unpinned_indices,
+                    false,
                     &model.recent_items,
                     strings,
                     is_narrow,
@@ -786,12 +835,12 @@ fn render_recent_undo_banner(
     });
 }
 
-/// 渲染单个最近项目子分组（已置顶 / 最近打开）及其条目行。
+/// 渲染单个最近项目子分组（已置顶 / 最近打开）及其条目行（零临时索引 `Vec` 分配）。
 fn render_recent_group(
     sec: &mut ViewBuilder<'_>,
     group_key: u64,
     group_label: &str,
-    indices: &[usize],
+    pinned_filter: bool,
     items: &[WelcomeRecentItem],
     strings: &WelcomeStrings,
     is_narrow: bool,
@@ -809,8 +858,8 @@ fn render_recent_group(
             group_label,
             typography::font_size::CAPTION,
         );
-        for &orig_idx in indices {
-            if let Some(item) = items.get(orig_idx) {
+        for (orig_idx, item) in items.iter().enumerate() {
+            if item.pinned == pinned_filter {
                 render_recent_item_row(group, group_key, orig_idx, item, strings, is_narrow);
             }
         }
@@ -861,8 +910,11 @@ fn render_recent_item_row(
         open_desc.flex_grow = 1.0;
         open_desc.min_width = Dim::px(0.0);
 
+        let safe_title = sanitize_display_text(&item.title);
+        let safe_path = sanitize_display_text(&item.path);
+
         row.unscoped(|ui| {
-            ui.declare_semantic(open_key, Role::ListItem, &item.title);
+            ui.declare_semantic(open_key, Role::ListItem, safe_title.as_ref());
             ui.container(open_key, open_desc, |open| {
                 let icon = item.icon.unwrap_or(FluentIcon::Folder);
                 let mut icon_box = RawNodeDesc::container()
@@ -887,7 +939,7 @@ fn render_recent_item_row(
                     tc.container(mix_key(open_key, 0x04), top_row, |tr| {
                         tr.text_primary(
                             mix_key(open_key, 0x05),
-                            &item.title,
+                            safe_title.as_ref(),
                             typography::font_size::BODY,
                             typography::weight::SEMIBOLD,
                         );
@@ -914,18 +966,18 @@ fn render_recent_item_row(
 
                     tc.text_muted_wrap(
                         mix_key(open_key, 0x08),
-                        &item.path,
+                        safe_path.as_ref(),
                         TextStyle::sized(typography::font_size::CAPTION),
                     );
 
                     if !item.path_valid {
-                        let hint = item
-                            .invalid_reason
-                            .as_deref()
-                            .unwrap_or(strings.recent_invalid_path_hint.as_ref());
+                        let hint = item.invalid_reason.as_deref().map_or(
+                            Cow::Borrowed(strings.recent_invalid_path_hint.as_ref()),
+                            sanitize_display_text,
+                        );
                         tc.text_muted_wrap(
                             mix_key(open_key, 0x09),
-                            hint,
+                            hint.as_ref(),
                             TextStyle::sized(typography::font_size::CAPTION),
                         );
                     }
@@ -1591,7 +1643,7 @@ fn render_wizard_footer(
 ) {
     let footer_key = mix_key(root_key, 0x5745_5000);
     let is_first = step_idx == 0;
-    let is_last = step_idx + 1 >= total_steps;
+    let is_last = step_idx.saturating_add(1) >= total_steps;
 
     let mut footer_desc = if stack_footer {
         RawNodeDesc::container()
@@ -1648,14 +1700,15 @@ fn render_wizard_footer(
         center_desc.flex_shrink = 0.0;
         footer.container(mix_key(footer_key, 0x30), center_desc, |center| {
             let pager_key = mix_key(footer_key, 0x31);
-            let pager_desc = PaginationDesc::new(Rect::ZERO, total_steps, step_idx + 1)
+            let display_step = step_idx.saturating_add(1);
+            let pager_desc = PaginationDesc::new(Rect::ZERO, total_steps, display_step)
                 .with_style(PaginationStyle::Dots);
             center.unscoped(|ui| {
                 ui.add(pager_key, pager_desc);
             });
             center.text_muted(
                 mix_key(footer_key, 0x32),
-                format!("{} / {}", step_idx + 1, total_steps),
+                format!("{display_step} / {total_steps}"),
                 typography::font_size::CAPTION,
             );
         });

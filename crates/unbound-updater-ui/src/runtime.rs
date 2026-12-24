@@ -85,12 +85,106 @@ pub const DEFAULT_PERIODIC_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60
 /// 发现高水位线持久化文件名（位于 `updates_dir` 下，按仓库隔离）。
 pub const DISCOVERY_HIGH_WATER_FILENAME: &str = "discovery-high-water.json";
 
+/// 单行 UI 展示文案默认字符上限（防止超长远端字段撑爆布局）。
+const MAX_UI_TEXT_CHARS: usize = 512;
+/// 外部 HTTP/HTTPS 链接最大字节长度。
+const MAX_EXTERNAL_URL_BYTES: usize = 4096;
+
+/// 判断字符是否属于 ASCII/C1 控制字符或 Unicode BiDi 双向欺骗控制符。
+#[inline]
+const fn is_unsafe_ui_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{0000}'..='\u{001F}'
+            | '\u{007F}'..='\u{009F}'
+            | '\u{061C}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// 清洗外部来源单行 UI 文案：剥离控制字符与 BiDi 注入符，将换行/制表折叠为空格并按字符边界安全截断。
+fn sanitize_single_line_text(raw: &str, max_chars: usize) -> String {
+    let mut out = String::with_capacity(raw.len().min(max_chars.saturating_mul(4)));
+    let mut count = 0usize;
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        if count >= max_chars {
+            break;
+        }
+        if matches!(ch, '\n' | '\r' | '\t') {
+            if !prev_space {
+                out.push(' ');
+                count += 1;
+                prev_space = true;
+            }
+            continue;
+        }
+        if is_unsafe_ui_control(ch) {
+            continue;
+        }
+        if ch == ' ' {
+            if !prev_space {
+                out.push(' ');
+                count += 1;
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            count += 1;
+            prev_space = false;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+/// 校验并归一化外部可打开链接，仅允许含非空主机的 `http://` 与 `https://` 方案，阻断危险协议与控制符注入。
+fn sanitize_external_http_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_EXTERNAL_URL_BYTES
+        || trimmed.chars().any(is_unsafe_ui_control)
+    {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// 将浮点下载进度比值安全转换为 `0..=100` 百分比；非有限值（`NaN`/`Inf`/`-Inf`）返回 `None`。
+#[inline]
+fn sanitize_progress_ratio(ratio: Option<f32>) -> Option<u8> {
+    let value = ratio?;
+    if !value.is_finite() {
+        return None;
+    }
+    let clamped = value.clamp(0.0, 1.0);
+    Some(((clamped * 100.0).round() as u8).min(100))
+}
+
+/// 将百分比值安全钳制在 `0..=100` 范围内。
+#[inline]
+fn clamp_progress_percent(percent: Option<u8>) -> Option<u8> {
+    percent.map(|p| p.min(100))
+}
+
 /// 使用指定的 [`ResolvedDateTimeFormat`] 按本地时区格式化更新时间戳（RFC3339 / ISO-8601）；
-/// 若输入为空或非标准格式则优雅回退至原串（绝不 panic）。
+/// 若输入为空或非标准格式则优雅回退至清洗后的原串（绝不 panic）。
 #[must_use]
 pub fn format_updater_timestamp_with(resolved: &ResolvedDateTimeFormat, raw: &str) -> String {
     format_rfc3339_local_with(resolved, raw, SecondsOverride::FollowPreference)
-        .unwrap_or_else(|| raw.to_owned())
+        .unwrap_or_else(|| sanitize_single_line_text(raw, 128))
 }
 
 /// 按全局当前生效格式与本地时区格式化更新时间戳（RFC3339 / ISO-8601）；
@@ -582,7 +676,7 @@ fn project_banner_snapshot_with_context(
     {
         if let Some(staged) = staged_ready {
             return UpdateBannerSnapshot::ReadyToRestart {
-                target_version: staged.target_version.clone(),
+                target_version: sanitize_single_line_text(&staged.target_version, 128),
                 requires_elevation: staged.requires_elevation,
             };
         }
@@ -593,7 +687,7 @@ fn project_banner_snapshot_with_context(
         UpdatePhaseState::Checking => {
             if let Some(staged) = staged_ready {
                 UpdateBannerSnapshot::ReadyToRestart {
-                    target_version: staged.target_version.clone(),
+                    target_version: sanitize_single_line_text(&staged.target_version, 128),
                     requires_elevation: staged.requires_elevation,
                 }
             } else {
@@ -608,7 +702,7 @@ fn project_banner_snapshot_with_context(
             delta,
             ..
         } => UpdateBannerSnapshot::Available {
-            target_version: target_version.clone(),
+            target_version: sanitize_single_line_text(target_version, 128),
             download_bytes: delta.download_bytes,
             full_package_bytes: delta.full_package_bytes,
             is_incremental: delta.is_incremental,
@@ -618,7 +712,7 @@ fn project_banner_snapshot_with_context(
         UpdatePhaseState::ExternallyManaged { .. } => {
             if updates.download_links.has_any() {
                 UpdateBannerSnapshot::Available {
-                    target_version: updates.current_version.clone(),
+                    target_version: sanitize_single_line_text(&updates.current_version, 128),
                     download_bytes: updates.active_delta.map_or(0, |delta| delta.download_bytes),
                     full_package_bytes: updates
                         .active_delta
@@ -636,29 +730,29 @@ fn project_banner_snapshot_with_context(
             stage_detail,
             ..
         } => UpdateBannerSnapshot::Downloading {
-            target_version: target_version.clone(),
-            progress_percent: *progress_percent,
+            target_version: sanitize_single_line_text(target_version, 128),
+            progress_percent: clamp_progress_percent(*progress_percent),
             paused: false,
-            stage_detail: stage_detail.clone(),
+            stage_detail: sanitize_single_line_text(stage_detail, MAX_UI_TEXT_CHARS),
         },
         UpdatePhaseState::Paused {
             target_version,
             progress_percent,
             ..
         } => UpdateBannerSnapshot::Downloading {
-            target_version: target_version.clone(),
-            progress_percent: *progress_percent,
+            target_version: sanitize_single_line_text(target_version, 128),
+            progress_percent: clamp_progress_percent(*progress_percent),
             paused: true,
             stage_detail: String::from("paused"),
         },
         UpdatePhaseState::Verifying { target_version } => UpdateBannerSnapshot::Downloading {
-            target_version: target_version.clone(),
+            target_version: sanitize_single_line_text(target_version, 128),
             progress_percent: Some(100),
             paused: false,
             stage_detail: String::from("verifying"),
         },
         UpdatePhaseState::Staging { target_version } => UpdateBannerSnapshot::Downloading {
-            target_version: target_version.clone(),
+            target_version: sanitize_single_line_text(target_version, 128),
             progress_percent: Some(100),
             paused: false,
             stage_detail: String::from("staging"),
@@ -667,7 +761,7 @@ fn project_banner_snapshot_with_context(
             target_version,
             requires_elevation,
         } => UpdateBannerSnapshot::ReadyToRestart {
-            target_version: target_version.clone(),
+            target_version: sanitize_single_line_text(target_version, 128),
             requires_elevation: *requires_elevation,
         },
         UpdatePhaseState::Failed {
@@ -680,7 +774,7 @@ fn project_banner_snapshot_with_context(
                 UpdateBannerSnapshot::Hidden
             } else {
                 UpdateBannerSnapshot::Failed {
-                    summary: summary.clone(),
+                    summary: sanitize_single_line_text(summary, MAX_UI_TEXT_CHARS),
                     is_network_related: *is_network_related,
                     can_resume: *can_resume,
                 }
@@ -710,13 +804,13 @@ fn project_badge_snapshot_with_context(
         | UpdatePhaseState::Cancelled => UpdateStatusBadgeSnapshot::None,
         UpdatePhaseState::Available { target_version, .. } => {
             UpdateStatusBadgeSnapshot::AvailableDot {
-                target_version: target_version.clone(),
+                target_version: sanitize_single_line_text(target_version, 128),
             }
         }
         UpdatePhaseState::ExternallyManaged { .. } => {
             if updates.download_links.has_any() {
                 UpdateStatusBadgeSnapshot::AvailableDot {
-                    target_version: updates.current_version.clone(),
+                    target_version: sanitize_single_line_text(&updates.current_version, 128),
                 }
             } else {
                 UpdateStatusBadgeSnapshot::None
@@ -725,13 +819,13 @@ fn project_badge_snapshot_with_context(
         UpdatePhaseState::Downloading {
             progress_percent, ..
         } => UpdateStatusBadgeSnapshot::Progress {
-            progress_percent: *progress_percent,
+            progress_percent: clamp_progress_percent(*progress_percent),
             paused: false,
         },
         UpdatePhaseState::Paused {
             progress_percent, ..
         } => UpdateStatusBadgeSnapshot::Progress {
-            progress_percent: *progress_percent,
+            progress_percent: clamp_progress_percent(*progress_percent),
             paused: true,
         },
         UpdatePhaseState::Verifying { .. } | UpdatePhaseState::Staging { .. } => {
@@ -749,7 +843,7 @@ fn project_badge_snapshot_with_context(
             if suppress_failure_alert {
                 if let Some(version) = silent_failure_fallback_version {
                     UpdateStatusBadgeSnapshot::AvailableDot {
-                        target_version: version.to_owned(),
+                        target_version: sanitize_single_line_text(version, 128),
                     }
                 } else {
                     UpdateStatusBadgeSnapshot::None
@@ -773,13 +867,22 @@ pub const fn map_install_capability(capability: InstallCapability) -> UpdateInst
     }
 }
 
-/// 映射手动下载链接集合到 `unbound-settings` 视图结构。
+/// 映射手动下载链接集合到 `unbound-settings` 视图结构（仅放行合法 `http://` / `https://` 链接）。
 #[must_use]
 pub fn map_download_links(links: &UpdateDownloadLinks) -> SettingsDownloadLinks {
     SettingsDownloadLinks {
-        mirror_url: links.mirror_url.clone(),
-        direct_url: links.direct_url.clone(),
-        release_page_url: links.release_page_url.clone(),
+        mirror_url: links
+            .mirror_url
+            .as_deref()
+            .and_then(sanitize_external_http_url),
+        direct_url: links
+            .direct_url
+            .as_deref()
+            .and_then(sanitize_external_http_url),
+        release_page_url: links
+            .release_page_url
+            .as_deref()
+            .and_then(sanitize_external_http_url),
     }
 }
 
@@ -3062,8 +3165,18 @@ impl AppUpdaterRuntime {
         Ok(applied_count)
     }
 
-    /// 从用户指定 URL 异步导入镜像规则集并更新当前档案。
+    /// 从用户指定 URL 异步导入镜像规则集并更新当前档案（仅允许合法 `http://` / `https://` URL）。
     pub fn import_mirror_rules_from_url_async(&self, url: String) {
+        let Some(safe_url) = sanitize_external_http_url(&url) else {
+            {
+                let mut guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+                guard.network.connectivity_status = Some(String::from(
+                    "Invalid rules URL: only http:// and https:// links are allowed",
+                ));
+            }
+            notify_wake(&self.config.on_wake);
+            return;
+        };
         let backend = Arc::clone(&self.backend);
         let shared = Arc::clone(&self.shared);
         let profile_store = Arc::clone(&self.profile_store);
@@ -3075,7 +3188,7 @@ impl AppUpdaterRuntime {
 
         thread::spawn(move || {
             let _guard = worker_guard;
-            match backend.fetch_rules_document(&profile, &user_agent, &url) {
+            match backend.fetch_rules_document(&profile, &user_agent, &safe_url) {
                 Ok(raw) => match SharedNetworkProfile::import_from_str(&raw) {
                     Ok(imported) => {
                         let mut merged = profile;
@@ -3281,11 +3394,11 @@ impl AppUpdaterRuntime {
         self.sync_active_downloading_from_coordinator();
         let guard = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
 
-        // 同步更新状态（保留用户 UI 折叠与输入框缓冲状态）
+        // 同步更新状态（保留用户 UI 折叠与输入框缓冲状态，使用 `mem::take` 避免冗余克隆）
         let prev_notes_expanded = view_state.updates_runtime.release_notes_expanded;
         let prev_manual_expanded = view_state.updates_runtime.manual_download_expanded;
-        let prev_local_path = view_state.updates_runtime.local_package_path.clone();
-        let prev_local_sha = view_state.updates_runtime.local_package_sha256.clone();
+        let prev_local_path = std::mem::take(&mut view_state.updates_runtime.local_package_path);
+        let prev_local_sha = std::mem::take(&mut view_state.updates_runtime.local_package_sha256);
 
         view_state.updates_runtime = guard.updates.clone();
         if let Some(ref last_check) = guard.last_check {
@@ -3933,7 +4046,23 @@ impl UpdateSettingsBridge {
                 BridgeEventOutcome::HostAction(BridgeHostAction::CopyToClipboard(url.clone()))
             }
             SettingsEvent::UpdateOpenDownloadLinkRequested(url) => {
-                BridgeEventOutcome::HostAction(BridgeHostAction::OpenExternalUrl(url.clone()))
+                if let Some(safe_url) = sanitize_external_http_url(url) {
+                    BridgeEventOutcome::HostAction(BridgeHostAction::OpenExternalUrl(safe_url))
+                } else {
+                    record_runtime_failure_with_context(
+                        &self.runtime.shared,
+                        &UpdaterError::InvalidUrl(String::from(
+                            "external download link must use http:// or https://",
+                        )),
+                        false,
+                        false,
+                        0,
+                        None,
+                        None,
+                    );
+                    self.runtime.sync_to_settings(view_state);
+                    BridgeEventOutcome::Handled
+                }
             }
             SettingsEvent::UpdateBrowseLocalPackageRequested => {
                 BridgeEventOutcome::HostAction(BridgeHostAction::BrowseLocalPackageFile)
@@ -4695,7 +4824,11 @@ fn map_manual_lock_error(lock_err: UpdaterLockError) -> UpdaterError {
 fn is_strictly_newer_version(candidate: &str, baseline: &str) -> bool {
     match (SemVer::parse(candidate), SemVer::parse(baseline)) {
         (Ok(cand_sem), Ok(base_sem)) => cand_sem > base_sem,
-        _ => candidate.trim() != baseline.trim(),
+        _ => {
+            let cand = candidate.trim();
+            let base = baseline.trim();
+            !cand.is_empty() && cand != base
+        }
     }
 }
 
@@ -4756,9 +4889,7 @@ fn apply_progress_snapshot(shared: &Arc<Mutex<RuntimeSharedState>>, snap: &Updat
         .active_target_version
         .clone()
         .unwrap_or_else(|| guard.updates.current_version.clone());
-    let progress_percent = snap
-        .progress
-        .map(|ratio| (ratio.clamp(0.0, 1.0) * 100.0).round() as u8);
+    let progress_percent = sanitize_progress_ratio(snap.progress);
 
     match snap.phase {
         UpdateProgressPhase::Checking => {
@@ -4776,8 +4907,11 @@ fn apply_progress_snapshot(shared: &Arc<Mutex<RuntimeSharedState>>, snap: &Updat
                 total_bytes: snap.total_bytes,
                 bytes_per_sec: snap.bytes_per_sec,
                 progress_percent,
-                stage_detail: snap.stage_detail.clone(),
-                active_mirror_name: snap.active_mirror_name.clone(),
+                stage_detail: sanitize_single_line_text(&snap.stage_detail, MAX_UI_TEXT_CHARS),
+                active_mirror_name: snap
+                    .active_mirror_name
+                    .as_deref()
+                    .map(|m| sanitize_single_line_text(m, 128)),
                 active_source_count: snap.active_source_count,
             };
         }
@@ -4789,7 +4923,10 @@ fn apply_progress_snapshot(shared: &Arc<Mutex<RuntimeSharedState>>, snap: &Updat
                 downloaded_bytes: snap.downloaded_bytes,
                 total_bytes: snap.total_bytes,
                 progress_percent,
-                active_mirror_name: snap.active_mirror_name.clone(),
+                active_mirror_name: snap
+                    .active_mirror_name
+                    .as_deref()
+                    .map(|m| sanitize_single_line_text(m, 128)),
             };
         }
         UpdateProgressPhase::Verifying => {
@@ -4830,8 +4967,10 @@ fn sync_phase_from_coordinator(
         if let Some(ref mirror) = active_mirror_name {
             guard.active_mirror_name = Some(mirror.clone());
         }
-        let progress_percent = UpdateProgressSnapshot::compute_ratio(downloaded_bytes, total_bytes)
-            .map(|r| (r.clamp(0.0, 1.0) * 100.0).round() as u8);
+        let progress_percent = sanitize_progress_ratio(UpdateProgressSnapshot::compute_ratio(
+            downloaded_bytes,
+            total_bytes,
+        ));
         guard.suppress_failure_alert = false;
         guard.silent_failure_fallback_version = None;
         guard.updates.phase = UpdatePhaseState::Paused {
@@ -4854,9 +4993,16 @@ fn map_update_channel_to_release_channel(channel: &UpdateChannel) -> ReleaseChan
 /// 将分层连通性自检结果格式化为面向用户的分类摘要与可复制的技术诊断详情。
 #[must_use]
 pub fn format_connectivity_diagnostic(result: &ConnectivityCheckResult) -> ConnectivityDiagnostic {
+    use std::fmt::Write as _;
+
     let summary = match result.status {
         ConnectivityCheckStatus::Reachable => {
-            let via = result.active_mirror_name.as_deref().unwrap_or("direct");
+            let via_sanitized = result
+                .active_mirror_name
+                .as_deref()
+                .map(|m| sanitize_single_line_text(m, 128))
+                .filter(|m| !m.is_empty());
+            let via = via_sanitized.as_deref().unwrap_or("direct");
             match (result.primary_status_code, result.latency_ms) {
                 (Some(code), Some(ms)) => format!("Reachable via {via} (HTTP {code}, {ms} ms)"),
                 (Some(code), None) => format!("Reachable via {via} (HTTP {code})"),
@@ -4880,28 +5026,30 @@ pub fn format_connectivity_diagnostic(result: &ConnectivityCheckResult) -> Conne
         }
     };
 
-    let mut tech_parts = vec![result.diagnostic_summary()];
-    tech_parts.push(format!("primary_url={}", result.primary_url));
+    let diag = result.diagnostic_summary();
+    let mut technical_detail = String::with_capacity(diag.len() + result.primary_url.len() + 128);
+    technical_detail.push_str(&diag);
+    let _ = write!(technical_detail, "\nprimary_url={}", result.primary_url);
     if let Some(code) = result.primary_status_code {
-        tech_parts.push(format!("primary_status={code}"));
+        let _ = write!(technical_detail, "\nprimary_status={code}");
     }
     if let Some(ref fb_url) = result.fallback_url {
-        tech_parts.push(format!("fallback_url={fb_url}"));
+        let _ = write!(technical_detail, "\nfallback_url={fb_url}");
     }
     if let Some(code) = result.fallback_status_code {
-        tech_parts.push(format!("fallback_status={code}"));
+        let _ = write!(technical_detail, "\nfallback_status={code}");
     }
     if let Some(ref err) = result.primary_error {
-        tech_parts.push(format!("primary_error={err}"));
+        let _ = write!(technical_detail, "\nprimary_error={err}");
     }
     if let Some(ref err) = result.fallback_error {
-        tech_parts.push(format!("fallback_error={err}"));
+        let _ = write!(technical_detail, "\nfallback_error={err}");
     }
 
     ConnectivityDiagnostic {
         status: result.status,
         summary,
-        technical_detail: tech_parts.join("\n"),
+        technical_detail,
     }
 }
 
@@ -4964,10 +5112,10 @@ fn classify_network_error_summary_for_locale(
     locale: unbound_settings::Locale,
 ) -> String {
     let strings = crate::i18n::UpdaterUiStrings::for_locale(locale);
-    let lower = raw.to_ascii_lowercase();
     if status_code == Some(404) {
         return String::from(strings.error_network_not_found);
     }
+    let lower = raw.to_ascii_lowercase();
     if lower.contains("tls")
         || lower.contains("ssl")
         || lower.contains("certificate")
@@ -5719,5 +5867,130 @@ mod tests {
         assert!(!runtime.hydrate_in_background());
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn sanitize_progress_and_project_snapshots_handle_non_finite_and_out_of_range() {
+        assert_eq!(sanitize_progress_ratio(None), None);
+        assert_eq!(sanitize_progress_ratio(Some(f32::NAN)), None);
+        assert_eq!(sanitize_progress_ratio(Some(f32::INFINITY)), None);
+        assert_eq!(sanitize_progress_ratio(Some(f32::NEG_INFINITY)), None);
+        assert_eq!(sanitize_progress_ratio(Some(-0.25)), Some(0));
+        assert_eq!(sanitize_progress_ratio(Some(0.0)), Some(0));
+        assert_eq!(sanitize_progress_ratio(Some(0.496)), Some(50));
+        assert_eq!(sanitize_progress_ratio(Some(1.8)), Some(100));
+
+        let updates = UpdateSettingsState {
+            phase: UpdatePhaseState::Downloading {
+                target_version: String::from("1.2.3\u{202E}evil\r\n"),
+                downloaded_bytes: 200,
+                total_bytes: Some(100),
+                bytes_per_sec: 10,
+                progress_percent: Some(250),
+                stage_detail: String::from("downloading\x00\u{2066}\tchunk"),
+                active_mirror_name: None,
+                active_source_count: None,
+            },
+            ..Default::default()
+        };
+        let banner = project_banner_snapshot(&updates);
+        assert_eq!(
+            banner,
+            UpdateBannerSnapshot::Downloading {
+                target_version: String::from("1.2.3evil"),
+                progress_percent: Some(100),
+                paused: false,
+                stage_detail: String::from("downloading chunk"),
+            }
+        );
+        let badge = project_badge_snapshot(&updates);
+        assert_eq!(
+            badge,
+            UpdateStatusBadgeSnapshot::Progress {
+                progress_percent: Some(100),
+                paused: false,
+            }
+        );
+    }
+
+    #[test]
+    fn external_url_validation_blocks_unsafe_schemes_and_control_chars() {
+        let links = UpdateDownloadLinks {
+            mirror_url: Some(String::from("https://mirror.example.org/app.zip")),
+            direct_url: Some(String::from("javascript:alert(1)")),
+            release_page_url: Some(String::from("file:///etc/passwd")),
+        };
+        let mapped = map_download_links(&links);
+        assert_eq!(
+            mapped.mirror_url.as_deref(),
+            Some("https://mirror.example.org/app.zip")
+        );
+        assert_eq!(mapped.direct_url, None);
+        assert_eq!(mapped.release_page_url, None);
+
+        assert_eq!(
+            sanitize_external_http_url("https://example.org/a\u{202E}b"),
+            None
+        );
+        assert_eq!(sanitize_external_http_url("ftp://example.org/a.zip"), None);
+        assert_eq!(sanitize_external_http_url("https://"), None);
+        assert_eq!(
+            sanitize_external_http_url("  http://localhost:8080/release  ").as_deref(),
+            Some("http://localhost:8080/release")
+        );
+
+        let sanitized_ts = format_updater_timestamp("2026\r\n\u{202E}bad\x07");
+        assert_eq!(sanitized_ts, "2026 bad");
+        assert!(!is_strictly_newer_version("   ", "1.0.0"));
+    }
+
+    #[test]
+    fn bridge_rejects_non_http_open_download_link_and_invalid_rules_url() {
+        let tmp =
+            std::env::temp_dir().join(format!("unbound_updater_url_guard_{}", std::process::id()));
+        let app_dir = tmp.join("app");
+        let updates_dir = tmp.join("updates");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&app_dir).expect("create app_dir");
+        std::fs::create_dir_all(&updates_dir).expect("create updates_dir");
+
+        let config = AppUpdaterConfig::new("owner/repo", "App", "0.1.0", "app-updater")
+            .with_paths(app_dir.clone(), updates_dir, app_dir.join("app-bin"))
+            .with_lifecycle_flags(false, false, false);
+        let bridge = UpdateSettingsBridge::from_config_deferred(config).expect("bridge init");
+        let mut store = SettingsStore::default();
+        let mut view_state = SettingsViewState::default();
+
+        let outcome = bridge.handle_event(
+            &SettingsEvent::UpdateOpenDownloadLinkRequested(String::from("file:///bin/sh")),
+            &mut store,
+            &mut view_state,
+        );
+        assert!(matches!(outcome, BridgeEventOutcome::Handled));
+        assert!(matches!(
+            view_state.updates_runtime.phase,
+            UpdatePhaseState::Failed { .. }
+        ));
+
+        bridge
+            .runtime()
+            .import_mirror_rules_from_url_async(String::from("javascript:void(0)"));
+        bridge.sync(&mut view_state);
+        assert!(
+            view_state
+                .network_draft
+                .connectivity_status
+                .as_deref()
+                .is_some_and(|s| s.contains("Invalid rules URL"))
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn staged_meta_rejects_oversized_json_payload() {
+        let oversized = " ".repeat(2 * 1024 * 1024 + 16);
+        let err = StagedMeta::from_json_str(&oversized).expect_err("oversized meta must fail");
+        assert!(err.contains("exceeds maximum allowed"));
     }
 }
