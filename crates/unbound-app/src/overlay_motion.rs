@@ -47,6 +47,20 @@ pub(crate) struct OverlayMotionTickResult {
     pub converged_this_frame: bool,
 }
 
+/// 弹层语义互斥分组标识（用于同树同深/更深级联分支的瞬时退场结案）。
+///
+/// - 根右键菜单传入 `depth = 0`，二级/三级子菜单依次传入 `depth = 1, 2, ...`；
+/// - 当同 `root_key` 下有新成员在 `new_depth` 首次出现或从非活体恢复时，
+///   立即结案同 `root_key` 且 `depth >= new_depth` 的旧退场 Ghost，
+///   同时严格保护同树祖先（`depth < new_depth`）不被误杀。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct OverlayMotionGroup {
+    /// 所属弹层树根节点的确定性键（例如根右键菜单的 `entry.key`）。
+    pub root_key: u64,
+    /// 当前弹层在该树中的层级深度（根为 `0`，二级子菜单为 `1`，依此类推）。
+    pub depth: u16,
+}
+
 /// 单个弹层的只读纯视觉退场 Ghost 图元快照。
 ///
 /// 严禁包含 `BackdropRequest`、`split_z`、`HitRegion` 或焦点节点，
@@ -75,7 +89,10 @@ pub(crate) struct OverlayGhostSnapshot {
 #[derive(Clone, Debug)]
 struct OverlayMotionEntry {
     motion: PopupSlideMotion,
+    /// 复用的只读退场图元快照缓冲（保留 `Vec` 容量以避免每帧重新堆分配）。
     ghost: Option<OverlayGhostSnapshot>,
+    /// 当前 `ghost` 缓冲是否持有本轮活体期间采集的有效快照。
+    ghost_captured: bool,
     /// 本帧是否在 `UiWorld` / `OverlayManager` 中作为活体挂载。
     live_mounted: bool,
     panel_rect: Rect,
@@ -83,12 +100,19 @@ struct OverlayMotionEntry {
     edge: SlideEdge,
     z_base: u16,
     ghost_policy: GhostPolicy,
+    /// 可选语义互斥分组（`None` 表示独立单层弹层）。
+    group: Option<OverlayMotionGroup>,
 }
 
 impl OverlayMotionEntry {
     #[inline]
     fn has_active_ghost(&self) -> bool {
-        !self.live_mounted && self.ghost.is_some()
+        !self.live_mounted && self.ghost_captured && self.ghost.is_some()
+    }
+
+    #[inline]
+    fn active_ghost(&self) -> Option<&OverlayGhostSnapshot> {
+        self.ghost_captured.then_some(self.ghost.as_ref()).flatten()
     }
 
     #[inline]
@@ -100,6 +124,46 @@ impl OverlayMotionEntry {
             self.has_active_ghost()
         );
     }
+}
+
+/// 判断单个归一化后的图元切片是否与已缓存快照完全一致（基于实际 `GpuPayload` 值逐项比对，
+/// 严禁将原始 `collector.payloads` 索引直接与快照内重映射后的局部索引比对）。
+fn ghost_slice_matches_cached(
+    raw_slice: &[GpuPrimitiveInstance],
+    cached_slice: &[GpuPrimitiveInstance],
+    collector_payloads: &[GpuPayload],
+    cached_payloads: &[GpuPayload],
+    payload_cursor: &mut usize,
+) -> bool {
+    let mut cached_idx = 0usize;
+    for &raw in raw_slice {
+        let mut expected = raw;
+        if WidgetOutput::primitive_uses_payload(&expected) {
+            let Some(&raw_payload) = collector_payloads.get(expected.extra_payload_idx as usize)
+            else {
+                // `normalize` 会跳过越界载荷图元，此处保持完全一致。
+                continue;
+            };
+            let Some(&cached_payload) = cached_payloads.get(*payload_cursor) else {
+                return false;
+            };
+            if cached_payload != raw_payload {
+                return false;
+            }
+            expected.extra_payload_idx = u32::try_from(*payload_cursor).unwrap_or(u32::MAX);
+            *payload_cursor += 1;
+        }
+        expected.transform_idx = 0;
+        expected.clip_idx = CLIP_NONE;
+        let Some(&cached_prim) = cached_slice.get(cached_idx) else {
+            return false;
+        };
+        if cached_prim != expected {
+            return false;
+        }
+        cached_idx += 1;
+    }
+    cached_idx == cached_slice.len()
 }
 
 /// 将自适应弹层落位方向映射为滑出接入锚点边。
@@ -248,6 +312,15 @@ pub(crate) struct OverlayMotionRuntime {
     entries: FxHashMap<u64, OverlayMotionEntry>,
     /// 本帧在渲染管线中实际出现过的 `panel_key` 集合（用于帧尾触发退场或回收）。
     seen_this_frame: FxHashSet<u64>,
+    /// 复用暂存键缓冲，消除 `end_frame_and_replay` / `reconcile_end_frame` / `tick` 每帧堆分配。
+    scratch_keys: Vec<u64>,
+    /// 本帧首次出现或从非活体恢复的新成员列表 `(panel_key, panel_rect, group)`，
+    /// 用于在帧尾同帧切换时立即结案旧兄弟或空间碰撞的退场 Ghost。
+    frame_newly_started: Vec<(u64, Rect, Option<OverlayMotionGroup>)>,
+    /// 当前尚未收敛的活跃弹层状态机总数（含入场与退场，O(1) 短路依据）。
+    active_count: usize,
+    /// 当前处于活跃退场态的 Ghost 总数（O(1) 跳过碰撞检测与退场重放依据）。
+    active_exiting_count: usize,
     /// 上一帧宿主视口尺寸（用于检测 Resize 立即清空退场 Ghost）。
     last_viewport: Option<Vec2>,
     /// 本帧累积的抑制位掩码（如 `RESIZE`、`DATASET_EPOCH_CHANGE` 等）。
@@ -257,6 +330,9 @@ pub(crate) struct OverlayMotionRuntime {
     /// 最近一帧退场 Ghost 实际使用的裁剪框记录（仅测试读取）。
     #[cfg(test)]
     last_replayed_clips: FxHashMap<u64, Option<Rect>>,
+    /// 累计实际执行快照归一化重建的次数（用于验证静息帧零重映射跳过）。
+    #[cfg(test)]
+    ghost_snapshot_rebuilds: usize,
 }
 
 impl OverlayMotionRuntime {
@@ -264,6 +340,93 @@ impl OverlayMotionRuntime {
     #[must_use]
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    #[inline]
+    fn is_entry_active_exiting(entry: &OverlayMotionEntry) -> bool {
+        entry.has_active_ghost() && entry.motion.is_active()
+    }
+
+    #[inline]
+    fn update_counters_delta(
+        &mut self,
+        was_active: bool,
+        now_active: bool,
+        was_exiting: bool,
+        now_exiting: bool,
+    ) {
+        match (was_active, now_active) {
+            (false, true) => self.active_count += 1,
+            (true, false) => self.active_count -= 1,
+            _ => {}
+        }
+        match (was_exiting, now_exiting) {
+            (false, true) => self.active_exiting_count += 1,
+            (true, false) => self.active_exiting_count -= 1,
+            _ => {}
+        }
+    }
+
+    #[inline]
+    fn remove_entry_and_update_counters(&mut self, key: u64) {
+        if let Some(removed) = self.entries.remove(&key) {
+            if removed.motion.is_active() {
+                self.active_count -= 1;
+            }
+            if Self::is_entry_active_exiting(&removed) {
+                self.active_exiting_count -= 1;
+            }
+        }
+    }
+
+    #[inline]
+    fn assert_counters_sync(&self) {
+        #[cfg(debug_assertions)]
+        {
+            let actual_active = self
+                .entries
+                .values()
+                .filter(|e| e.motion.is_active())
+                .count();
+            let actual_exiting = self
+                .entries
+                .values()
+                .filter(|e| Self::is_entry_active_exiting(e))
+                .count();
+            debug_assert_eq!(
+                self.active_count, actual_active,
+                "OverlayMotionRuntime active_count out of sync"
+            );
+            debug_assert_eq!(
+                self.active_exiting_count, actual_exiting,
+                "OverlayMotionRuntime active_exiting_count out of sync"
+            );
+        }
+    }
+
+    /// 判断新启动/恢复的弹层是否应瞬时结案指定的退场弹层。
+    ///
+    /// - 同键绝不自杀（同键重开由 `reverse_to_enter` 优先处理）；
+    /// - 同树语义组：结案同 `root_key` 且 `exiting.depth >= new.depth`，严禁误杀同树祖先（`exiting.depth < new.depth`）；
+    /// - 异组（含任意一方 `group == None`）：基于终态 `panel_rect` 做 AABB 空间碰撞兜底。
+    #[inline]
+    fn should_cancel_exiting_overlay(
+        new_key: u64,
+        new_rect: Rect,
+        new_group: Option<OverlayMotionGroup>,
+        exiting_key: u64,
+        exiting_rect: Rect,
+        exiting_group: Option<OverlayMotionGroup>,
+    ) -> bool {
+        if exiting_key == new_key {
+            return false;
+        }
+        if let (Some(ng), Some(eg)) = (new_group, exiting_group) {
+            if ng.root_key == eg.root_key {
+                return eg.depth >= ng.depth;
+            }
+        }
+        intersect_rect(new_rect, exiting_rect).is_some()
     }
 
     /// 帧首重置在场键追踪集合（在 `layout_pending` 发射开始前调用）。
@@ -281,6 +444,7 @@ impl OverlayMotionRuntime {
         suppression: PresenceSuppressionReason,
     ) {
         self.seen_this_frame.clear();
+        self.frame_newly_started.clear();
         self.last_replayed_ghost_count = 0;
         #[cfg(test)]
         self.last_replayed_clips.clear();
@@ -305,14 +469,25 @@ impl OverlayMotionRuntime {
         if !reason.suppresses_exit() {
             return;
         }
+        let mut removed_active = 0usize;
+        let mut removed_exiting = 0usize;
         self.entries.retain(|_, entry| {
             if entry.live_mounted {
-                entry.ghost = None;
+                entry.ghost_captured = false;
                 true
             } else {
+                if entry.motion.is_active() {
+                    removed_active += 1;
+                }
+                if Self::is_entry_active_exiting(entry) {
+                    removed_exiting += 1;
+                }
                 false
             }
         });
+        self.active_count -= removed_active;
+        self.active_exiting_count -= removed_exiting;
+        self.assert_counters_sync();
     }
 
     /// 帧尾清理本帧未出现的旧 `panel_key`（无 Ghost 快照或受抑制时 0ms 瞬切，
@@ -340,23 +515,30 @@ impl OverlayMotionRuntime {
         self.reconcile_end_frame(policy, combined_suppression);
         if combined_suppression.suppresses_exit() || driving_category(policy).is_none() {
             self.invalidate_exiting_ghosts(PresenceSuppressionReason::POLICY_DISABLED);
+            self.last_replayed_ghost_count = 0;
+            return 0;
+        }
+        // O(1) 短路：无活跃退场 Ghost 时直接跳过全表遍历与重放。
+        if self.active_exiting_count == 0 {
+            self.last_replayed_ghost_count = 0;
+            self.assert_counters_sync();
             return 0;
         }
 
         let saved_z_guard = collector.active_z_guard();
         let mut replayed = 0usize;
-        let mut keys_to_drop = Vec::new();
+        self.scratch_keys.clear();
         for (&key, entry) in &self.entries {
             entry.assert_no_double_image();
             if entry.live_mounted {
                 continue;
             }
-            let Some(ghost) = entry.ghost.as_ref() else {
-                keys_to_drop.push(key);
+            let Some(ghost) = entry.active_ghost() else {
+                self.scratch_keys.push(key);
                 continue;
             };
             if !entry.motion.is_active() {
-                keys_to_drop.push(key);
+                self.scratch_keys.push(key);
                 continue;
             }
             let Some((sample, fully_clipped)) = sample_orthogonal(
@@ -366,7 +548,7 @@ impl OverlayMotionRuntime {
                 ghost.parent_clip_rect,
                 policy,
             ) else {
-                keys_to_drop.push(key);
+                self.scratch_keys.push(key);
                 continue;
             };
             #[cfg(test)]
@@ -384,10 +566,11 @@ impl OverlayMotionRuntime {
             replayed += 1;
         }
         collector.set_active_z_guard(saved_z_guard);
-        for key in keys_to_drop {
-            self.entries.remove(&key);
+        while let Some(key) = self.scratch_keys.pop() {
+            self.remove_entry_and_update_counters(key);
         }
         self.last_replayed_ghost_count = replayed;
+        self.assert_counters_sync();
         replayed
     }
 
@@ -398,41 +581,82 @@ impl OverlayMotionRuntime {
     ) {
         let drive_cat = driving_category(policy);
         let suppress_exit = suppression.suppresses_exit() || drive_cat.is_none();
-        let mut to_remove = Vec::new();
+        self.scratch_keys.clear();
+
+        let mut active_delta: isize = 0;
+        let mut exiting_delta: isize = 0;
 
         for (&key, entry) in &mut self.entries {
             if self.seen_this_frame.contains(&key) {
+                let was_exiting = Self::is_entry_active_exiting(entry);
                 entry.live_mounted = true;
+                let now_exiting = Self::is_entry_active_exiting(entry);
+                if was_exiting && !now_exiting {
+                    exiting_delta -= 1;
+                }
                 continue;
             }
+            let was_active = entry.motion.is_active();
+            let was_exiting = Self::is_entry_active_exiting(entry);
+
             // 本帧未出现（浮层已关闭）。
             if suppress_exit || !entry.ghost_policy.allows_ghost() {
-                entry.ghost = None;
-                to_remove.push(key);
-                continue;
-            }
-            if entry.live_mounted {
+                entry.ghost_captured = false;
+                self.scratch_keys.push(key);
+            } else if entry.live_mounted {
                 entry.live_mounted = false;
-                if entry.ghost.is_none() {
-                    // 无可用只读快照（例如未捕获或被 Suppress）：直接瞬切释放。
-                    to_remove.push(key);
-                    continue;
+                let exiting_rect = entry
+                    .active_ghost()
+                    .map_or(entry.panel_rect, |g| g.panel_rect);
+                let cancelled_by_new =
+                    self.frame_newly_started
+                        .iter()
+                        .any(|&(new_key, new_rect, new_group)| {
+                            Self::should_cancel_exiting_overlay(
+                                new_key,
+                                new_rect,
+                                new_group,
+                                key,
+                                exiting_rect,
+                                entry.group,
+                            )
+                        });
+                if cancelled_by_new || !entry.ghost_captured || entry.ghost.is_none() {
+                    // 被同帧新兄弟/空间碰撞弹层接替，或无可用只读快照：直接瞬时结案释放。
+                    entry.ghost_captured = false;
+                    self.scratch_keys.push(key);
+                } else {
+                    let cat = drive_cat.unwrap_or(MotionCategory::Movement);
+                    let exiting = entry.motion.reverse_to_exit(cat, policy);
+                    if !exiting {
+                        entry.ghost_captured = false;
+                        self.scratch_keys.push(key);
+                    }
                 }
-                let cat = drive_cat.unwrap_or(MotionCategory::Movement);
-                let exiting = entry.motion.reverse_to_exit(cat, policy);
-                if !exiting {
-                    entry.ghost = None;
-                    to_remove.push(key);
-                }
-            } else if !entry.motion.is_active() || entry.ghost.is_none() {
-                entry.ghost = None;
-                to_remove.push(key);
+            } else if !entry.motion.is_active() || !entry.ghost_captured || entry.ghost.is_none() {
+                entry.ghost_captured = false;
+                self.scratch_keys.push(key);
             }
+
+            let now_active = entry.motion.is_active();
+            let now_exiting = Self::is_entry_active_exiting(entry);
+            active_delta += (now_active as isize) - (was_active as isize);
+            exiting_delta += (now_exiting as isize) - (was_exiting as isize);
         }
 
-        for key in to_remove {
-            self.entries.remove(&key);
+        self.active_count = self
+            .active_count
+            .checked_add_signed(active_delta)
+            .expect("OverlayMotionRuntime active_count underflow/overflow");
+        self.active_exiting_count = self
+            .active_exiting_count
+            .checked_add_signed(exiting_delta)
+            .expect("OverlayMotionRuntime active_exiting_count underflow/overflow");
+
+        while let Some(key) = self.scratch_keys.pop() {
+            self.remove_entry_and_update_counters(key);
         }
+        self.assert_counters_sync();
     }
 
     fn replay_ghost_into_collector(
@@ -536,7 +760,7 @@ impl OverlayMotionRuntime {
         )
     }
 
-    /// 带完整原子 `z_base`、父级裁剪框与 `GhostPolicy` 的采样/启动/反相重开入口。
+    /// 带完整原子 `z_base`、父级裁剪框与 `GhostPolicy` 的采样/启动/反相重开入口（默认独立无分组）。
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn sample_or_start_with_meta(
         &mut self,
@@ -548,34 +772,80 @@ impl OverlayMotionRuntime {
         ghost_policy: GhostPolicy,
         policy: MotionPolicy,
     ) -> Option<PopupSlideSample> {
+        self.sample_or_start_with_group(
+            panel_key,
+            panel_rect,
+            edge,
+            z_base,
+            parent_clip_rect,
+            ghost_policy,
+            None,
+            policy,
+        )
+    }
+
+    /// 带语义互斥分组 [`OverlayMotionGroup`]、原子 `z_base`、父级裁剪框与 `GhostPolicy` 的采样/启动/反相重开入口。
+    ///
+    /// - 同 `panel_key` 退场中重开：优先执行 `reverse_to_enter` 平滑反相，绝不自杀；
+    /// - 新成员首次出现或从非活体恢复时：
+    ///   1. 记录到 `frame_newly_started` 供帧尾结案同帧关闭的旧兄弟/碰撞弹层；
+    ///   2. 若当前已有活跃退场 Ghost（`active_exiting_count > 0`），立即瞬时结案同树 `depth >= new_depth`
+    ///      或异组 AABB 空间碰撞的旧退场 Ghost（严禁误杀同树祖先 `depth < new_depth`）。
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn sample_or_start_with_group(
+        &mut self,
+        panel_key: u64,
+        panel_rect: Rect,
+        edge: SlideEdge,
+        z_base: u16,
+        parent_clip_rect: Option<Rect>,
+        ghost_policy: GhostPolicy,
+        group: Option<OverlayMotionGroup>,
+        policy: MotionPolicy,
+    ) -> Option<PopupSlideSample> {
         self.seen_this_frame.insert(panel_key);
         let drive_cat = driving_category(policy);
-        match self.entries.entry(panel_key) {
+        let mut newly_started_or_recovered = false;
+
+        let sample = match self.entries.entry(panel_key) {
             Entry::Vacant(slot) => {
+                newly_started_or_recovered = true;
                 let motion = if let Some(cat) = drive_cat {
                     PopupSlideMotion::start(edge, cat, policy)
                 } else {
                     PopupSlideMotion::settled(edge, true, MotionCategory::Movement)
                 };
+                let is_active = motion.is_active();
                 let sample = sample_orthogonal(&motion, panel_rect, edge, parent_clip_rect, policy)
                     .map(|(s, _)| s);
                 slot.insert(OverlayMotionEntry {
                     motion,
                     ghost: None,
+                    ghost_captured: false,
                     live_mounted: true,
                     panel_rect,
                     parent_clip_rect,
                     edge,
                     z_base,
                     ghost_policy,
+                    group,
                 });
+                if is_active {
+                    self.active_count += 1;
+                }
                 sample
             }
             Entry::Occupied(mut slot) => {
                 let entry = slot.get_mut();
-                let was_exiting = !entry.live_mounted || entry.motion.phase().is_exiting();
+                let was_active = entry.motion.is_active();
+                let was_exiting_counted = Self::is_entry_active_exiting(entry);
+                let was_non_live = !entry.live_mounted;
+                let was_exiting = was_non_live || entry.motion.phase().is_exiting();
+                if was_non_live {
+                    newly_started_or_recovered = true;
+                }
                 entry.live_mounted = true;
-                entry.ghost = None;
+                entry.ghost_captured = false;
                 entry.panel_rect = panel_rect;
                 entry.parent_clip_rect = parent_clip_rect;
                 entry.edge = edge;
@@ -583,6 +853,7 @@ impl OverlayMotionRuntime {
                     entry.z_base = z_base;
                 }
                 entry.ghost_policy = ghost_policy;
+                entry.group = group;
                 entry.motion.set_edge(edge);
 
                 if was_exiting {
@@ -595,16 +866,61 @@ impl OverlayMotionRuntime {
                     entry.motion.snap_to_end();
                 }
 
+                let now_active = entry.motion.is_active();
+                let now_exiting_counted = Self::is_entry_active_exiting(entry);
                 entry.assert_no_double_image();
-                sample_orthogonal(&entry.motion, panel_rect, edge, parent_clip_rect, policy)
-                    .map(|(s, _)| s)
+                let s =
+                    sample_orthogonal(&entry.motion, panel_rect, edge, parent_clip_rect, policy)
+                        .map(|(s, _)| s);
+                self.update_counters_delta(
+                    was_active,
+                    now_active,
+                    was_exiting_counted,
+                    now_exiting_counted,
+                );
+                s
+            }
+        };
+
+        if newly_started_or_recovered {
+            self.frame_newly_started
+                .push((panel_key, panel_rect, group));
+            // O(1) 短路：仅当存在活跃退场 Ghost 时才扫描结案冲突退场成员。
+            if self.active_exiting_count > 0 {
+                self.scratch_keys.clear();
+                for (&key, entry) in &self.entries {
+                    if !Self::is_entry_active_exiting(entry) {
+                        continue;
+                    }
+                    let exiting_rect = entry
+                        .active_ghost()
+                        .map_or(entry.panel_rect, |g| g.panel_rect);
+                    if Self::should_cancel_exiting_overlay(
+                        panel_key,
+                        panel_rect,
+                        group,
+                        key,
+                        exiting_rect,
+                        entry.group,
+                    ) {
+                        self.scratch_keys.push(key);
+                    }
+                }
+                while let Some(key) = self.scratch_keys.pop() {
+                    self.remove_entry_and_update_counters(key);
+                }
             }
         }
+
+        self.assert_counters_sync();
+        sample
     }
 
     /// 在弹层作用域结束时采集关闭前最后有效渲染的只读图元快照（零 `BackdropRequest` / `split_z`）。
     ///
-    /// 若策略双关、`reduced_motion`、`GhostPolicy::Suppress` 或处于退场抑制态，直接短路零克隆。
+    /// - 若策略双关、`reduced_motion`、`GhostPolicy::Suppress` 或处于退场抑制态，直接短路零克隆；
+    /// - 当 `restore_opacity == false` 且图元、载荷与元数据与已缓存快照完全一致时，跳过重映射与克隆；
+    /// - 需要重建时原地复用 `entry.ghost` 内 `Vec` 容量，消除静息帧与切换帧的重复堆分配。
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn capture_ghost_snapshot(
         &mut self,
@@ -625,8 +941,13 @@ impl OverlayMotionRuntime {
             || self.frame_suppression.suppresses_exit()
         {
             if let Some(entry) = self.entries.get_mut(&panel_key) {
-                entry.ghost = None;
+                let was_exiting = Self::is_entry_active_exiting(entry);
+                entry.ghost_captured = false;
+                if was_exiting {
+                    self.active_exiting_count -= 1;
+                }
             }
+            self.assert_counters_sync();
             return;
         }
         let Some(entry) = self.entries.get_mut(&panel_key) else {
@@ -639,11 +960,55 @@ impl OverlayMotionRuntime {
         let restore_opacity = pushed_opacity.is_finite()
             && pushed_opacity > 0.01
             && (pushed_opacity - 1.0).abs() > 1e-4;
+
+        // 一致性快速跳过：未施加透明度还原且元数据、图元、实际载荷值完全一致时，直接复用旧快照。
+        if !restore_opacity && entry.ghost_captured {
+            if let Some(cached) = entry.ghost.as_ref() {
+                let meta_matches = cached.panel_rect == panel_rect
+                    && cached.parent_clip_rect == parent_clip_rect
+                    && cached.edge == edge
+                    && cached.z_base == z_base
+                    && cached.shell_placeholder == is_shell_placeholder;
+                if meta_matches {
+                    let content_matches = if is_shell_placeholder {
+                        true
+                    } else {
+                        let mut payload_cursor = 0usize;
+                        ghost_slice_matches_cached(
+                            primitives,
+                            &cached.primitives,
+                            collector_payloads,
+                            &cached.payloads,
+                            &mut payload_cursor,
+                        ) && ghost_slice_matches_cached(
+                            canvas_primitives,
+                            &cached.canvas_primitives,
+                            collector_payloads,
+                            &cached.payloads,
+                            &mut payload_cursor,
+                        ) && payload_cursor == cached.payloads.len()
+                    };
+                    if content_matches {
+                        entry.panel_rect = panel_rect;
+                        entry.parent_clip_rect = parent_clip_rect;
+                        entry.edge = edge;
+                        if z_base > 0 {
+                            entry.z_base = z_base;
+                        }
+                        entry.ghost_policy = ghost_policy;
+                        return;
+                    }
+                }
+            }
+        }
+
         let normalize = |slice: &[GpuPrimitiveInstance],
                          out: &mut Vec<GpuPrimitiveInstance>,
                          out_payloads: &mut Vec<GpuPayload>| {
             out.clear();
-            out.reserve(slice.len());
+            if out.capacity() < slice.len() {
+                out.reserve(slice.len() - out.capacity());
+            }
             for &raw in slice {
                 let mut p = raw;
                 if WidgetOutput::primitive_uses_payload(&p) {
@@ -665,14 +1030,17 @@ impl OverlayMotionRuntime {
             }
         };
 
-        let mut ghost = OverlayGhostSnapshot {
-            panel_rect,
-            parent_clip_rect,
-            edge,
-            z_base,
-            shell_placeholder: is_shell_placeholder,
-            ..Default::default()
-        };
+        let ghost = entry
+            .ghost
+            .get_or_insert_with(OverlayGhostSnapshot::default);
+        ghost.panel_rect = panel_rect;
+        ghost.parent_clip_rect = parent_clip_rect;
+        ghost.edge = edge;
+        ghost.z_base = z_base;
+        ghost.shell_placeholder = is_shell_placeholder;
+        ghost.primitives.clear();
+        ghost.canvas_primitives.clear();
+        ghost.payloads.clear();
         if !is_shell_placeholder {
             normalize(primitives, &mut ghost.primitives, &mut ghost.payloads);
             normalize(
@@ -692,25 +1060,37 @@ impl OverlayMotionRuntime {
         // 注意：活体在场期 `entry.ghost` 暂存为关闭后只读快照时，仅在退场转换后才视为 `ghost_active`；
         // 因此保持 `satisfies_no_double_image(live_mounted, ghost_active)`：
         // 活体在场期间不会重放此快照，只在下帧消失后 `live_mounted = false` 时重放。
-        entry.ghost = Some(ghost);
+        entry.ghost_captured = true;
+        #[cfg(test)]
+        {
+            self.ghost_snapshot_rebuilds += 1;
+        }
+        self.assert_counters_sync();
     }
 
     /// 推进所有活跃弹层滑出状态机（含退场 Ghost）`dt_secs` 秒。
     ///
-    /// 收敛后精确停表并释放退场 Ghost 快照，后续调用在全部收敛状态下返回全 `false`（零唤醒）。
+    /// 收敛后精确停表并释放退场 Ghost 快照，后续调用在全部收敛状态下返回全 `false`（O(1) 短路零唤醒）。
     pub(crate) fn tick(&mut self, dt_secs: f32, policy: MotionPolicy) -> OverlayMotionTickResult {
         let mut res = OverlayMotionTickResult::default();
+        if self.active_count == 0 {
+            self.assert_counters_sync();
+            return res;
+        }
         if !dt_secs.is_finite() || dt_secs <= 0.0 {
             res.active = self.has_active_animations();
             return res;
         }
         let drive_cat = driving_category(policy);
-        let mut finished_exits = Vec::new();
+        self.scratch_keys.clear();
+        let mut finished_active = 0usize;
+        let mut finished_exiting = 0usize;
 
         for (&key, entry) in &mut self.entries {
             if !entry.motion.is_active() {
                 continue;
             }
+            let was_exiting = Self::is_entry_active_exiting(entry);
             let still_active = if let Some(cat) = drive_cat {
                 entry.motion.step(dt_secs, cat, policy)
             } else {
@@ -726,21 +1106,37 @@ impl OverlayMotionRuntime {
                 res.active = true;
             } else {
                 res.converged_this_frame = true;
+                finished_active += 1;
+                if was_exiting {
+                    finished_exiting += 1;
+                }
                 if !entry.live_mounted {
-                    finished_exits.push(key);
+                    self.scratch_keys.push(key);
                 }
             }
         }
-        for key in finished_exits {
+        self.active_count -= finished_active;
+        self.active_exiting_count -= finished_exiting;
+        while let Some(key) = self.scratch_keys.pop() {
             self.entries.remove(&key);
         }
+        self.assert_counters_sync();
         res
     }
 
-    /// 返回当前是否存在任意尚未收敛的活跃弹层滑出动画（含退场 Ghost）。
+    /// 返回当前是否存在任意尚未收敛的活跃弹层滑出动画（含退场 Ghost，O(1) 短路）。
+    #[inline]
     #[must_use]
     pub(crate) fn has_active_animations(&self) -> bool {
-        self.entries.values().any(|e| e.motion.is_active())
+        self.assert_counters_sync();
+        self.active_count > 0
+    }
+
+    /// 返回累计执行快照归一化重建的次数（仅测试读取）。
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn ghost_snapshot_rebuilds(&self) -> usize {
+        self.ghost_snapshot_rebuilds
     }
 
     /// 返回当前处于退场重放态的活跃 Ghost 数量。
@@ -791,7 +1187,7 @@ impl OverlayMotionRuntime {
     pub(crate) fn ghost_z_base(&self, panel_key: u64) -> Option<u16> {
         self.entries
             .get(&panel_key)
-            .and_then(|e| e.ghost.as_ref().map(|g| g.z_base))
+            .and_then(|e| e.active_ghost().map(|g| g.z_base))
     }
 
     /// 查询指定 `panel_key` 最近一帧重放退场 Ghost 时使用的裁剪框。
@@ -916,7 +1312,8 @@ pub(crate) fn with_popup_slide_scope<R>(
     )
 }
 
-/// 带原子 `z_base` 锁定与 `GhostPolicy` 的统一弹层滑出作用域包装。
+/// 带原子 `z_base` 锁定与 `GhostPolicy` 的统一弹层滑出作用域包装（默认独立无分组）。
+#[cfg(test)]
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn with_popup_slide_scope_with_z<R>(
     runtime: &mut OverlayMotionRuntime,
@@ -929,16 +1326,45 @@ pub(crate) fn with_popup_slide_scope_with_z<R>(
     ghost_policy: GhostPolicy,
     emit: impl FnOnce(&mut SceneCollector) -> R,
 ) -> R {
+    with_popup_slide_scope_with_group(
+        runtime,
+        collector,
+        policy,
+        panel_key,
+        panel_rect,
+        edge,
+        z_base,
+        ghost_policy,
+        None,
+        emit,
+    )
+}
+
+/// 带语义互斥分组 [`OverlayMotionGroup`]、原子 `z_base` 锁定与 `GhostPolicy` 的统一弹层滑出作用域包装。
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn with_popup_slide_scope_with_group<R>(
+    runtime: &mut OverlayMotionRuntime,
+    collector: &mut SceneCollector,
+    policy: MotionPolicy,
+    panel_key: u64,
+    panel_rect: Rect,
+    edge: SlideEdge,
+    z_base: u16,
+    ghost_policy: GhostPolicy,
+    group: Option<OverlayMotionGroup>,
+    emit: impl FnOnce(&mut SceneCollector) -> R,
+) -> R {
     let parent_clip_rect = current_parent_clip_rect(collector);
     let prims_before = collector.primitives.len();
     let canvas_before = collector.canvas_primitives.len();
-    let (result, pushed_opacity) = if let Some(sample) = runtime.sample_or_start_with_meta(
+    let (result, pushed_opacity) = if let Some(sample) = runtime.sample_or_start_with_group(
         panel_key,
         panel_rect,
         edge,
         z_base,
         parent_clip_rect,
         ghost_policy,
+        group,
         policy,
     ) {
         let guard = push_popup_slide_scope(collector, sample);
@@ -1641,5 +2067,456 @@ mod tests {
         let got_b3 = col3.payloads[col3.primitives[1].extra_payload_idx as usize];
         assert_eq!((got_a3.p0, got_a3.p1), (expected_uv_a.p0, expected_uv_a.p1));
         assert_eq!((got_b3.p0, got_b3.p1), (expected_uv_b.p0, expected_uv_b.p1));
+    }
+
+    #[test]
+    fn same_tree_sibling_and_deeper_branch_cancel_ghost_while_preserving_root() {
+        let mut rt = OverlayMotionRuntime::new();
+        let policy = MotionPolicy::normal();
+        let mut collector = SceneCollector::new(1);
+
+        let root_key = 0xA000;
+        let sub_a1 = 0xA001;
+        let sub_a2 = 0xA002;
+        let sub_b1 = 0xA003;
+
+        let root_rect = Rect::new(40.0, 40.0, 180.0, 200.0);
+        let sub_a1_rect = Rect::new(220.0, 40.0, 160.0, 120.0);
+        let sub_a2_rect = Rect::new(380.0, 40.0, 160.0, 100.0);
+        // 与 A1/A2 在空间上完全不重叠，纯靠同树语义组触发瞬时结案。
+        let sub_b1_rect = Rect::new(220.0, 300.0, 160.0, 120.0);
+
+        // 帧 1：打开根菜单(d=0) + 二级 A1(d=1) + 三级 A2(d=2)，并收敛。
+        rt.begin_frame();
+        with_popup_slide_scope_with_group(
+            &mut rt,
+            &mut collector,
+            policy,
+            root_key,
+            root_rect,
+            SlideEdge::FromTop,
+            4096,
+            GhostPolicy::Snapshot,
+            Some(OverlayMotionGroup { root_key, depth: 0 }),
+            |c| c.primitives.push(make_test_prim(4096, 1.0)),
+        );
+        with_popup_slide_scope_with_group(
+            &mut rt,
+            &mut collector,
+            policy,
+            sub_a1,
+            sub_a1_rect,
+            SlideEdge::FromTop,
+            4160,
+            GhostPolicy::Snapshot,
+            Some(OverlayMotionGroup { root_key, depth: 1 }),
+            |c| c.primitives.push(make_test_prim(4160, 1.0)),
+        );
+        with_popup_slide_scope_with_group(
+            &mut rt,
+            &mut collector,
+            policy,
+            sub_a2,
+            sub_a2_rect,
+            SlideEdge::FromTop,
+            4224,
+            GhostPolicy::Snapshot,
+            Some(OverlayMotionGroup { root_key, depth: 2 }),
+            |c| c.primitives.push(make_test_prim(4224, 1.0)),
+        );
+        assert_eq!(
+            rt.end_frame_and_replay(&mut collector, policy, PresenceSuppressionReason::NONE),
+            0
+        );
+        let _ = rt.tick(0.20, policy);
+        assert!(!rt.has_active_animations());
+
+        // 帧 2：同帧从 A1→A2 切换至兄弟分支 B1(d=1) -> A1(d=1) 与 A2(d=2) 立即结案，零退场 Ghost，根菜单 d=0 不受影响。
+        collector.primitives.clear();
+        rt.begin_frame();
+        with_popup_slide_scope_with_group(
+            &mut rt,
+            &mut collector,
+            policy,
+            root_key,
+            root_rect,
+            SlideEdge::FromTop,
+            4096,
+            GhostPolicy::Snapshot,
+            Some(OverlayMotionGroup { root_key, depth: 0 }),
+            |c| c.primitives.push(make_test_prim(4096, 1.0)),
+        );
+        with_popup_slide_scope_with_group(
+            &mut rt,
+            &mut collector,
+            policy,
+            sub_b1,
+            sub_b1_rect,
+            SlideEdge::FromTop,
+            4160,
+            GhostPolicy::Snapshot,
+            Some(OverlayMotionGroup { root_key, depth: 1 }),
+            |c| c.primitives.push(make_test_prim(4160, 1.0)),
+        );
+        let replayed =
+            rt.end_frame_and_replay(&mut collector, policy, PresenceSuppressionReason::NONE);
+        assert_eq!(replayed, 0, "sibling switch must cancel old branch ghosts");
+        assert!(!rt.is_ghost_active(sub_a1));
+        assert!(!rt.is_ghost_active(sub_a2));
+        assert!(rt.is_live_mounted(root_key));
+        assert!(rt.is_live_mounted(sub_b1));
+        assert_eq!(rt.active_ghost_count(), 0);
+        assert_eq!(rt.tracked_panel_count(), 2);
+
+        // 帧 3：鼠标滑回根菜单普通项（无新兄弟接替）-> B1 保留 120ms 正常退场 Ghost。
+        let _ = rt.tick(0.20, policy);
+        collector.primitives.clear();
+        rt.begin_frame();
+        with_popup_slide_scope_with_group(
+            &mut rt,
+            &mut collector,
+            policy,
+            root_key,
+            root_rect,
+            SlideEdge::FromTop,
+            4096,
+            GhostPolicy::Snapshot,
+            Some(OverlayMotionGroup { root_key, depth: 0 }),
+            |c| c.primitives.push(make_test_prim(4096, 1.0)),
+        );
+        let replayed_plain_close =
+            rt.end_frame_and_replay(&mut collector, policy, PresenceSuppressionReason::NONE);
+        assert_eq!(
+            replayed_plain_close, 1,
+            "plain submenu close without sibling must keep 120ms exit ghost"
+        );
+        assert!(rt.is_ghost_active(sub_b1));
+
+        // 帧 4：B1 退场半程时，同树新兄弟 A1(d=1) 打开 -> 跨帧也必须瞬时结案已在退场中的 B1 Ghost。
+        let _ = rt.tick(0.05, policy);
+        collector.primitives.clear();
+        rt.begin_frame();
+        with_popup_slide_scope_with_group(
+            &mut rt,
+            &mut collector,
+            policy,
+            root_key,
+            root_rect,
+            SlideEdge::FromTop,
+            4096,
+            GhostPolicy::Snapshot,
+            Some(OverlayMotionGroup { root_key, depth: 0 }),
+            |c| c.primitives.push(make_test_prim(4096, 1.0)),
+        );
+        with_popup_slide_scope_with_group(
+            &mut rt,
+            &mut collector,
+            policy,
+            sub_a1,
+            sub_a1_rect,
+            SlideEdge::FromTop,
+            4160,
+            GhostPolicy::Snapshot,
+            Some(OverlayMotionGroup { root_key, depth: 1 }),
+            |c| c.primitives.push(make_test_prim(4160, 1.0)),
+        );
+        let replayed_cross_frame =
+            rt.end_frame_and_replay(&mut collector, policy, PresenceSuppressionReason::NONE);
+        assert_eq!(replayed_cross_frame, 0);
+        assert!(!rt.is_ghost_active(sub_b1));
+        assert_eq!(rt.active_ghost_count(), 0);
+    }
+
+    #[test]
+    fn cross_group_aabb_collision_cancels_ghost_without_killing_same_tree_ancestor() {
+        let mut rt = OverlayMotionRuntime::new();
+        let policy = MotionPolicy::normal();
+        let mut collector = SceneCollector::new(1);
+
+        let key_left = 0xB001;
+        let key_far = 0xB002;
+        let key_overlap = 0xB003;
+
+        let rect_left = Rect::new(100.0, 100.0, 160.0, 120.0);
+        let rect_far = Rect::new(600.0, 100.0, 160.0, 120.0);
+        let rect_overlap = Rect::new(180.0, 140.0, 160.0, 120.0);
+
+        // 打开两个独立弹层（group == None）并收敛。
+        rt.begin_frame();
+        with_popup_slide_scope_with_z(
+            &mut rt,
+            &mut collector,
+            policy,
+            key_left,
+            rect_left,
+            SlideEdge::FromTop,
+            4096,
+            GhostPolicy::Snapshot,
+            |c| c.primitives.push(make_test_prim(4096, 1.0)),
+        );
+        with_popup_slide_scope_with_z(
+            &mut rt,
+            &mut collector,
+            policy,
+            key_far,
+            rect_far,
+            SlideEdge::FromTop,
+            4160,
+            GhostPolicy::Snapshot,
+            |c| c.primitives.push(make_test_prim(4160, 1.0)),
+        );
+        rt.end_frame_and_replay(&mut collector, policy, PresenceSuppressionReason::NONE);
+        let _ = rt.tick(0.20, policy);
+
+        // 同时关闭两者 -> 二者进入退场 Ghost。
+        collector.primitives.clear();
+        rt.begin_frame();
+        assert_eq!(
+            rt.end_frame_and_replay(&mut collector, policy, PresenceSuppressionReason::NONE),
+            2
+        );
+        assert_eq!(rt.active_ghost_count(), 2);
+
+        // 新独立弹层与 key_left 终态矩形重叠，与 key_far 不重叠 -> 仅结案 key_left，保留 key_far。
+        let _ = rt.tick(0.04, policy);
+        collector.primitives.clear();
+        rt.begin_frame();
+        with_popup_slide_scope_with_z(
+            &mut rt,
+            &mut collector,
+            policy,
+            key_overlap,
+            rect_overlap,
+            SlideEdge::FromTop,
+            4224,
+            GhostPolicy::Snapshot,
+            |c| c.primitives.push(make_test_prim(4224, 1.0)),
+        );
+        let replayed =
+            rt.end_frame_and_replay(&mut collector, policy, PresenceSuppressionReason::NONE);
+        assert_eq!(replayed, 1);
+        assert!(!rt.is_ghost_active(key_left));
+        assert!(rt.is_ghost_active(key_far));
+
+        // 严禁误杀同树祖先（depth < new_depth）：即使空间重叠也不得结案祖先退场 Ghost。
+        let root_key = 0xC000;
+        let child_key = 0xC001;
+        let overlap_rect = Rect::new(100.0, 100.0, 200.0, 200.0);
+        let mut rt2 = OverlayMotionRuntime::new();
+        collector.primitives.clear();
+        rt2.begin_frame();
+        with_popup_slide_scope_with_group(
+            &mut rt2,
+            &mut collector,
+            policy,
+            root_key,
+            overlap_rect,
+            SlideEdge::FromTop,
+            4096,
+            GhostPolicy::Snapshot,
+            Some(OverlayMotionGroup { root_key, depth: 0 }),
+            |c| c.primitives.push(make_test_prim(4096, 1.0)),
+        );
+        rt2.end_frame_and_replay(&mut collector, policy, PresenceSuppressionReason::NONE);
+        let _ = rt2.tick(0.20, policy);
+
+        // 根菜单退场中，子节点（depth=1）在同矩形出现 -> 不得误杀 depth=0 的祖先 Ghost。
+        collector.primitives.clear();
+        rt2.begin_frame();
+        assert_eq!(
+            rt2.end_frame_and_replay(&mut collector, policy, PresenceSuppressionReason::NONE),
+            1
+        );
+        let _ = rt2.tick(0.03, policy);
+        collector.primitives.clear();
+        rt2.begin_frame();
+        with_popup_slide_scope_with_group(
+            &mut rt2,
+            &mut collector,
+            policy,
+            child_key,
+            overlap_rect,
+            SlideEdge::FromTop,
+            4160,
+            GhostPolicy::Snapshot,
+            Some(OverlayMotionGroup { root_key, depth: 1 }),
+            |c| c.primitives.push(make_test_prim(4160, 1.0)),
+        );
+        assert_eq!(
+            rt2.end_frame_and_replay(&mut collector, policy, PresenceSuppressionReason::NONE),
+            1
+        );
+        assert!(rt2.is_ghost_active(root_key));
+    }
+
+    #[test]
+    fn capture_ghost_snapshot_skips_unchanged_steady_frames_and_rebuilds_on_payload_change() {
+        let mut rt = OverlayMotionRuntime::new();
+        let policy = MotionPolicy::normal();
+        let key = 0xD001;
+        let rect = Rect::new(40.0, 40.0, 180.0, 120.0);
+        let payload_v1 = GpuPayload {
+            p0: [0.1, 0.2],
+            p1: [0.3, 0.4],
+            ..Default::default()
+        };
+        let payload_v2 = GpuPayload {
+            p0: [0.5, 0.6],
+            p1: [0.7, 0.8],
+            ..Default::default()
+        };
+
+        // 帧 1：首次打开并收敛。
+        let mut col1 = SceneCollector::new(0);
+        rt.begin_frame();
+        with_popup_slide_scope_with_z(
+            &mut rt,
+            &mut col1,
+            policy,
+            key,
+            rect,
+            SlideEdge::FromTop,
+            4096,
+            GhostPolicy::Snapshot,
+            |c| {
+                // 故意先插入无关前置载荷，测试原始索引 != 快照局部索引的场景。
+                c.payloads.push(GpuPayload::default());
+                let idx = c.payloads.len() as u32;
+                c.payloads.push(payload_v1);
+                let mut g = make_test_prim(4096, 1.0);
+                g.prim_type_and_flags = u32::from(unbound_gpu::data::PrimType::GlyphColor as u8);
+                g.extra_payload_idx = idx;
+                c.primitives.push(g);
+            },
+        );
+        rt.end_frame_and_replay(&mut col1, policy, PresenceSuppressionReason::NONE);
+        let _ = rt.tick(0.20, policy);
+        let builds_after_enter = rt.ghost_snapshot_rebuilds();
+
+        // 帧 2（静息首帧）：pushed_opacity == 1.0，执行一次完整稳定快照采集。
+        let mut col2 = SceneCollector::new(0);
+        rt.begin_frame();
+        with_popup_slide_scope_with_z(
+            &mut rt,
+            &mut col2,
+            policy,
+            key,
+            rect,
+            SlideEdge::FromTop,
+            4096,
+            GhostPolicy::Snapshot,
+            |c| {
+                c.payloads.push(GpuPayload::default());
+                c.payloads.push(GpuPayload::default());
+                let idx = c.payloads.len() as u32;
+                c.payloads.push(payload_v1);
+                let mut g = make_test_prim(4096, 1.0);
+                g.prim_type_and_flags = u32::from(unbound_gpu::data::PrimType::GlyphColor as u8);
+                g.extra_payload_idx = idx;
+                c.primitives.push(g);
+            },
+        );
+        rt.end_frame_and_replay(&mut col2, policy, PresenceSuppressionReason::NONE);
+        let builds_steady = rt.ghost_snapshot_rebuilds();
+        assert!(builds_steady >= builds_after_enter);
+
+        // 帧 3（静息续帧）：即使 collector.payloads 前置偏移变化，但实际 payload_v1 未变 -> 零重建跳过。
+        let mut col3 = SceneCollector::new(0);
+        rt.begin_frame();
+        with_popup_slide_scope_with_z(
+            &mut rt,
+            &mut col3,
+            policy,
+            key,
+            rect,
+            SlideEdge::FromTop,
+            4096,
+            GhostPolicy::Snapshot,
+            |c| {
+                for _ in 0..5 {
+                    c.payloads.push(GpuPayload::default());
+                }
+                let idx = c.payloads.len() as u32;
+                c.payloads.push(payload_v1);
+                let mut g = make_test_prim(4096, 1.0);
+                g.prim_type_and_flags = u32::from(unbound_gpu::data::PrimType::GlyphColor as u8);
+                g.extra_payload_idx = idx;
+                c.primitives.push(g);
+            },
+        );
+        rt.end_frame_and_replay(&mut col3, policy, PresenceSuppressionReason::NONE);
+        assert_eq!(
+            rt.ghost_snapshot_rebuilds(),
+            builds_steady,
+            "unchanged steady frame must skip snapshot remapping and cloning"
+        );
+
+        // 帧 4：实际载荷内容变为 payload_v2 -> 必须重建快照，严禁陈旧。
+        let mut col4 = SceneCollector::new(0);
+        rt.begin_frame();
+        with_popup_slide_scope_with_z(
+            &mut rt,
+            &mut col4,
+            policy,
+            key,
+            rect,
+            SlideEdge::FromTop,
+            4096,
+            GhostPolicy::Snapshot,
+            |c| {
+                let idx = c.payloads.len() as u32;
+                c.payloads.push(payload_v2);
+                let mut g = make_test_prim(4096, 1.0);
+                g.prim_type_and_flags = u32::from(unbound_gpu::data::PrimType::GlyphColor as u8);
+                g.extra_payload_idx = idx;
+                c.primitives.push(g);
+            },
+        );
+        rt.end_frame_and_replay(&mut col4, policy, PresenceSuppressionReason::NONE);
+        assert_eq!(
+            rt.ghost_snapshot_rebuilds(),
+            builds_steady + 1,
+            "payload value change must trigger exact snapshot rebuild"
+        );
+
+        // 关闭并验证重放的 Ghost 携带的是最新 payload_v2。
+        let mut col5 = SceneCollector::new(0);
+        rt.begin_frame();
+        assert_eq!(
+            rt.end_frame_and_replay(&mut col5, policy, PresenceSuppressionReason::NONE),
+            1
+        );
+        let got = col5.payloads[col5.primitives[0].extra_payload_idx as usize];
+        assert_eq!((got.p0, got.p1), (payload_v2.p0, payload_v2.p1));
+    }
+
+    #[test]
+    fn reduced_motion_and_rapid_keyboard_switching_leave_zero_residual_ghosts() {
+        let mut rt = OverlayMotionRuntime::new();
+        let reduced = MotionPolicy::reduced();
+        let mut collector = SceneCollector::new(1);
+        let root_key = 0xE000;
+
+        for idx in 1..=5u64 {
+            collector.primitives.clear();
+            rt.begin_frame();
+            with_popup_slide_scope_with_group(
+                &mut rt,
+                &mut collector,
+                reduced,
+                root_key + idx,
+                Rect::new(200.0, 40.0 + idx as f32 * 24.0, 160.0, 100.0),
+                SlideEdge::FromTop,
+                4160,
+                GhostPolicy::Snapshot,
+                Some(OverlayMotionGroup { root_key, depth: 1 }),
+                |c| c.primitives.push(make_test_prim(4160, 1.0)),
+            );
+            let replayed =
+                rt.end_frame_and_replay(&mut collector, reduced, PresenceSuppressionReason::NONE);
+            assert_eq!(replayed, 0);
+            assert_eq!(rt.active_ghost_count(), 0);
+            assert!(!rt.has_active_animations());
+        }
     }
 }

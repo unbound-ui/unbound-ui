@@ -514,6 +514,7 @@ impl Animator {
             policy.speed_scale,
             policy.categories,
         );
+        let mut active = 0u32;
         for anim in &mut self.animations {
             if self.policy.should_snap_for(anim.category, false) {
                 let target = if anim.spring.target.is_finite() {
@@ -523,8 +524,12 @@ impl Animator {
                 };
                 anim.spring.snap_to(target);
             }
+            if !anim.spring.is_settled() {
+                active += 1;
+            }
         }
-        self.active_count = self.active_animations();
+        self.active_count = active;
+        self.assert_active_count_sync();
     }
 
     #[must_use]
@@ -537,14 +542,118 @@ impl Animator {
         self.animations.is_empty()
     }
 
-    /// 仍在运动的弹簧数。直接根据弹簧状态重算，因此即使在新动画首次 `step` 前也准确。
-    ///
-    #[must_use]
-    pub fn active_animations(&self) -> u32 {
+    #[cfg(debug_assertions)]
+    #[inline]
+    fn recompute_active_count(&self) -> u32 {
         self.animations
             .iter()
             .filter(|a| !a.spring.is_settled())
             .count() as u32
+    }
+
+    #[inline]
+    fn assert_active_count_sync(&self) {
+        #[cfg(debug_assertions)]
+        debug_assert_eq!(
+            self.active_count,
+            self.recompute_active_count(),
+            "Animator active_count out of sync with live springs"
+        );
+    }
+
+    /// 仍在运动的弹簧数（O(1) 读取维护中的活跃计数，新动画首次 `step` 前同样准确）。
+    #[inline]
+    #[must_use]
+    pub fn active_animations(&self) -> u32 {
+        self.assert_active_count_sync();
+        self.active_count
+    }
+
+    /// 单次查找并更新或新增 `(node, channel)` 弹簧动画，同时精确同步 `active_count`。
+    fn upsert_animation(
+        &mut self,
+        node: u64,
+        channel: Channel,
+        category: MotionCategory,
+        preset: SpringPreset,
+        from: Option<f32>,
+        to: f32,
+    ) {
+        let should_snap = self.policy.should_snap_for(category, false);
+        let (stiffness, damping) = preset.config();
+        let clean_to = if to.is_finite() { to } else { 0.0 };
+
+        if let Some(existing) = self
+            .animations
+            .iter_mut()
+            .find(|a| a.node == node && a.channel == channel)
+        {
+            let was_active = !existing.spring.is_settled();
+            existing.category = category;
+            existing.spring.stiffness = stiffness;
+            existing.spring.damping = damping;
+            if let Some(from_val) = from {
+                if should_snap || !to.is_finite() {
+                    existing.spring.snap_to(clean_to);
+                } else {
+                    let clean_from = if from_val.is_finite() {
+                        from_val
+                    } else {
+                        clean_to
+                    };
+                    existing.spring.value = clean_from;
+                    existing.spring.target = to;
+                    existing.spring.velocity = 0.0;
+                }
+            } else if should_snap {
+                existing.spring.snap_to(clean_to);
+            } else {
+                existing.spring.set_target(to);
+            }
+            let is_active = !existing.spring.is_settled();
+            match (was_active, is_active) {
+                (false, true) => self.active_count += 1,
+                (true, false) => self.active_count -= 1,
+                _ => {}
+            }
+            self.assert_active_count_sync();
+            return;
+        }
+
+        let mut spring = Spring {
+            stiffness,
+            damping,
+            ..Default::default()
+        };
+        if let Some(from_val) = from {
+            if should_snap || !to.is_finite() {
+                spring.snap_to(clean_to);
+            } else {
+                let clean_from = if from_val.is_finite() {
+                    from_val
+                } else {
+                    clean_to
+                };
+                spring.value = clean_from;
+                spring.target = to;
+                spring.velocity = 0.0;
+            }
+        } else if should_snap {
+            spring.snap_to(clean_to);
+        } else {
+            spring.set_target(to);
+        }
+        if !spring.is_settled() {
+            self.active_count += 1;
+        }
+        self.animations.push(Animation {
+            node,
+            channel,
+            category,
+            spring,
+            generation: 0,
+        });
+        self.assert_active_count_sync();
     }
 
     /// 以显式指定的 [`MotionCategory`] 启动或重设 `(node, channel)` 的动画目标。
@@ -558,43 +667,7 @@ impl Animator {
         preset: SpringPreset,
         target: f32,
     ) {
-        let should_snap = self.policy.should_snap_for(category, false);
-        if let Some(existing) = self
-            .animations
-            .iter_mut()
-            .find(|a| a.node == node && a.channel == channel)
-        {
-            let (stiffness, damping) = preset.config();
-            existing.category = category;
-            existing.spring.stiffness = stiffness;
-            existing.spring.damping = damping;
-            if should_snap {
-                existing
-                    .spring
-                    .snap_to(if target.is_finite() { target } else { 0.0 });
-            } else {
-                existing.spring.set_target(target);
-            }
-            return;
-        }
-        let (stiffness, damping) = preset.config();
-        let mut spring = Spring {
-            stiffness,
-            damping,
-            ..Default::default()
-        };
-        if should_snap {
-            spring.snap_to(if target.is_finite() { target } else { 0.0 });
-        } else {
-            spring.set_target(target);
-        }
-        self.animations.push(Animation {
-            node,
-            channel,
-            category,
-            spring,
-            generation: 0,
-        });
+        self.upsert_animation(node, channel, category, preset, None, target);
     }
 
     /// 以显式指定的 [`MotionCategory`] 启动从 `from` 运动到 `to` 的动画。
@@ -607,46 +680,7 @@ impl Animator {
         from: f32,
         to: f32,
     ) {
-        let should_snap = self.policy.should_snap_for(category, false);
-        let (stiffness, damping) = preset.config();
-        let clean_to = if to.is_finite() { to } else { 0.0 };
-        let clean_from = if from.is_finite() { from } else { clean_to };
-        if let Some(existing) = self
-            .animations
-            .iter_mut()
-            .find(|a| a.node == node && a.channel == channel)
-        {
-            existing.category = category;
-            existing.spring.stiffness = stiffness;
-            existing.spring.damping = damping;
-            if should_snap || !to.is_finite() {
-                existing.spring.snap_to(clean_to);
-            } else {
-                existing.spring.value = clean_from;
-                existing.spring.target = to;
-                existing.spring.velocity = 0.0;
-            }
-            return;
-        }
-        let mut spring = Spring {
-            stiffness,
-            damping,
-            ..Default::default()
-        };
-        if should_snap || !to.is_finite() {
-            spring.snap_to(clean_to);
-        } else {
-            spring.value = clean_from;
-            spring.target = to;
-            spring.velocity = 0.0;
-        }
-        self.animations.push(Animation {
-            node,
-            channel,
-            category,
-            spring,
-            generation: 0,
-        });
+        self.upsert_animation(node, channel, category, preset, Some(from), to);
     }
 
     /// 获取通道当前值（若正在动画中）。
@@ -681,7 +715,7 @@ impl Animator {
             }
         }
         self.active_count = active;
-        debug_assert_eq!(self.active_count, self.active_animations());
+        self.assert_active_count_sync();
         if active > 0 {
             self.moving_frames += 1;
         } else {
@@ -698,6 +732,7 @@ impl Animator {
     pub fn clear(&mut self) {
         self.animations.clear();
         self.active_count = 0;
+        self.assert_active_count_sync();
     }
 }
 
@@ -1151,6 +1186,71 @@ mod tests {
 
         animator.step(1.0 / 120.0);
         assert!(animator.is_empty());
+    }
+
+    #[test]
+    fn active_count_and_scheduler_stay_in_sync_without_false_sleep() {
+        let mut animator = Animator::new();
+        let mut scheduler = FrameScheduler::new();
+        assert_eq!(scheduler.poll(&animator), WakeReason::Input);
+        assert_eq!(scheduler.poll(&animator), WakeReason::Idle);
+
+        // `animate` 启动后在首次 `step` 前即须立即唤醒调度器（防假休眠）。
+        animator.animate(
+            10,
+            Channel::TranslateX,
+            MotionCategory::Movement,
+            SpringPreset::Gentle,
+            80.0,
+        );
+        assert_eq!(animator.active_animations(), 1);
+        assert_eq!(scheduler.poll(&animator), WakeReason::Animating);
+
+        // `animate_from` 写入已收敛值（from == to）须将活跃计数减回 0，调度器立即休眠。
+        animator.animate_from(
+            10,
+            Channel::TranslateX,
+            MotionCategory::Movement,
+            SpringPreset::Gentle,
+            80.0,
+            80.0,
+        );
+        assert_eq!(animator.active_animations(), 0);
+        assert_eq!(scheduler.poll(&animator), WakeReason::Idle);
+
+        // `animate_from` 启动新运动须立即唤醒，收敛后回到 Idle。
+        animator.animate_from(
+            11,
+            Channel::Opacity,
+            MotionCategory::SurfaceFade,
+            SpringPreset::Precise,
+            0.0,
+            1.0,
+        );
+        assert_eq!(animator.active_animations(), 1);
+        assert_eq!(scheduler.poll(&animator), WakeReason::Animating);
+
+        for _ in 0..600 {
+            animator.step(1.0 / 120.0);
+            if animator.active_animations() == 0 {
+                break;
+            }
+        }
+        assert_eq!(animator.active_animations(), 0);
+        assert_eq!(scheduler.poll(&animator), WakeReason::Idle);
+
+        // 批量启动后 `clear()` 须归零并回到 Idle。
+        animator.animate(
+            12,
+            Channel::Scale,
+            MotionCategory::Movement,
+            SpringPreset::Snappy,
+            1.5,
+        );
+        assert_eq!(animator.active_animations(), 1);
+        animator.clear();
+        assert_eq!(animator.active_animations(), 0);
+        assert_eq!(scheduler.poll(&animator), WakeReason::Idle);
     }
 
     #[test]
