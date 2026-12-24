@@ -834,14 +834,14 @@ impl FocusManager {
             return None;
         };
         let &(_, origin_rect) = node_rects.iter().find(|(id, _)| *id == current)?;
-        if origin_rect[2] <= 0.0 || origin_rect[3] <= 0.0 {
+        if !is_valid_rect(origin_rect) {
             return None;
         }
 
         let current_parent_scope = tree.ancestors(current).into_iter().next();
         let mut candidates: Vec<(FocusId, [f32; 4])> = Vec::with_capacity(node_rects.len());
         for &(cand_id, rect) in node_rects {
-            if cand_id == current || rect[2] <= 0.0 || rect[3] <= 0.0 {
+            if cand_id == current || !is_valid_rect(rect) {
                 continue;
             }
             if !tree.is_focusable(cand_id) || !self.is_allowed_by_trap(tree, cand_id) {
@@ -881,9 +881,10 @@ impl FocusManager {
         source: InputSourceKind,
     ) -> Option<FocusChanged> {
         let (origin, candidates) = self.collect_spatial_2d_candidates(tree, nodes)?;
+        // 即使边缘撞墙未切换焦点，也同步更新输入来源与自动焦点环可见性。
+        self.set_input_source(source);
         let target = spatial.find_next(&origin, direction, &candidates)?;
         self.pending_focus = None;
-        self.last_input_source = source;
         self.apply_focus(tree, Some(target), source.to_focus_cause())
     }
 
@@ -896,10 +897,19 @@ impl FocusManager {
         spatial: Spatial2D,
         source: InputSourceKind,
     ) -> Option<FocusChanged> {
+        let [vx, vy] = direction_vec;
+        if !vx.is_finite() || !vy.is_finite() {
+            return None;
+        }
+        let len = vx.hypot(vy);
+        if !len.is_finite() || len <= 1e-6 {
+            return None;
+        }
         let (origin, candidates) = self.collect_spatial_2d_candidates(tree, nodes)?;
+        // 有效方向输入即使边缘撞墙未命中候选，也同步更新输入来源与自动焦点环可见性。
+        self.set_input_source(source);
         let target = spatial.find_next_by_vector(&origin, direction_vec, &candidates)?;
         self.pending_focus = None;
-        self.last_input_source = source;
         self.apply_focus(tree, Some(target), source.to_focus_cause())
     }
 
@@ -923,14 +933,14 @@ impl FocusManager {
             return None;
         };
         let origin = *nodes.iter().find(|n| n.id == current)?;
-        if origin.rect[2] <= 0.0 || origin.rect[3] <= 0.0 {
+        if !is_valid_rect(origin.rect) {
             return None;
         }
 
         let current_parent_scope = tree.ancestors(current).into_iter().next();
         let mut candidates: Vec<SpatialNode> = Vec::with_capacity(nodes.len());
         for &cand in nodes {
-            if cand.id == current || cand.rect[2] <= 0.0 || cand.rect[3] <= 0.0 {
+            if cand.id == current || !is_valid_rect(cand.rect) {
                 continue;
             }
             if !tree.is_focusable(cand.id) || !self.is_allowed_by_trap(tree, cand.id) {
@@ -1049,17 +1059,56 @@ impl FocusManager {
     }
 
     /// 原子进入嵌套作用域焦点陷阱（Modal / Popup）：
-    /// 1. 捕获当前焦点、完整祖先作用域链与视觉态至恢复栈；
-    /// 2. 压入 [`FocusTrapEntry`]；
-    /// 3. 按 `initial_focus` -> 作用域 `last_focused` -> 作用域首个可聚焦节点顺序捕获焦点。
+    /// 1. 仅在同 `trap.scope` 尚未登记陷阱与恢复记录时捕获外部焦点、完整祖先作用域链与视觉态（防止重入覆写外部恢复目标）；
+    /// 2. 压入或原地更新 [`FocusTrapEntry`]（重入时保持既有栈序不破坏嵌套层级）；
+    /// 3. 若重入且当前焦点已合法位于该陷阱作用域内并受陷阱放行，则保持现状不打断用户导航；
+    /// 4. 否则按 `initial_focus` -> 作用域 `last_focused` -> 作用域首个可聚焦节点顺序捕获焦点；
+    /// 5. 若首帧浮层尚未入树导致无可用初始目标：若有 `initial_focus` 则挂起单帧 `pending_focus`，且若当前焦点被活跃模态陷阱阻挡则立即清焦防越界残留。
     pub fn enter_focus_trap(
         &mut self,
         tree: &FocusTree,
         trap: FocusTrap,
         cause: FocusCause,
     ) -> Option<FocusChanged> {
-        self.push_return_focus_for(trap.scope);
-        self.push_trap(trap.scope, trap.level);
+        let already_trapped = self
+            .trap_stack
+            .iter()
+            .any(|entry| entry.scope == trap.scope);
+        let has_return_entry = self
+            .return_focus_stack
+            .iter()
+            .any(|entry| entry.overlay_scope == trap.scope);
+        if !already_trapped && !has_return_entry {
+            self.push_return_focus_for(trap.scope);
+        }
+
+        if let Some(existing) = self
+            .trap_stack
+            .iter_mut()
+            .find(|entry| entry.scope == trap.scope)
+        {
+            if existing.level != trap.level {
+                existing.level = trap.level;
+                self.reconcile_dirty = true;
+            }
+        } else {
+            self.push_trap(trap.scope, trap.level);
+        }
+
+        let is_top_trap = self
+            .trap_stack
+            .last()
+            .is_some_and(|entry| entry.scope == trap.scope);
+        if already_trapped
+            && (!is_top_trap
+                || self.focused.is_some_and(|cur| {
+                    tree.is_focusable(cur)
+                        && tree.is_within_scope(cur, trap.scope)
+                        && self.is_allowed_by_trap(tree, cur)
+                }))
+        {
+            return None;
+        }
 
         let initial_target = trap
             .initial_focus
@@ -1080,11 +1129,24 @@ impl FocusManager {
                     .filter(|&id| self.is_allowed_by_trap(tree, id))
             });
 
-        self.pending_focus = None;
         if let Some(target) = initial_target {
+            self.pending_focus = None;
             self.apply_focus(tree, Some(target), cause)
         } else {
-            None
+            if let Some(requested) = trap.initial_focus {
+                self.pending_focus = Some((requested, cause));
+                self.reconcile_dirty = true;
+            } else {
+                self.pending_focus = None;
+            }
+            if self
+                .focused
+                .is_some_and(|cur| !self.is_allowed_by_trap(tree, cur))
+            {
+                self.apply_focus(tree, None, cause)
+            } else {
+                None
+            }
         }
     }
 
@@ -1703,6 +1765,13 @@ impl FocusManager {
         }
         h
     }
+}
+
+/// 校验布局矩形 `[x, y, width, height]` 坐标与尺寸均为有限值且宽高严格为正（拒绝 `NaN`/`Inf`）。
+#[inline]
+fn is_valid_rect(rect: [f32; 4]) -> bool {
+    let [x, y, w, h] = rect;
+    x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0
 }
 
 #[cfg(test)]
