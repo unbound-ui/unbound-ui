@@ -653,6 +653,21 @@ impl AtlasBank {
         // 先按完整元组 (width, height, mode, pixel_bytes) 计算二级内容键。
         let content_key =
             IconContentKey::from_pixels(key.phys_w, key.phys_h, key.mode, &padded_bytes);
+        // 若同一请求键已映射至既有内容槽位：相同内容直接复用（不重复增加 ref_count），
+        // 内容变更则先释放旧映射引用计数，避免泄漏导致物理槽位永不回收。
+        if let Some(&old_content_key) = self.request_to_content.get(&key) {
+            if old_content_key == content_key {
+                if let Some(existing) = self.content_slots.get_mut(&content_key) {
+                    existing.last_used_frame = frame;
+                    if let Some(page) = self.pages.get_mut(existing.page_idx) {
+                        page.last_used_frame = frame;
+                    }
+                    return Some(InsertOutcome::DedupReused(existing.slot));
+                }
+            } else {
+                let _ = self.release(key);
+            }
+        }
         if let Some(existing) = self.content_slots.get_mut(&content_key) {
             existing.ref_count += 1;
             existing.last_used_frame = frame;
@@ -1560,5 +1575,44 @@ mod tests {
             .expect("512px icon must succeed after LRU page reset tier upgrade");
         assert_eq!(atlas.stats().page_resets, 1);
         assert_eq!(atlas.page_size_r8(slot.layer), Some(1024));
+    }
+
+    #[test]
+    fn duplicate_key_insert_does_not_leak_content_slot_refcount() {
+        let mut bank = AtlasBank::with_initial_page_size(
+            IconAtlasFormat::R8,
+            ICON_R8_BASE_LAYER,
+            ICON_R8_MAX_PAGES,
+            128,
+        );
+        let mut uploads = Vec::new();
+        let key = IconCacheKey {
+            source_hash: 0xDEAD_BEEF,
+            phys_w: 8,
+            phys_h: 8,
+            mode: IconRasterMode::Monochrome,
+        };
+        let px_a = vec![0xAAu8; 10 * 10];
+        let px_b = vec![0xBBu8; 10 * 10];
+
+        assert!(bank.insert(key, px_a.clone(), 1, &mut uploads).is_some());
+        let ck_a = bank.content_key_for(key).expect("content key A");
+        assert_eq!(bank.ref_count_for_content(ck_a), 1);
+
+        // 重复插入同一 key 且内容一致不得递增 ref_count。
+        assert!(bank.insert(key, px_a, 2, &mut uploads).is_some());
+        assert_eq!(bank.ref_count_for_content(ck_a), 1);
+
+        // 同一 key 覆盖为新内容时必须释放旧内容槽位引用计数。
+        assert!(bank.insert(key, px_b, 3, &mut uploads).is_some());
+        let ck_b = bank.content_key_for(key).expect("content key B");
+        assert_ne!(ck_a, ck_b);
+        assert_eq!(bank.ref_count_for_content(ck_a), 0);
+        assert_eq!(bank.ref_count_for_content(ck_b), 1);
+
+        // 释放一次后物理槽位必须彻底归零回收。
+        assert!(bank.release(key));
+        assert_eq!(bank.ref_count_for_content(ck_b), 0);
+        assert_eq!(bank.content_slots.len(), 0);
     }
 }

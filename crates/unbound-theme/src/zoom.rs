@@ -75,13 +75,13 @@ impl ZoomLayers {
     ///
     #[must_use]
     pub fn ui_scale(self) -> f32 {
-        self.os_scale * self.app_zoom
+        safe_scale_product(self.os_scale, self.app_zoom)
     }
 
     /// 将画布世界单位转换为物理像素的因子。
     #[must_use]
     pub fn canvas_scale(self) -> f32 {
-        self.os_scale * self.canvas_zoom
+        safe_scale_product(self.os_scale, self.canvas_zoom)
     }
 
     /// 以 UI 逻辑单位表示的 1 个物理像素大小。
@@ -148,6 +148,19 @@ fn positive(value: f32) -> f32 {
     }
 }
 
+/// 防止极端有限缩放因子相乘溢出为 `Inf` 或下溢为 `0.0`，避免后续除法产生 `NaN`/`Inf`。
+#[inline]
+fn safe_scale_product(a: f32, b: f32) -> f32 {
+    let prod = a * b;
+    if !prod.is_finite() {
+        f32::MAX
+    } else if prod <= 0.0 {
+        f32::MIN_POSITIVE
+    } else {
+        prod
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{MAX_APP_ZOOM, MIN_APP_ZOOM, ZoomLayers};
@@ -208,5 +221,20 @@ mod tests {
         let layers = ZoomLayers::new(1.0, 1.0, 64.0);
         assert_eq!(layers.clamped_canvas_zoom(), 64.0);
         assert_eq!(layers.clamped_canvas_zoom() * 100.0, 6400.0);
+    }
+
+    #[test]
+    fn extreme_finite_scales_never_overflow_to_inf_or_underflow_to_zero() {
+        let huge = ZoomLayers::new(1e30, 1e30, 1e30);
+        assert!(huge.ui_scale().is_finite() && huge.ui_scale() > 0.0);
+        assert!(huge.canvas_scale().is_finite() && huge.canvas_scale() > 0.0);
+        assert!(huge.physical_pixel().is_finite());
+        assert!(huge.canvas_pixel().is_finite());
+
+        let tiny = ZoomLayers::new(1e-30, 1e-30, 1e-30);
+        assert!(tiny.ui_scale().is_finite() && tiny.ui_scale() > 0.0);
+        assert!(tiny.canvas_scale().is_finite() && tiny.canvas_scale() > 0.0);
+        assert!(tiny.physical_pixel().is_finite());
+        assert!(tiny.canvas_pixel().is_finite());
     }
 }

@@ -578,7 +578,14 @@ impl Oklch {
     /// 从 [`Oklab`] 转换至 [`Oklch`]。
     #[must_use]
     pub fn from_oklab(lab: Oklab) -> Self {
-        let c = (lab.a * lab.a + lab.b * lab.b).sqrt();
+        let c_sq = lab.a * lab.a + lab.b * lab.b;
+        let c = if c_sq.is_finite() {
+            c_sq.sqrt()
+        } else if lab.a.is_finite() && lab.b.is_finite() {
+            lab.a.hypot(lab.b)
+        } else {
+            c_sq.sqrt()
+        };
         let h_rad = lab.b.atan2(lab.a);
         let mut h_deg = h_rad.to_degrees();
         if h_deg < 0.0 {
@@ -656,10 +663,12 @@ impl Oklch {
         }
 
         // 线性 RGB 超出 [0, 1] 时禁止直接逐通道 clamp（会导致高饱和红/橙/蓝明显偏色相），
-        // 改为固定亮度 L 与色相 H，在 [0, self.c] 上二分查找 sRGB 色域边界最大合法彩度。
+        // 改为固定亮度 L 与色相 H，在 [0, min(self.c, 0.5)] 上二分查找 sRGB 色域边界最大合法彩度：
+        // sRGB 色域在 Oklab 内的最大彩度不超过 ~0.35，将上界封顶于 0.5 可防止极大有限彩度
+        // （如 1e30 / f32::MAX）引发中点溢出或 24 轮二分无法收敛而坍缩为灰色。
 
         let mut lo = 0.0_f32;
-        let mut hi = self.c;
+        let mut hi = self.c.min(0.5);
         let mut best = Oklab {
             l: self.l,
             a: 0.0,
@@ -900,5 +909,30 @@ mod tests {
             assert!(c.is_finite(), "Oklch::to_linear({bad:?}) must be finite");
             assert!((0.0..=1.0).contains(&c.a));
         }
+
+        // 极大有限彩度（如 1e30 / f32::MAX）应收敛到 sRGB 色域边界而非溢出或坍缩为中性灰。
+        for extreme_c in [1.0e30_f32, f32::MAX] {
+            let mapped = Oklch::new(0.65, extreme_c, 30.0, 1.0).to_linear();
+            assert!(mapped.is_finite());
+            assert!((0.0..=1.0).contains(&mapped.r));
+            assert!((0.0..=1.0).contains(&mapped.g));
+            assert!((0.0..=1.0).contains(&mapped.b));
+            // 30° 暖红色相在色域边界处 R 通道必须明显高于 B 通道，不得坍缩为灰色。
+            assert!(
+                mapped.r - mapped.b > 0.1,
+                "extreme chroma {extreme_c} must map to gamut boundary, got {mapped:?}"
+            );
+        }
+
+        // Oklab -> Oklch 在极大有限分量（平方溢出 f32::MAX）时仍应返回有限彩度。
+        let huge_lab = Oklab {
+            l: 0.5,
+            a: 3.0e30,
+            b: 4.0e30,
+            alpha: 1.0,
+        };
+        let huge_lch = Oklch::from_oklab(huge_lab);
+        assert!(huge_lch.c.is_finite());
+        assert!((huge_lch.c - 5.0e30).abs() / 5.0e30 < 1e-5);
     }
 }

@@ -298,8 +298,8 @@ impl ThemeTransition {
             return false;
         }
 
-        // 时长无效或为 0：直接强制瞬切（零堆分配）。
-        if !duration_secs.is_finite() || duration_secs <= 0.0 {
+        // 时长或时间戳无效或时长为 0：直接强制瞬切（零堆分配），避免非有限时间戳卡死过渡。
+        if !duration_secs.is_finite() || duration_secs <= 0.0 || !now_secs.is_finite() {
             self.snap_to(target);
             return true;
         }
@@ -600,6 +600,15 @@ mod tests {
         let end = tr.lut().color(Token::SURFACE);
         let expected = dark.color(Token::SURFACE);
         assert!((end.r - expected.r).abs() < 1e-2);
+
+        // 非有限时间戳（NaN / Inf）同样必须强制瞬切，避免 start_time_secs 污染导致过渡永不收敛。
+        assert!(tr.begin(light, f64::NAN, 0.24));
+        assert!(!tr.is_active());
+        assert_eq!(tr.effective_backdrop_theme(), ThemeKind::Light);
+
+        assert!(tr.begin(dark, f64::INFINITY, 0.24));
+        assert!(!tr.is_active());
+        assert_eq!(tr.effective_backdrop_theme(), ThemeKind::Dark);
     }
     #[test]
     fn theme_transition_stack_footprint_stays_compact() {

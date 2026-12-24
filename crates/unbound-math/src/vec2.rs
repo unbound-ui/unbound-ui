@@ -54,7 +54,15 @@ impl Vec2 {
     #[inline]
     #[must_use]
     pub fn length(self) -> f32 {
-        self.length_squared().sqrt()
+        let len_sq = self.length_squared();
+        if len_sq.is_finite() {
+            len_sq.sqrt()
+        } else if self.is_finite() {
+            // 极大有限分量平方超过 f32::MAX 时回退 hypot 避免无谓溢出为 Inf。
+            self.x.hypot(self.y)
+        } else {
+            len_sq.sqrt()
+        }
     }
 
     #[inline]
@@ -268,8 +276,11 @@ mod tests {
             assert_eq!(n, Vec2::ZERO);
         }
 
-        // 大幅值有限向量平方超过 f32::MAX，但归一化结果仍应为单位向量。
+        // 大幅值有限向量平方超过 f32::MAX，length() 与 normalized() 均应保持有限且精确。
         let huge = Vec2::new(3.0e30, 4.0e30);
+        let len = huge.length();
+        assert!(len.is_finite());
+        assert!((len - 5.0e30).abs() / 5.0e30 < 1e-5);
         let n = huge.normalized();
         assert!(n.is_finite());
         assert!((n.x - 0.6).abs() < 1e-5);
