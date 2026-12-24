@@ -41,15 +41,19 @@ where
     F: FnMut(&[T]) -> bool,
 {
     let mut granularity = 2usize;
+    let mut scratch: Vec<T> = Vec::with_capacity(test.len());
     while test.len() >= 2 {
-        let chunk_size = test.len().div_ceil(granularity);
-        let chunks: Vec<Vec<T>> = test.chunks(chunk_size).map(<[T]>::to_vec).collect();
+        let len = test.len();
+        let chunk_size = len.div_ceil(granularity);
+        let chunk_count = len.div_ceil(chunk_size);
 
-        // 1) 某一份自己就能复现。
+        // 1) Try each single chunk directly without allocating.
         let mut reduced = false;
-        for chunk in &chunks {
-            if accept(chunk) {
-                test = chunk.clone();
+        for chunk_idx in 0..chunk_count {
+            let start = chunk_idx * chunk_size;
+            let end = (start + chunk_size).min(len);
+            if accept(&test[start..end]) {
+                test = test[start..end].to_vec();
                 granularity = 2;
                 reduced = true;
                 break;
@@ -59,16 +63,15 @@ where
             continue;
         }
 
-        // 2) 某一份的补集能复现。
-        for index in 0..chunks.len() {
-            let complement: Vec<T> = chunks
-                .iter()
-                .enumerate()
-                .filter(|(other, _)| *other != index)
-                .flat_map(|(_, chunk)| chunk.iter().cloned())
-                .collect();
-            if !complement.is_empty() && accept(&complement) {
-                test = complement;
+        // 2) Try each complement by reusing the scratch buffer.
+        for skip_idx in 0..chunk_count {
+            let skip_start = skip_idx * chunk_size;
+            let skip_end = (skip_start + chunk_size).min(len);
+            scratch.clear();
+            scratch.extend_from_slice(&test[..skip_start]);
+            scratch.extend_from_slice(&test[skip_end..]);
+            if !scratch.is_empty() && accept(&scratch) {
+                std::mem::swap(&mut test, &mut scratch);
                 granularity = granularity.saturating_sub(1).max(2);
                 reduced = true;
                 break;
@@ -78,17 +81,13 @@ where
             continue;
         }
 
-        // 3) 相邻两份的并集能复现。
-        if granularity < test.len() && chunks.len() >= 2 {
-            for index in 0..chunks.len() - 1 {
-                let union: Vec<T> = chunks[index]
-                    .iter()
-                    .chain(chunks[index + 1].iter())
-                    .cloned()
-                    .collect();
-                // 并集不得与原序列等长：等长意味着白跑一圈。
-                if union.len() < test.len() && accept(&union) {
-                    test = union;
+        // 3) Try adjacent chunk unions by reusing the scratch buffer.
+        if granularity < len && chunk_count >= 2 {
+            for first_idx in 0..chunk_count - 1 {
+                let start = first_idx * chunk_size;
+                let end = ((first_idx + 2) * chunk_size).min(len);
+                if end - start < len && accept(&test[start..end]) {
+                    test = test[start..end].to_vec();
                     granularity = granularity.saturating_sub(1).max(2);
                     reduced = true;
                     break;
@@ -99,11 +98,11 @@ where
             }
         }
 
-        // 4) 加大粒度：拆得更细，找不到更短的解就说明当前已经够短。
-        if granularity >= test.len() {
+        // 4) Increase granularity until each element is its own chunk.
+        if granularity >= len {
             break;
         }
-        granularity = (granularity * 2).min(test.len());
+        granularity = (granularity * 2).min(len);
     }
 
     test
@@ -234,17 +233,18 @@ where
 
     let enforce_valid = is_gesture_lifecycle_valid(&original);
 
-    // 阶段 1：按完整手势会话分块缩减，允许一次性剔除整段无关手势。
+    // Stage 1: block-level reduction reusing a single scratch buffer across probes.
     let blocks = partition_event_blocks(&original);
+    let mut flat_scratch: Vec<RecordedEvent> = Vec::with_capacity(original.len());
     let reduced_blocks = ddmin_vec(blocks, |candidate_blocks| {
-        let flat: Vec<RecordedEvent> = candidate_blocks
-            .iter()
-            .flat_map(|block| block.iter().cloned())
-            .collect();
-        if enforce_valid && !is_gesture_lifecycle_valid(&flat) {
+        flat_scratch.clear();
+        for block in candidate_blocks {
+            flat_scratch.extend_from_slice(block);
+        }
+        if enforce_valid && !is_gesture_lifecycle_valid(&flat_scratch) {
             return false;
         }
-        still_fails(&flat)
+        still_fails(&flat_scratch)
     });
 
     let after_blocks: Vec<RecordedEvent> = reduced_blocks.into_iter().flatten().collect();
@@ -442,10 +442,38 @@ fn normalize_dnd_interrupt_flag(kind: &str) -> String {
     }
 }
 
-/// 为 CLI 参数加双引号并转义内部反斜杠与双引号。
+/// Quotes a CLI argument in a single pass, escaping backslashes, quotes, and control characters.
 fn quote_cli_arg(raw: &str) -> String {
-    let escaped = raw.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("\"{escaped}\"")
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('"');
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0' => out.push_str("\\0"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Formats an `f32` as a valid Rust expression, including non-finite values.
+fn fmt_rust_f32(v: f32) -> String {
+    if v.is_nan() {
+        "f32::NAN".to_owned()
+    } else if v.is_infinite() {
+        if v.is_sign_positive() {
+            "f32::INFINITY".to_owned()
+        } else {
+            "f32::NEG_INFINITY".to_owned()
+        }
+    } else {
+        format!("{v:?}")
+    }
 }
 
 /// 将任意测试名清洗为合法的 Rust `snake_case` 标识符。
@@ -512,7 +540,10 @@ fn format_rust_semantic(action: &SemanticAction) -> String {
             "unbound_agent::SemanticAction::SelectOption {{ node: {node}, option: {option:?}.to_owned() }}"
         ),
         SemanticAction::SetValue { node, value } => {
-            format!("unbound_agent::SemanticAction::SetValue {{ node: {node}, value: {value:?} }}")
+            format!(
+                "unbound_agent::SemanticAction::SetValue {{ node: {node}, value: {} }}",
+                fmt_rust_f32(*value)
+            )
         }
         SemanticAction::Expand { node, expanded } => format!(
             "unbound_agent::SemanticAction::Expand {{ node: {node}, expanded: {expanded} }}"
@@ -521,8 +552,9 @@ fn format_rust_semantic(action: &SemanticAction) -> String {
             format!("unbound_agent::SemanticAction::ScrollIntoView {{ node: {node} }}")
         }
         SemanticAction::Scroll { node, delta } => format!(
-            "unbound_agent::SemanticAction::Scroll {{ node: {node}, delta: unbound_math::Vec2::new({:?}, {:?}) }}",
-            delta.x, delta.y
+            "unbound_agent::SemanticAction::Scroll {{ node: {node}, delta: unbound_math::Vec2::new({}, {}) }}",
+            fmt_rust_f32(delta.x),
+            fmt_rust_f32(delta.y)
         ),
     }
 }
@@ -554,7 +586,11 @@ fn format_rust_gesture(action: &StagedGestureAction) -> String {
             "unbound_agent::StagedGestureAction::Key {{ key: {key:?}.to_owned(), pressed: {pressed} }}"
         ),
         StagedGestureAction::Wheel { dx, dy } => {
-            format!("unbound_agent::StagedGestureAction::Wheel {{ dx: {dx:?}, dy: {dy:?} }}")
+            format!(
+                "unbound_agent::StagedGestureAction::Wheel {{ dx: {}, dy: {} }}",
+                fmt_rust_f32(*dx),
+                fmt_rust_f32(*dy)
+            )
         }
         StagedGestureAction::Status => "unbound_agent::StagedGestureAction::Status".to_owned(),
         StagedGestureAction::Commit => "unbound_agent::StagedGestureAction::Commit".to_owned(),
@@ -571,16 +607,20 @@ fn format_rust_target(target: &SemanticAnchorTarget) -> String {
             offset_dp,
             window,
         } => format!(
-            "unbound_agent::SemanticAnchorTarget::Node {{ node: {node}, anchor: {}, offset_dp: [{:?}, {:?}], window: {window:?} }}",
+            "unbound_agent::SemanticAnchorTarget::Node {{ node: {node}, anchor: {}, offset_dp: [{}, {}], window: {window:?} }}",
             format_rust_anchor(*anchor),
-            offset_dp[0],
-            offset_dp[1]
+            fmt_rust_f32(offset_dp[0]),
+            fmt_rust_f32(offset_dp[1])
         ),
         SemanticAnchorTarget::OutsideWindow { window, dx, dy } => format!(
-            "unbound_agent::SemanticAnchorTarget::OutsideWindow {{ window: {window}, dx: {dx:?}, dy: {dy:?} }}"
+            "unbound_agent::SemanticAnchorTarget::OutsideWindow {{ window: {window}, dx: {}, dy: {} }}",
+            fmt_rust_f32(*dx),
+            fmt_rust_f32(*dy)
         ),
         SemanticAnchorTarget::RawWindowPoint { window, x, y } => format!(
-            "unbound_agent::SemanticAnchorTarget::RawWindowPoint {{ window: {window}, x: {x:?}, y: {y:?} }}"
+            "unbound_agent::SemanticAnchorTarget::RawWindowPoint {{ window: {window}, x: {}, y: {} }}",
+            fmt_rust_f32(*x),
+            fmt_rust_f32(*y)
         ),
     }
 }
@@ -604,5 +644,34 @@ fn format_rust_button(button: GesturePointerButton) -> &'static str {
         GesturePointerButton::Left => "unbound_agent::GesturePointerButton::Left",
         GesturePointerButton::Right => "unbound_agent::GesturePointerButton::Right",
         GesturePointerButton::Middle => "unbound_agent::GesturePointerButton::Middle",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quote_cli_arg_escapes_control_characters_and_quotes() {
+        let quoted = quote_cli_arg("line1\nline2\r\t\"\\end\0");
+        assert_eq!(quoted, "\"line1\\nline2\\r\\t\\\"\\\\end\\0\"");
+    }
+
+    #[test]
+    fn rust_skeleton_emits_compilable_non_finite_floats() {
+        let events = vec![
+            RecordedEvent::Semantic(SemanticAction::SetValue {
+                node: 7,
+                value: f32::NAN,
+            }),
+            RecordedEvent::StagedGesture(StagedGestureAction::Wheel {
+                dx: f32::INFINITY,
+                dy: f32::NEG_INFINITY,
+            }),
+        ];
+        let code = rust_regression_skeleton_of_events("non finite test", &events);
+        assert!(code.contains("value: f32::NAN"), "{code}");
+        assert!(code.contains("dx: f32::INFINITY"), "{code}");
+        assert!(code.contains("dy: f32::NEG_INFINITY"), "{code}");
     }
 }

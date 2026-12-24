@@ -37,7 +37,7 @@ pub struct ByteBuffer {
 }
 
 impl ByteBuffer {
-    /// 校验跨 ABI 缓冲区的长度/容量/空指针不变量。
+    /// Validates length, capacity, null-pointer, and slice-size invariants across the ABI boundary.
     #[inline]
     #[must_use]
     pub fn is_valid(&self) -> bool {
@@ -47,7 +47,7 @@ impl ByteBuffer {
         if self.capacity > 0 && self.ptr.is_null() {
             return false;
         }
-        true
+        usize::try_from(self.capacity).is_ok_and(|cap| cap <= isize::MAX as usize)
     }
 }
 
@@ -110,34 +110,34 @@ pub struct HostRenderContext {
 }
 
 impl HostRenderContext {
-    /// 安全封装：在 `parent` 下追加节点。
+    /// Safe wrapper: appends a child node under `parent`.
     ///
-    /// 若 `desc` 为空指针，直接返回 `RawNodeId(NO_NODE)` 而不解引用。
+    /// Returns `RawNodeId(NO_NODE)` without invoking the host callback if `desc` is null or unaligned.
     ///
     /// # Safety
-    /// 非空时调用期间 `desc` 必须指向有效的 `RawNodeDesc`。
+    /// When non-null and aligned, `desc` must point to a valid `RawNodeDesc` for the duration of the call.
     #[inline]
     pub unsafe fn push(&self, parent: RawNodeId, desc: *const RawNodeDesc) -> RawNodeId {
-        if desc.is_null() {
+        if desc.is_null() || !desc.is_aligned() {
             return RawNodeId(crate::desc::NO_NODE);
         }
-        // SAFETY: 转发至 host 提供的函数，host 会自行校验 `ctx`；
-        // 上方已拦截空指针，按签名约定非空 `desc` 由调用方保证有效性。
+        // SAFETY: Forwarded to the host callback which validates `ctx`;
+        // null and unaligned `desc` pointers are rejected above.
         unsafe { (self.push_node)(self.ctx, parent, desc) }
     }
 
-    /// 安全封装：为节点附加 UTF-8 文本。
+    /// Safe wrapper: attaches UTF-8 text to a node.
     ///
-    /// 若 `ptr` 为空指针且 `len > 0`，直接忽略以防止下游构造悬空切片引发 UB。
+    /// Ignores null non-empty buffers or lengths exceeding `isize::MAX` to prevent slice-construction UB.
     ///
     /// # Safety
-    /// `len > 0` 时 `ptr`/`len` 必须描述已初始化的 UTF-8 字节切片。
+    /// When `len > 0`, `ptr`/`len` must describe an initialized UTF-8 byte slice.
     #[inline]
     pub unsafe fn text(&self, node: RawNodeId, ptr: *const u8, len: usize) {
-        if ptr.is_null() && len > 0 {
+        if len > isize::MAX as usize || (ptr.is_null() && len > 0) {
             return;
         }
-        // SAFETY: 同上。
+        // SAFETY: Forwarded to the host callback; invalid slice lengths and null non-empty pointers are rejected above.
         unsafe { (self.set_text)(self.ctx, node, ptr, len) }
     }
 
@@ -443,5 +443,42 @@ mod tests {
             ..ctx
         };
         assert!(!truncated.is_connected());
+    }
+
+    #[test]
+    fn host_render_context_guards_unaligned_desc_and_oversized_text_len() {
+        unsafe extern "C" fn panic_push(
+            _ctx: *mut c_void,
+            _parent: RawNodeId,
+            _desc: *const RawNodeDesc,
+        ) -> RawNodeId {
+            panic!("push_node must not be invoked with unaligned desc");
+        }
+        unsafe extern "C" fn panic_text(
+            _ctx: *mut c_void,
+            _node: RawNodeId,
+            _ptr: *const u8,
+            _len: usize,
+        ) {
+            panic!("set_text must not be invoked with len > isize::MAX");
+        }
+
+        let mut dummy = [0u8; 16];
+        let ctx = HostRenderContext {
+            ctx: dummy.as_mut_ptr().cast(),
+            push_node: panic_push,
+            set_text: panic_text,
+            ..HostRenderContext::default()
+        };
+        // Craft a strictly unaligned non-null pointer for RawNodeDesc (align 8).
+        let unaligned_addr = (dummy.as_ptr() as usize) | 1;
+        let unaligned_desc = unaligned_addr as *const RawNodeDesc;
+        assert!(!unaligned_desc.is_aligned());
+
+        unsafe {
+            assert!(ctx.push(RawNodeId::ROOT, unaligned_desc).is_none());
+            ctx.text(RawNodeId::ROOT, dummy.as_ptr(), (isize::MAX as usize) + 1);
+            ctx.text(RawNodeId::ROOT, dummy.as_ptr(), usize::MAX);
+        }
     }
 }

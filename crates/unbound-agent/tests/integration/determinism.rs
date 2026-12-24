@@ -196,3 +196,57 @@ fn the_frame_step_is_configurable_and_validated() {
         "a non-finite step must be rejected"
     );
 }
+
+#[test]
+fn non_finite_actions_and_bounds_assertions_are_rejected_safely() {
+    let mut runtime = runtime();
+    let mut session = AgentSession::new(&mut runtime);
+    let button = session
+        .find(accesskit::Role::Button, BUTTON_TEXT)
+        .expect("the button must exist");
+
+    assert!(matches!(
+        session.set_value(button, f32::NAN),
+        Err(unbound_agent::ActionError::Rejected { .. })
+    ));
+    assert!(matches!(
+        session.set_value(button, f32::INFINITY),
+        Err(unbound_agent::ActionError::Rejected { .. })
+    ));
+    assert!(matches!(
+        session.scroll(button, Vec2::new(f32::NAN, 10.0)),
+        Err(unbound_agent::ActionError::Rejected { .. })
+    ));
+
+    // NaN bounds ranges and points must never vacuously pass.
+    let nan_width = unbound_agent::session::bounds(
+        button,
+        unbound_agent::BoundsExpect {
+            width: Some((f32::NAN, 1000.0)),
+            ..Default::default()
+        },
+    );
+    assert!(session.assert(&nan_width).is_err());
+
+    let nan_height = unbound_agent::session::bounds(
+        button,
+        unbound_agent::BoundsExpect {
+            height: Some((0.0, f32::NAN)),
+            ..Default::default()
+        },
+    );
+    assert!(session.assert(&nan_height).is_err());
+
+    let nan_point = unbound_agent::session::bounds(
+        button,
+        unbound_agent::BoundsExpect {
+            contains: Some(Vec2::new(f32::NAN, 0.0)),
+            ..Default::default()
+        },
+    );
+    assert!(session.assert(&nan_point).is_err());
+
+    // Overflowing seconds / dt ratio must return cleanly without hanging.
+    session.set_frame_dt(1e-30);
+    session.advance_seconds(f32::MAX);
+}

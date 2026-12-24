@@ -98,7 +98,9 @@ impl Report {
 
     #[must_use]
     pub fn passed(&self) -> bool {
-        self.rows.iter().all(|row| row.passes(self.tolerance))
+        self.tolerance.is_finite()
+            && self.tolerance >= 0.0
+            && self.rows.iter().all(|row| row.passes(self.tolerance))
     }
 
     /// Markdown 表格，可直接粘贴至状态报告。
@@ -163,7 +165,7 @@ impl fmt::Display for DisplayUs {
             } else {
                 f.pad("-inf")
             }
-        } else if us >= 1000.0 {
+        } else if us.abs() >= 1000.0 {
             let mut buf = [0u8; 32];
             let s = fmt_scaled_to_buf(&mut buf, us / 1000.0, "ms");
             f.pad(s)
@@ -175,7 +177,7 @@ impl fmt::Display for DisplayUs {
     }
 }
 
-/// 将单个有限浮点值与单位写入栈上小缓冲，支持 `fmt::Formatter::pad` 对齐而不触发堆分配。
+/// Write a finite floating-point value and unit into a small stack buffer without heap allocation.
 fn fmt_scaled_to_buf<'a>(buf: &'a mut [u8; 32], value: f64, unit: &str) -> &'a str {
     struct StackWriter<'b> {
         buf: &'b mut [u8],
@@ -192,7 +194,11 @@ fn fmt_scaled_to_buf<'a>(buf: &'a mut [u8; 32], value: f64, unit: &str) -> &'a s
         }
     }
     let mut writer = StackWriter { buf, pos: 0 };
-    let _ = write!(writer, "{value:.1}{unit}");
+    if value.abs() >= 1e15 {
+        let _ = write!(writer, "{value:.2e}{unit}");
+    } else {
+        let _ = write!(writer, "{value:.1}{unit}");
+    }
     let len = writer.pos;
     std::str::from_utf8(&buf[..len]).unwrap_or("0.0µs")
 }
@@ -248,7 +254,7 @@ fn measure(runs: usize, mut f: impl FnMut(usize)) -> (f64, Vec<f64>) {
 pub fn measure_all() -> Report {
     let tolerance = if cfg!(debug_assertions) { 25.0 } else { 1.0 };
     let mut report = Report {
-        rows: Vec::new(),
+        rows: Vec::with_capacity(7),
         tolerance,
     };
     report.rows.push(cull());
@@ -727,5 +733,45 @@ mod tests {
         assert!(txt.contains("-inf"));
         assert!(!txt.contains("infms"));
         assert!(!txt.contains("NaNµs"));
+    }
+
+    #[test]
+    fn report_passed_and_display_handle_extreme_and_negative_values() {
+        // Empty reports must still reject invalid tolerance values.
+        assert!(
+            !(Report {
+                rows: Vec::new(),
+                tolerance: f64::NAN,
+            })
+            .passed()
+        );
+        assert!(
+            !(Report {
+                rows: Vec::new(),
+                tolerance: f64::INFINITY,
+            })
+            .passed()
+        );
+        assert!(
+            !(Report {
+                rows: Vec::new(),
+                tolerance: -1.0,
+            })
+            .passed()
+        );
+        assert!(
+            (Report {
+                rows: Vec::new(),
+                tolerance: 1.0,
+            })
+            .passed()
+        );
+
+        // Negative millisecond values scale consistently and huge finite values never corrupt UTF-8.
+        assert_eq!(format!("{}", DisplayUs(-2500.0)), "-2.5ms");
+        let huge = format!("{}", DisplayUs(1e30));
+        assert!(huge.ends_with("ms"), "unexpected huge format: {huge}");
+        assert!(huge.contains('e'), "expected scientific notation: {huge}");
+        assert_ne!(huge, "0.0µs");
     }
 }

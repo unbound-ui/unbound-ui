@@ -33,6 +33,8 @@ pub const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_SNAPSHOT_NODES: usize = 1_000_000;
 /// 单个节点允许的最大子节点引用数。
 pub const MAX_NODE_CHILDREN: usize = 250_000;
+/// Maximum total child references across all nodes in a single snapshot.
+pub const MAX_TOTAL_CHILDREN: usize = 4_000_000;
 /// 源码路径去重驻留表的最大条目数与单条最大字节长度。
 const MAX_INTERN_ENTRIES: usize = 4096;
 const MAX_INTERN_LEN: usize = 4096;
@@ -151,6 +153,7 @@ impl FrameSnapshot {
     /// 重建一帧。源码位置会在进程生命周期内驻留（intern）。
     #[must_use]
     pub fn restore(&self) -> Frame {
+        let mut last_file: &'static str = "";
         Frame::from_nodes(
             rect_from_array(self.viewport),
             self.nodes
@@ -168,12 +171,13 @@ impl FrameSnapshot {
                         3 => NodeKind::Portal,
                         _ => NodeKind::Container,
                     };
+                    let file = intern_cached(&node.file, &mut last_file);
                     NodeSnapshot {
                         id: node.id,
                         parent: node.parent,
                         children: node.children.clone(),
                         loc: SourceLoc {
-                            file: intern(&node.file),
+                            file,
                             line: node.line,
                             column: node.column,
                         },
@@ -192,6 +196,63 @@ impl FrameSnapshot {
                 .collect(),
         )
     }
+
+    /// Consumes the snapshot and moves owned buffers directly into a live [`Frame`].
+    #[must_use]
+    fn into_frame(self) -> Frame {
+        let mut last_file: &'static str = "";
+        Frame::from_nodes(
+            rect_from_array(self.viewport),
+            self.nodes
+                .into_iter()
+                .map(|node| {
+                    let kind = match node.kind {
+                        1 => NodeKind::Text {
+                            ink: rect_from_array(node.ink),
+                            ellipsis: node.ellipsis,
+                        },
+                        2 => NodeKind::Interactive {
+                            min_size: unbound_math::Vec2::new(node.min_size[0], node.min_size[1]),
+                            occluded: node.occluded,
+                        },
+                        3 => NodeKind::Portal,
+                        _ => NodeKind::Container,
+                    };
+                    let file = intern_cached(&node.file, &mut last_file);
+                    NodeSnapshot {
+                        id: node.id,
+                        parent: node.parent,
+                        children: node.children,
+                        loc: SourceLoc {
+                            file,
+                            line: node.line,
+                            column: node.column,
+                        },
+                        path: node.path,
+                        rect: rect_from_array(node.rect),
+                        clip: node.clip.map(rect_from_array),
+                        kind,
+                        overlays_siblings: node.overlays_siblings,
+                        scrollable: node.scrollable,
+                        text_colors: node.text_colors.map(|colors| crate::frame::TextColors {
+                            foreground: [colors[0], colors[1], colors[2]],
+                            background: [colors[3], colors[4], colors[5]],
+                        }),
+                    }
+                })
+                .collect(),
+        )
+    }
+}
+
+#[inline]
+fn intern_cached(file: &str, last_file: &mut &'static str) -> &'static str {
+    if !last_file.is_empty() && file == *last_file {
+        return last_file;
+    }
+    let interned = intern(file);
+    *last_file = interned;
+    interned
 }
 
 /// 将文件路径去重驻留到进程生命周期（有界上限，防止高频回放或恶意输入导致无界泄漏）。
@@ -234,15 +295,23 @@ pub fn restore(bytes: &[u8]) -> Result<Frame, postcard::Error> {
         return Err(postcard::Error::DeserializeBadEncoding);
     }
     let snapshot: FrameSnapshot = postcard::from_bytes(bytes)?;
-    if snapshot.nodes.len() > MAX_SNAPSHOT_NODES
-        || snapshot
-            .nodes
-            .iter()
-            .any(|node| node.children.len() > MAX_NODE_CHILDREN)
-    {
+    if snapshot.nodes.len() > MAX_SNAPSHOT_NODES {
         return Err(postcard::Error::DeserializeBadEncoding);
     }
-    Ok(snapshot.restore())
+    let mut total_children = 0usize;
+    for node in &snapshot.nodes {
+        let count = node.children.len();
+        if count > MAX_NODE_CHILDREN {
+            return Err(postcard::Error::DeserializeBadEncoding);
+        }
+        total_children = total_children
+            .checked_add(count)
+            .ok_or(postcard::Error::DeserializeBadEncoding)?;
+        if total_children > MAX_TOTAL_CHILDREN {
+            return Err(postcard::Error::DeserializeBadEncoding);
+        }
+    }
+    Ok(snapshot.into_frame())
 }
 
 /// 零拷贝时间旅行快照。
@@ -300,19 +369,90 @@ impl TimeTravel {
     /// 缓冲区损坏或节点规模超出安全上限时返回归档错误。
     pub fn restore(&self) -> Result<Frame, rkyv::rancor::Error> {
         let archived = self.access()?;
-        if archived.nodes.len() > MAX_SNAPSHOT_NODES
-            || archived
-                .nodes
-                .iter()
-                .any(|node| node.children.len() > MAX_NODE_CHILDREN)
-        {
+        validate_archived_limits(archived)?;
+        let viewport = rect_from_archived(&archived.viewport);
+        let mut last_file: &'static str = "";
+        let mut nodes = Vec::with_capacity(archived.nodes.len());
+        for node in archived.nodes.iter() {
+            let kind = match node.kind {
+                1 => NodeKind::Text {
+                    ink: rect_from_archived(&node.ink),
+                    ellipsis: node.ellipsis,
+                },
+                2 => NodeKind::Interactive {
+                    min_size: unbound_math::Vec2::new(
+                        node.min_size[0].to_native(),
+                        node.min_size[1].to_native(),
+                    ),
+                    occluded: node.occluded,
+                },
+                3 => NodeKind::Portal,
+                _ => NodeKind::Container,
+            };
+            let file = intern_cached(node.file.as_str(), &mut last_file);
+            nodes.push(NodeSnapshot {
+                id: node.id.to_native(),
+                parent: node.parent.as_ref().map(|p| p.to_native()),
+                children: node.children.iter().map(|c| c.to_native()).collect(),
+                loc: SourceLoc {
+                    file,
+                    line: node.line.to_native(),
+                    column: node.column.to_native(),
+                },
+                path: node.path.as_str().to_owned(),
+                rect: rect_from_archived(&node.rect),
+                clip: node.clip.as_ref().map(rect_from_archived),
+                kind,
+                overlays_siblings: node.overlays_siblings,
+                scrollable: node.scrollable,
+                text_colors: node
+                    .text_colors
+                    .as_ref()
+                    .map(|colors| crate::frame::TextColors {
+                        foreground: [colors[0], colors[1], colors[2]],
+                        background: [colors[3], colors[4], colors[5]],
+                    }),
+            });
+        }
+        Ok(Frame::from_nodes(viewport, nodes))
+    }
+}
+
+fn rect_from_archived(array: &[rkyv::Archived<f32>; 4]) -> Rect {
+    Rect::new(
+        array[0].to_native(),
+        array[1].to_native(),
+        array[2].to_native(),
+        array[3].to_native(),
+    )
+}
+
+fn validate_archived_limits(
+    archived: &rkyv::Archived<FrameSnapshot>,
+) -> Result<(), rkyv::rancor::Error> {
+    if archived.nodes.len() > MAX_SNAPSHOT_NODES {
+        return Err(invalid_snapshot_error(
+            "snapshot exceeds maximum allowed node count",
+        ));
+    }
+    let mut total_children = 0usize;
+    for node in archived.nodes.iter() {
+        let count = node.children.len();
+        if count > MAX_NODE_CHILDREN {
             return Err(invalid_snapshot_error(
-                "snapshot exceeds node or children limit",
+                "snapshot exceeds per-node children limit",
             ));
         }
-        let restored = rkyv::deserialize::<FrameSnapshot, rkyv::rancor::Error>(archived)?;
-        Ok(restored.restore())
+        total_children = total_children
+            .checked_add(count)
+            .ok_or_else(|| invalid_snapshot_error("snapshot total children count overflow"))?;
+        if total_children > MAX_TOTAL_CHILDREN {
+            return Err(invalid_snapshot_error(
+                "snapshot exceeds total children limit",
+            ));
+        }
     }
+    Ok(())
 }
 
 /// 打开由外部写入的归档快照。
@@ -329,11 +469,7 @@ pub fn open(bytes: &[u8]) -> Result<TimeTravel, rkyv::rancor::Error> {
     let mut owned = rkyv::util::AlignedVec::with_capacity(bytes.len());
     owned.extend_from_slice(bytes);
     let archived = rkyv::access::<rkyv::Archived<FrameSnapshot>, rkyv::rancor::Error>(&owned)?;
-    if archived.nodes.len() > MAX_SNAPSHOT_NODES {
-        return Err(invalid_snapshot_error(
-            "snapshot exceeds maximum allowed node count",
-        ));
-    }
+    validate_archived_limits(archived)?;
     Ok(TimeTravel { bytes: owned })
 }
 
@@ -512,5 +648,33 @@ mod tests {
         padded.extend_from_slice(snapshot.bytes());
         let reopened = open(&padded[1..]).expect("unaligned valid archive must open safely");
         assert_eq!(reopened.restore().unwrap().nodes.len(), frame.nodes.len());
+    }
+
+    #[test]
+    fn direct_archive_restore_preserves_all_node_fields() {
+        let mut b = FrameBuilder::new(rect(0.0, 0.0, 640.0, 480.0));
+        b.open(NodeKind::Container, rect(0.0, 0.0, 640.0, 480.0), "Root");
+        b.set_clip(rect(0.0, 0.0, 640.0, 480.0));
+        b.set_scrollable(true);
+        b.open(
+            NodeKind::Text {
+                ink: rect(4.0, 4.0, 40.0, 12.0),
+                ellipsis: true,
+            },
+            rect(4.0, 4.0, 40.0, 12.0),
+            "Title",
+        );
+        b.set_text_colors([240, 240, 240], [16, 16, 16]);
+        b.close();
+        b.close();
+        let frame = b.build();
+
+        let archive = TimeTravel::capture(&frame).unwrap();
+        let restored = archive.restore().unwrap();
+        assert_eq!(restored.viewport, frame.viewport);
+        assert_eq!(restored.nodes.len(), frame.nodes.len());
+        assert_eq!(restored.nodes[1].text_colors, frame.nodes[1].text_colors);
+        assert_eq!(restored.nodes[1].clip, frame.nodes[1].clip);
+        assert!(restored.nodes[1].scrollable);
     }
 }

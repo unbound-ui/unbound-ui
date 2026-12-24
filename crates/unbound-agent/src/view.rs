@@ -288,12 +288,53 @@ impl<'a> AgentView<'a> {
 
     /// 判断是否存在至少一个匹配 `query` 的节点（零结果集分配，首命中即短路）。
     pub(crate) fn exists(&self, query: &NodeQuery) -> bool {
-        let mut hit = false;
-        self.visit_matches(query, |_| {
-            hit = true;
+        self.find_first(query).is_some()
+    }
+
+    /// Returns the first node matching `query` without allocating a result `Vec`.
+    pub(crate) fn find_first(&self, query: &NodeQuery) -> Option<u64> {
+        let mut hit = None;
+        self.visit_matches(query, |id| {
+            hit = Some(id);
             ControlFlow::Break(())
         });
         hit
+    }
+
+    /// Counts matching nodes (respecting `query.limit`) without allocating a result `Vec`.
+    pub(crate) fn count_matches(&self, query: &NodeQuery) -> usize {
+        self.count_and_first_match(query).0
+    }
+
+    /// Counts matching nodes and records the first matched ID without allocating a result `Vec`.
+    pub(crate) fn count_and_first_match(&self, query: &NodeQuery) -> (usize, Option<u64>) {
+        let mut count = 0usize;
+        let mut first = None;
+        self.visit_matches(query, |id| {
+            if first.is_none() {
+                first = Some(id);
+            }
+            count += 1;
+            if query.limit > 0 && count >= query.limit {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        (count, first)
+    }
+
+    /// Visits every live node in visual preorder together with its child slice in a single pass.
+    pub(crate) fn visit_semantics_entries<F>(&self, mut on_entry: F)
+    where
+        F: FnMut(u64, &'a A11yNode, &'a [u64]),
+    {
+        self.visit_preorder(self.semantics.root(), true, |id, node| {
+            if let Some(node) = node {
+                on_entry(id, node, self.semantics.children_of(id));
+            }
+            ControlFlow::Continue(())
+        });
     }
 
     /// 统计 `label` 包含 `needle` 的节点总数（零临时字符串与 `Vec` 分配）。

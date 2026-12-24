@@ -24,7 +24,7 @@
 //!
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// 信封魔数，`UBMF`（"Unbound migration format"）。
 pub const MAGIC: [u8; 4] = *b"UBMF";
@@ -103,6 +103,9 @@ pub fn encode(fields: &[Field<'_>]) -> Result<Vec<u8>, MigrationError> {
             .and_then(|acc| acc.checked_add(len as usize))
             .ok_or(MigrationError::TooManyFields)
     })?;
+    if total > isize::MAX as usize {
+        return Err(MigrationError::FieldTooLarge);
+    }
     let mut out = Vec::with_capacity(total);
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&ENVELOPE_VERSION.to_le_bytes());
@@ -122,6 +125,19 @@ pub fn encode(fields: &[Field<'_>]) -> Result<Vec<u8>, MigrationError> {
 /// 当负载损坏、版本未知、字段 ID 重复或存在尾部多余字节时，返回 [`MigrationError`]。
 ///
 pub fn decode(bytes: &[u8]) -> Result<Vec<Field<'_>>, MigrationError> {
+    let mut fields = Vec::new();
+    let mut seen_large = HashSet::new();
+    decode_into(bytes, &mut fields, &mut seen_large)?;
+    Ok(fields)
+}
+
+fn decode_into<'a>(
+    bytes: &'a [u8],
+    fields: &mut Vec<Field<'a>>,
+    seen_large: &mut HashSet<u16>,
+) -> Result<(), MigrationError> {
+    fields.clear();
+    seen_large.clear();
     if bytes.len() < HEADER_LEN {
         return Err(MigrationError::Truncated);
     }
@@ -138,8 +154,13 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Field<'_>>, MigrationError> {
         return Err(MigrationError::Truncated);
     }
     let mut offset = HEADER_LEN;
-    let mut fields = Vec::with_capacity(count);
-    let mut seen_large = (count > 32).then(|| HashSet::with_capacity(count));
+    if fields.capacity() < count {
+        fields.reserve(count - fields.capacity());
+    }
+    let use_hash = count > 32;
+    if use_hash && seen_large.capacity() < count {
+        seen_large.reserve(count - seen_large.capacity());
+    }
     for _ in 0..count {
         if bytes.len() - offset < RECORD_HEADER_LEN {
             return Err(MigrationError::Truncated);
@@ -156,8 +177,8 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Field<'_>>, MigrationError> {
         if end > bytes.len() {
             return Err(MigrationError::Truncated);
         }
-        if let Some(seen) = seen_large.as_mut() {
-            if !seen.insert(id) {
+        if use_hash {
+            if !seen_large.insert(id) {
                 return Err(MigrationError::DuplicateField(id));
             }
         } else if fields.iter().any(|field: &Field<'_>| field.id == id) {
@@ -169,7 +190,7 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Field<'_>>, MigrationError> {
     if offset != bytes.len() {
         return Err(MigrationError::TrailingBytes);
     }
-    Ok(fields)
+    Ok(())
 }
 
 /// 单个字段的期望形态。
@@ -222,13 +243,57 @@ pub fn migrate<'a>(
     bytes: &'a [u8],
     schema: &[FieldSpec],
 ) -> Result<Vec<MigratedField<'a>>, MigrationError> {
-    let incoming = decode(bytes)?;
+    let mut incoming = Vec::new();
+    let mut seen_large = HashSet::new();
+    let mut index_large = HashMap::new();
     let mut out = Vec::with_capacity(schema.len());
+    migrate_into(
+        bytes,
+        schema,
+        &mut incoming,
+        &mut seen_large,
+        &mut index_large,
+        &mut out,
+    )?;
+    Ok(out)
+}
+
+fn migrate_into<'a>(
+    bytes: &'a [u8],
+    schema: &[FieldSpec],
+    incoming: &mut Vec<Field<'a>>,
+    seen_large: &mut HashSet<u16>,
+    index_large: &mut HashMap<u16, &'a [u8]>,
+    out: &mut Vec<MigratedField<'a>>,
+) -> Result<(), MigrationError> {
+    decode_into(bytes, incoming, seen_large)?;
+    out.clear();
+    if out.capacity() < schema.len() {
+        out.reserve(schema.len() - out.capacity());
+    }
+    index_large.clear();
+    let use_index = incoming.len() > 32;
+    if use_index {
+        if index_large.capacity() < incoming.len() {
+            index_large.reserve(incoming.len() - index_large.capacity());
+        }
+        for field in incoming.iter() {
+            index_large.insert(field.id, field.bytes);
+        }
+    }
     for spec in schema {
-        match incoming.iter().find(|field| field.id == spec.id) {
-            Some(field) => out.push(MigratedField {
+        let found = if use_index {
+            index_large.get(&spec.id).copied()
+        } else {
+            incoming
+                .iter()
+                .find(|field| field.id == spec.id)
+                .map(|field| field.bytes)
+        };
+        match found {
+            Some(field_bytes) => out.push(MigratedField {
                 id: spec.id,
-                bytes: Cow::Borrowed(field.bytes),
+                bytes: Cow::Borrowed(field_bytes),
                 from_default: false,
             }),
             None => match spec.default {
@@ -241,7 +306,7 @@ pub fn migrate<'a>(
             },
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// 列表头部长度，即 `u32` 元素计数。
@@ -266,6 +331,7 @@ where
     let mut out = Vec::with_capacity(
         items
             .len()
+            .min(4096)
             .saturating_mul(8)
             .saturating_add(LIST_HEADER_LEN),
     );
@@ -307,6 +373,10 @@ where
     }
     let mut offset = LIST_HEADER_LEN;
     let mut items = Vec::with_capacity(count.min(4096));
+    let mut incoming_scratch = Vec::new();
+    let mut seen_scratch = HashSet::new();
+    let mut index_scratch = HashMap::new();
+    let mut migrated_scratch = Vec::with_capacity(item_schema.len());
     for _ in 0..count {
         if bytes.len() - offset < ITEM_LENGTH_LEN {
             return Err(MigrationError::Truncated);
@@ -322,8 +392,15 @@ where
         if end > bytes.len() {
             return Err(MigrationError::Truncated);
         }
-        let fields = migrate(&bytes[offset..end], item_schema)?;
-        items.push(decode_item(&fields)?);
+        migrate_into(
+            &bytes[offset..end],
+            item_schema,
+            &mut incoming_scratch,
+            &mut seen_scratch,
+            &mut index_scratch,
+            &mut migrated_scratch,
+        )?;
+        items.push(decode_item(&migrated_scratch)?);
         offset = end;
     }
     if offset != bytes.len() {
@@ -559,6 +636,36 @@ mod tests {
         assert_eq!(
             decode(&dup_encoded),
             Err(MigrationError::DuplicateField(42))
+        );
+    }
+
+    #[test]
+    fn large_schema_migration_uses_index_and_handles_defaults_and_missing() {
+        let storage: Vec<[u8; 2]> = (0u16..48).map(u16::to_le_bytes).collect();
+        let fields: Vec<Field<'_>> = storage
+            .iter()
+            .enumerate()
+            .map(|(i, b)| Field::new(i as u16, b.as_slice()))
+            .collect();
+        let encoded = encode(&fields).unwrap();
+
+        // Reorder in reverse, drop field 0, and add an optional field 99.
+        let mut schema: Vec<FieldSpec> = (1u16..48).rev().map(FieldSpec::required).collect();
+        schema.push(FieldSpec::optional(99, b"def"));
+        let migrated = migrate(&encoded, &schema).unwrap();
+        assert_eq!(migrated.len(), 48);
+        assert_eq!(migrated[0].id, 47);
+        assert_eq!(migrated[0].bytes.as_ref(), &47u16.to_le_bytes());
+        assert!(!migrated[0].from_default);
+        assert_eq!(migrated[47].id, 99);
+        assert_eq!(migrated[47].bytes.as_ref(), b"def");
+        assert!(migrated[47].from_default);
+
+        // Missing required field on the indexed path must still error.
+        schema.push(FieldSpec::required(100));
+        assert_eq!(
+            migrate(&encoded, &schema),
+            Err(MigrationError::MissingField(100))
         );
     }
 }
