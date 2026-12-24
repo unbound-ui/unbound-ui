@@ -1365,3 +1365,125 @@ fn wave40_registry_indexed_resolve_and_unregister_consistency() {
     assert!(registry.resolve_tool("tool.alpha").is_none());
     assert!(registry.resolve_tool("tool.beta").is_some());
 }
+
+#[test]
+fn dynamic_provider_tools_added_and_removed_after_registration_are_visible_and_callable() {
+    use std::sync::RwLock;
+
+    struct DynamicProvider {
+        tools: RwLock<Vec<McpToolSpec>>,
+    }
+
+    impl ToolProvider for DynamicProvider {
+        fn provider_id(&self) -> &str {
+            "dynamic-prov"
+        }
+
+        fn namespace(&self) -> Option<&str> {
+            Some("app")
+        }
+
+        fn group(&self) -> Option<&str> {
+            Some("custom")
+        }
+
+        fn list_tools(&self) -> Vec<McpToolSpec> {
+            self.tools.read().expect("read dynamic tools").clone()
+        }
+
+        fn call_tool(
+            &self,
+            name: &str,
+            _arguments: Value,
+        ) -> Result<ToolCallResult, unbound_mcp::JsonRpcError> {
+            Ok(ToolCallResult::text(format!("called:{name}")))
+        }
+    }
+
+    let provider = Arc::new(DynamicProvider {
+        tools: RwLock::new(vec![McpToolSpec::new(
+            "app.initial",
+            "initial tool",
+            json!({"type": "object"}),
+            McpCapabilityTier::Public,
+        )]),
+    });
+
+    let registry = Arc::new(McpToolRegistry::new());
+    registry
+        .register_provider(Arc::clone(&provider) as Arc<dyn ToolProvider>)
+        .expect("register dynamic provider");
+    let policy = McpPolicyStore::new(McpPolicy::default());
+    let dispatcher = McpDispatcher::new(
+        ServerInfo::new("dynamic-test", "0.1.0"),
+        Arc::clone(&registry),
+        policy,
+    );
+
+    // 注册后动态追加工具，必须立即可被注册表查询与 MCP tools/list、tools/call 感知。
+    provider
+        .tools
+        .write()
+        .expect("write dynamic tools")
+        .push(McpToolSpec::new(
+            "app.dynamic_stats",
+            "dynamic stats tool",
+            json!({"type": "object"}),
+            McpCapabilityTier::Public,
+        ));
+
+    assert!(registry.resolve_tool("app.dynamic_stats").is_some());
+    assert!(
+        registry
+            .list_tools_by_namespace("app")
+            .iter()
+            .any(|spec| spec.name == "app.dynamic_stats")
+    );
+    assert!(
+        registry
+            .list_tools_by_group("custom")
+            .iter()
+            .any(|spec| spec.name == "app.dynamic_stats")
+    );
+
+    let list_resp = dispatcher
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list",
+        }))
+        .expect("tools/list response");
+    let listed = list_resp["result"]["tools"]
+        .as_array()
+        .expect("tools array");
+    assert!(
+        listed
+            .iter()
+            .any(|item| item["name"] == "app.dynamic_stats"),
+        "tools/list must reflect dynamically added provider tool"
+    );
+
+    let call_resp = dispatcher
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "app.dynamic_stats",
+                "arguments": {}
+            }
+        }))
+        .expect("tools/call response");
+    assert_eq!(
+        call_resp["result"]["content"][0]["text"],
+        "called:app.dynamic_stats"
+    );
+
+    // 动态移除工具后，必须立即可感知消失，不得命中陈旧缓存。
+    provider
+        .tools
+        .write()
+        .expect("write dynamic tools")
+        .retain(|spec| spec.name != "app.dynamic_stats");
+    assert!(registry.resolve_tool("app.dynamic_stats").is_none());
+}

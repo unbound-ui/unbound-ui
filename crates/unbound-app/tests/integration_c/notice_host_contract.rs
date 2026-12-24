@@ -259,6 +259,12 @@ fn notice_host_six_anchors_non_blocking_and_zero_pill_radius() {
 #[test]
 fn notice_host_registers_exclusion_zones_for_system_stack_and_transient_slots() {
     let mut rt = AppRuntime::new(NoticeHostTestApp, Vec2::new(1024.0, 720.0));
+    // Spec #2830 默认关闭 register_avoidance；本契约测试验证显式开启避让注册时的排除区行为。
+    assert!(
+        !rt.state().config.register_avoidance,
+        "NoticeHostConfig default should disable register_avoidance"
+    );
+    rt.state_mut().config.register_avoidance = true;
     rt.state_mut().mount_avoidance_huds = true;
 
     {
