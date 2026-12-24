@@ -285,10 +285,11 @@ impl WelcomeActionDecoder {
                 Some(WelcomeEvent::StepChanged(view_state.current_step - 1))
             }
             KIND_WIZARD_NEXT => {
-                if !model.is_wizard() || view_state.current_step + 1 >= model.steps.len() {
+                let next_step = view_state.current_step.saturating_add(1);
+                if !model.is_wizard() || next_step >= model.steps.len() {
                     return None;
                 }
-                Some(WelcomeEvent::StepChanged(view_state.current_step + 1))
+                Some(WelcomeEvent::StepChanged(next_step))
             }
             KIND_WIZARD_STEP => {
                 let target = payload as usize;
@@ -298,7 +299,9 @@ impl WelcomeActionDecoder {
                 Some(WelcomeEvent::StepChanged(target))
             }
             KIND_WIZARD_FINISH => {
-                if !model.is_wizard() || view_state.current_step + 1 < model.steps.len() {
+                if !model.is_wizard()
+                    || view_state.current_step.saturating_add(1) < model.steps.len()
+                {
                     return None;
                 }
                 let action_id = model

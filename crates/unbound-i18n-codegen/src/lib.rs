@@ -44,19 +44,43 @@ impl CatalogConfig {
     /// 纯函数校验与代码生成入口，返回 `(generated_rust_source, loaded_toml_files)`。
     pub fn generate_code(&self) -> Result<(String, Vec<PathBuf>), CodegenError> {
         let mut errors = Vec::new();
+        if let Err(msg) = parser::validate_struct_name(&self.struct_name) {
+            errors.push(msg);
+        }
+        if let Err(msg) = parser::validate_crate_path(&self.crate_path) {
+            errors.push(msg);
+        }
+        if let Err(msg) = parser::validate_locale_tag(&self.base_locale) {
+            errors.push(msg);
+        }
+        if !errors.is_empty() {
+            return Err(CodegenError { errors });
+        }
+
         let mut loaded = Vec::new();
         let mut files = Vec::new();
+        let mut seen_tags = std::collections::BTreeSet::new();
 
         for tag in &self.required_locales {
+            if let Err(msg) = parser::validate_locale_tag(tag) {
+                errors.push(msg);
+                continue;
+            }
+            let norm = parser::normalize_tag(tag);
+            if !seen_tags.insert(norm) {
+                errors.push(format!(
+                    "[config_error] duplicate locale tag '{tag}' in required_locales"
+                ));
+                continue;
+            }
             if let Some(loc) = parser::load_locale(&self.locales_dir, tag, &mut errors) {
                 files.extend(loc.files.iter().cloned());
                 loaded.push(loc);
             }
         }
 
-        if !loaded.iter().any(|l| l.tag == self.base_locale)
-            && !self.required_locales.contains(&self.base_locale)
-        {
+        let base_norm = parser::normalize_tag(&self.base_locale);
+        if !loaded.iter().any(|l| l.tag == self.base_locale) && !seen_tags.contains(&base_norm) {
             if let Some(base_loc) =
                 parser::load_locale(&self.locales_dir, &self.base_locale, &mut errors)
             {
@@ -65,7 +89,7 @@ impl CatalogConfig {
             }
         }
 
-        validator::validate_locales(&self.base_locale, &loaded, &mut errors);
+        validator::validate_locales(&self.base_locale, &loaded, self.cow_override, &mut errors);
 
         if !errors.is_empty() {
             return Err(CodegenError { errors });
@@ -82,6 +106,10 @@ impl CatalogConfig {
     /// 若校验失败，向 stderr 输出完整 `[unbound-i18n-codegen ERROR]` 详情并立即退出进程（状态码 1）。
     pub fn generate_to_out_dir(&self, out_file: impl Into<PathBuf>) {
         let out_file = out_file.into();
+        if let Err(msg) = parser::validate_out_file(&out_file) {
+            eprintln!("[unbound-i18n-codegen ERROR]\n{msg}");
+            std::process::exit(1);
+        }
         let out_dir = match std::env::var_os("OUT_DIR") {
             Some(dir) => PathBuf::from(dir),
             None => {
@@ -356,5 +384,121 @@ many = "{count} 个文件"
             .expect("localized_text mode");
         assert!(lt_code.contains("pub fn ok() -> ::unbound_i18n::LocalizedText"));
         assert!(lt_code.contains(".with_translation(\"zh-CN\", \"确定\")"));
+    }
+
+    #[test]
+    fn rejects_path_traversal_in_locale_tags_and_out_file() {
+        let dir = TempDir::new("path_traversal");
+        dir.write("en-US.toml", "ok = \"OK\"\n");
+
+        for bad_tag in [
+            "../secret",
+            "..\\secret",
+            "/etc/passwd",
+            "en/US",
+            "en..US",
+            "",
+        ] {
+            let err = CatalogConfig::new("S", &dir.0)
+                .required_locales([bad_tag])
+                .generate_code()
+                .expect_err("path traversal tag must fail");
+            assert!(
+                err.to_string().contains("[config_error]"),
+                "expected config_error for {bad_tag:?}, got {err}"
+            );
+        }
+
+        for bad_out in [
+            "",
+            "../escape.rs",
+            "sub/../../escape.rs",
+            "/abs/path.rs",
+            ".",
+        ] {
+            assert!(
+                parser::validate_out_file(std::path::Path::new(bad_out)).is_err(),
+                "out_file {bad_out:?} must be rejected"
+            );
+        }
+        assert!(parser::validate_out_file(std::path::Path::new("i18n_generated.rs")).is_ok());
+        assert!(parser::validate_out_file(std::path::Path::new("sub/i18n_generated.rs")).is_ok());
+    }
+
+    #[test]
+    fn rejects_code_injection_in_struct_name_and_crate_path() {
+        let dir = TempDir::new("code_injection");
+        dir.write("en-US.toml", "ok = \"OK\"\n");
+
+        for bad_name in ["", "Foo {}", "123Bad", "fn", "Self", "_"] {
+            let err = CatalogConfig::new(bad_name, &dir.0)
+                .required_locales(["en-US"])
+                .generate_code()
+                .expect_err("malicious struct_name must fail");
+            assert!(err.to_string().contains("[config_error]"));
+        }
+
+        for bad_path in ["", "::", "::foo; fn evil(){}", "foo::123", "foo::fn"] {
+            let err = CatalogConfig::new("SafeStrings", &dir.0)
+                .crate_path(bad_path)
+                .required_locales(["en-US"])
+                .generate_code()
+                .expect_err("malicious crate_path must fail");
+            assert!(err.to_string().contains("[config_error]"));
+        }
+    }
+
+    #[test]
+    fn rejects_empty_overlong_keyword_colliding_keys_and_reserved_placeholders() {
+        let dir = TempDir::new("bad_keys");
+        let overlong = "a".repeat(parser::MAX_KEY_LEN + 1);
+        dir.write(
+            "en-US.toml",
+            &format!(
+                "\"\" = \"empty\"\n\"{overlong}\" = \"long\"\ntype = \"kw\"\n__locale_idx = \"reserved\"\n\"a-b\" = \"dash\"\n\"a_b\" = \"under\"\n"
+            ),
+        );
+        let err = CatalogConfig::new("SafeStrings", &dir.0)
+            .required_locales(["en-US"])
+            .generate_code()
+            .expect_err("invalid keys must fail");
+        let msg = err.to_string();
+        assert!(msg.contains("[invalid_key]"));
+        assert!(msg.contains("collide on Rust identifier 'a_b'"));
+
+        let ph_dir = TempDir::new("bad_placeholders");
+        ph_dir.write(
+            "en-US.toml",
+            "a = \"hello {type}\"\nb = \"hello {__out}\"\n",
+        );
+        let err = CatalogConfig::new("SafeStrings", &ph_dir.0)
+            .required_locales(["en-US"])
+            .generate_code()
+            .expect_err("reserved placeholders must fail");
+        assert!(err.to_string().contains("[rule 6: invalid_placeholder]"));
+    }
+
+    #[test]
+    fn rejects_duplicate_required_locales_and_cow_plural_field_collision() {
+        let dir = TempDir::new("dup_locale");
+        dir.write("en-US.toml", "ok = \"OK\"\n");
+        let err = CatalogConfig::new("SafeStrings", &dir.0)
+            .required_locales(["en-US", "en_us"])
+            .generate_code()
+            .expect_err("duplicate normalized locale must fail");
+        assert!(err.to_string().contains("duplicate locale tag"));
+
+        let cow_dir = TempDir::new("cow_plural_collision");
+        cow_dir.write(
+            "en-US.toml",
+            "item_other = \"plain\"\n[item]\nother = \"{count} items\"\n",
+        );
+        let err = CatalogConfig::new("SafeStrings", &cow_dir.0)
+            .required_locales(["en-US"])
+            .cow_override(true)
+            .generate_code()
+            .expect_err("cow plural field collision must fail");
+        let msg = err.to_string();
+        assert!(msg.contains("duplicate_key") && msg.contains("item_other"));
     }
 }

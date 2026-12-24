@@ -157,8 +157,8 @@ impl WelcomeViewState {
 
     /// 刷新主滚动容器键（按当前步骤派生确定性键）以促使运行时在换步后滚回顶部。
     pub fn reset_scroll_to_top(&mut self) {
-        self.content_scroll.id =
-            const_fnv1a_hash(WELCOME_SCROLL_PERSIST_KEY, self.current_step as u32, 0);
+        let step_salt = u32::try_from(self.current_step).unwrap_or(u32::MAX);
+        self.content_scroll.id = const_fnv1a_hash(WELCOME_SCROLL_PERSIST_KEY, step_salt, 0);
     }
 
     /// 将模型中声明为默认展开的新增分组与向导步骤总数同步到视图状态，保留用户已主动折叠/展开的分组状态并裁剪已移除的分组标识。
@@ -190,10 +190,18 @@ impl WelcomeViewState {
             .chain(model.steps.iter().flat_map(|step| step.sections.iter()))
         {
             if !section.collapsible {
-                self.expanded_sections.insert(section.id.clone());
+                if !self.expanded_sections.contains(section.id.as_str()) {
+                    self.expanded_sections.insert(section.id.clone());
+                }
+                if !self.known_sections.contains(section.id.as_str()) {
+                    self.known_sections.insert(section.id.clone());
+                }
+            } else if !self.known_sections.contains(section.id.as_str()) {
                 self.known_sections.insert(section.id.clone());
-            } else if self.known_sections.insert(section.id.clone()) && section.default_expanded {
-                self.expanded_sections.insert(section.id.clone());
+                if section.default_expanded && !self.expanded_sections.contains(section.id.as_str())
+                {
+                    self.expanded_sections.insert(section.id.clone());
+                }
             }
         }
     }

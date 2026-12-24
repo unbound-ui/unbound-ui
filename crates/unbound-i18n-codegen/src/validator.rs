@@ -1,19 +1,73 @@
 //! 编译期 7 条 error 级硬拦截校验器。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::parser::{CatalogEntry, LoadedLocale};
+use crate::codegen::to_ident;
+use crate::parser::{
+    CatalogEntry, LoadedLocale, MAX_KEY_LEN, is_rust_keyword, is_valid_rust_ident,
+};
 
 const ALLOWED_PLURAL_SUBKEYS: [&str; 3] = ["zero", "one", "other"];
 
 /// 格式化占位符集合以便错误输出清晰可读。
 fn format_set(set: &BTreeSet<String>) -> String {
-    let items: Vec<String> = set.iter().map(|s| format!("\"{s}\"")).collect();
-    format!("{{{}}}", items.join(", "))
+    let mut out = String::with_capacity(set.len() * 12 + 2);
+    out.push('{');
+    for (idx, item) in set.iter().enumerate() {
+        if idx > 0 {
+            out.push_str(", ");
+        }
+        out.push('"');
+        out.push_str(item);
+        out.push('"');
+    }
+    out.push('}');
+    out
+}
+
+/// 校验词条键名长度、字符合法性及映射后的 Rust 标识符安全性。
+fn validate_key_ident(tag: &str, key: &str, errors: &mut Vec<String>) -> Option<String> {
+    if key.is_empty() {
+        errors.push(format!(
+            "[invalid_key] locale '{tag}' contains an empty key"
+        ));
+        return None;
+    }
+    if key.len() > MAX_KEY_LEN {
+        errors.push(format!(
+            "[invalid_key] locale '{tag}' key '{key}' length {} exceeds maximum {MAX_KEY_LEN}",
+            key.len()
+        ));
+        return None;
+    }
+    if key.chars().any(char::is_control) {
+        errors.push(format!(
+            "[invalid_key] locale '{tag}' key {key:?} contains control characters"
+        ));
+        return None;
+    }
+    let ident = to_ident(key);
+    if ident.is_empty()
+        || ident.bytes().all(|b| b == b'_')
+        || ident == "__locale_idx"
+        || is_rust_keyword(&ident)
+        || !is_valid_rust_ident(&ident)
+    {
+        errors.push(format!(
+            "[invalid_key] locale '{tag}' key '{key}' maps to invalid or reserved Rust identifier '{ident}'"
+        ));
+        return None;
+    }
+    Some(ident)
 }
 
 /// 校验所有已加载语种相对于基准语种 `base_tag` 的完整性、非空性、占位符与复数契约。
-pub(crate) fn validate_locales(base_tag: &str, locales: &[LoadedLocale], errors: &mut Vec<String>) {
+pub(crate) fn validate_locales(
+    base_tag: &str,
+    locales: &[LoadedLocale],
+    cow_override: bool,
+    errors: &mut Vec<String>,
+) {
     let Some(base) = locales.iter().find(|l| l.tag == base_tag) else {
         if !errors
             .iter()
@@ -26,8 +80,28 @@ pub(crate) fn validate_locales(base_tag: &str, locales: &[LoadedLocale], errors:
         return;
     };
 
-    // 先校验基准语种自身的空值与复数子键契约。
+    // 先校验基准语种自身的键名合法性、标识符唯一性、空值与复数子键契约。
+    let mut seen_idents: BTreeMap<String, &str> = BTreeMap::new();
     for (key, entry) in &base.entries {
+        if let Some(ident) = validate_key_ident(&base.tag, key, errors) {
+            if let Some(prev_key) = seen_idents.insert(ident.clone(), key.as_str()) {
+                errors.push(format!(
+                    "[rule 2: duplicate_key] locale '{}' keys '{prev_key}' and '{key}' collide on Rust identifier '{ident}'",
+                    base.tag
+                ));
+            }
+            if cow_override && matches!(entry, CatalogEntry::Plural(_)) {
+                for suffix in ["_zero", "_one", "_other"] {
+                    let expanded = format!("{ident}{suffix}");
+                    if let Some(prev_key) = seen_idents.insert(expanded.clone(), key.as_str()) {
+                        errors.push(format!(
+                            "[rule 2: duplicate_key] locale '{}' plural key '{key}' field '{expanded}' collides with key '{prev_key}'",
+                            base.tag
+                        ));
+                    }
+                }
+            }
+        }
         match entry {
             CatalogEntry::Plain(tpl) => {
                 if tpl.raw.trim().is_empty() {

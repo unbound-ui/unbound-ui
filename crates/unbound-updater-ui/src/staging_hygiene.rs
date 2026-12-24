@@ -398,9 +398,22 @@ impl StagedMeta {
         Ok(meta)
     }
 
+    /// `staged-meta.json` 允许的最大字节数（2 MiB，防止恶意或损坏超大文件触发 OOM）。
+    const MAX_STAGED_META_BYTES: usize = 2 * 1024 * 1024;
+
     /// 以 fail-closed 策略读取并严格校验 `updates/staged-meta.json`。
     pub fn load_strict(updates_dir: &Path) -> Result<Self, String> {
         let path = Self::file_path(updates_dir);
+        let meta = fs::metadata(&path)
+            .map_err(|err| format!("failed to stat staged metadata `{}`: {err}", path.display()))?;
+        if meta.len() > Self::MAX_STAGED_META_BYTES as u64 {
+            return Err(format!(
+                "staged metadata `{}` size {} exceeds maximum allowed {} bytes",
+                path.display(),
+                meta.len(),
+                Self::MAX_STAGED_META_BYTES
+            ));
+        }
         let raw = fs::read_to_string(&path)
             .map_err(|err| format!("failed to read staged metadata `{}`: {err}", path.display()))?;
         Self::from_json_str(&raw)
@@ -419,10 +432,12 @@ impl StagedMeta {
     /// 序列化为确定性、2 空格缩进的 JSON 文本。
     #[must_use]
     pub fn to_json_pretty(&self) -> String {
-        let mut out = String::new();
-        out.push_str("{\n");
-        out.push_str("  \"schema_version\": ");
-        out.push_str(&self.schema_version.to_string());
+        use std::fmt::Write as _;
+
+        let mut out = String::with_capacity(
+            128 + self.channel.len() + self.target_version.len() + self.file_sizes.len() * 48,
+        );
+        let _ = write!(out, "{{\n  \"schema_version\": {}", self.schema_version);
         out.push_str(",\n  \"channel\": ");
         push_json_string(&mut out, &self.channel);
         out.push_str(",\n  \"target_version\": ");
@@ -433,8 +448,7 @@ impl StagedMeta {
             for (idx, (rel_path, size)) in self.file_sizes.iter().enumerate() {
                 out.push_str("    ");
                 push_json_string(&mut out, rel_path);
-                out.push_str(": ");
-                out.push_str(&size.to_string());
+                let _ = write!(out, ": {size}");
                 if idx + 1 < self.file_sizes.len() {
                     out.push(',');
                 }
@@ -448,6 +462,13 @@ impl StagedMeta {
 
     /// 严格解析 `staged-meta.json` 文本（fail-closed：拒绝未知类型、缺失必填字段、不支持的版本或尾部垃圾）。
     pub fn from_json_str(raw: &str) -> Result<Self, String> {
+        if raw.len() > Self::MAX_STAGED_META_BYTES {
+            return Err(format!(
+                "staged-meta JSON length {} exceeds maximum allowed {} bytes",
+                raw.len(),
+                Self::MAX_STAGED_META_BYTES
+            ));
+        }
         let mut parser = JsonParser::new(raw.as_bytes());
         let meta = parser.parse_staged_meta()?;
         parser.skip_ws();
@@ -1263,9 +1284,10 @@ impl<'a> JsonParser<'a> {
             let key = self.parse_string()?;
             self.expect_byte(b':')?;
             let val = self.parse_u64()?;
-            if map.insert(key.clone(), val).is_some() {
+            if map.contains_key(&key) {
                 return Err(format!("duplicate key `{key}` in `file_sizes`"));
             }
+            map.insert(key, val);
             self.skip_ws();
             match self.bump() {
                 Some(b',') => continue,
