@@ -2540,7 +2540,12 @@ pub fn apply_event(
             view_state.active_modal = None;
         }
         SettingsEvent::ShortcutsImportJsonRequested(json) => {
-            if let Err(err) = serde_json::from_str::<Value>(json) {
+            const MAX_SHORTCUTS_IMPORT_JSON_BYTES: usize = 256 * 1024;
+            if json.len() > MAX_SHORTCUTS_IMPORT_JSON_BYTES {
+                view_state.shortcuts_import_error = Some(format!(
+                    "Shortcuts JSON exceeds maximum size of {MAX_SHORTCUTS_IMPORT_JSON_BYTES} bytes"
+                ));
+            } else if let Err(err) = serde_json::from_str::<Value>(json) {
                 view_state.shortcuts_import_error = Some(err.to_string());
             } else {
                 view_state.shortcuts_import_error = None;

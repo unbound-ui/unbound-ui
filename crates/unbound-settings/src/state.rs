@@ -801,7 +801,7 @@ fn split_http_url(raw: &str) -> Option<(&str, &str, &str, &str)> {
         let r = trimmed.strip_prefix("http://")?;
         ("http", r)
     };
-    if trimmed.chars().any(char::is_whitespace) {
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return None;
     }
     let (authority, path_and_query) = match rest.find(['/', '?', '#']) {

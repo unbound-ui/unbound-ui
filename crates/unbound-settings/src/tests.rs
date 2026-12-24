@@ -12035,3 +12035,38 @@ fn navigation_guard_save_and_leave_persists_network_draft_and_clears_dirty() {
         SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance)
     );
 }
+
+#[test]
+fn expand_path_template_rejects_control_characters_in_url() {
+    assert!(
+        crate::state::expand_path_template(
+            "https://mirror.example/{url}",
+            "https://origin.example/a\x00b"
+        )
+        .is_err()
+    );
+    assert!(
+        crate::state::expand_path_template(
+            "https://mirror.example/{url}",
+            "https://origin.example/a\x1bb"
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn shortcuts_import_json_rejects_oversized_payload() {
+    let mut store = SettingsStore::new();
+    let mut view_state = SettingsViewState::default();
+    let oversized = " ".repeat(256 * 1024 + 1);
+    apply_event(
+        &mut store,
+        &mut view_state,
+        &SettingsEvent::ShortcutsImportJsonRequested(oversized),
+    );
+    let err = view_state
+        .shortcuts_import_error
+        .as_deref()
+        .expect("oversized shortcuts JSON must produce an error");
+    assert!(err.contains("maximum size"), "unexpected error: {err}");
+}
