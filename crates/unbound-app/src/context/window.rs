@@ -373,6 +373,7 @@ impl AppContext {
             resolved_date_time_format,
             cjk_family: None,
             ui_font_family: None,
+            cjk_font_family: None,
             mono_font_family: None,
             font_scale: 1.0,
             focused_id: None,
@@ -1596,6 +1597,30 @@ impl AppContext {
                 Some(trimmed.to_owned())
             }
         });
+    }
+
+    /// 返回当前设置的全局东亚/中文字体族覆盖（`None` 表示跟随语言默认 CJK 字体）。
+    #[must_use]
+    pub fn cjk_font_family(&self) -> Option<&str> {
+        self.cjk_font_family.as_deref()
+    }
+
+    /// 设置全局东亚/中文字体族覆盖（空白字符串视为恢复语言默认）。
+    pub fn set_cjk_font_family(&mut self, family: Option<String>) {
+        self.cjk_font_family = family.and_then(|s| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        });
+    }
+
+    /// 返回当前生效的东亚字体族（用户显式覆盖优先，否则回退至界面语言绑定的 `cjk_family`）。
+    #[must_use]
+    pub fn effective_cjk_family(&self) -> Option<&str> {
+        self.cjk_font_family.as_deref().or(self.cjk_family)
     }
 
     /// 返回当前设置的全局等宽字体族覆盖（`None` 表示使用平台默认等宽字体）。

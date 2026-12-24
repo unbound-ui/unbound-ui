@@ -364,6 +364,13 @@ impl SettingsActionDecoder {
             }
         }
         if registry
+            .module_contains_builtin(&view_state.active_module, BuiltinSettingsModule::Display)
+            && let Some(query) = ctx.text_input_value(SETTINGS_FONT_SEARCH_INPUT_KEY)
+            && view_state.font_search_input != query
+        {
+            view_state.font_search_input = query;
+        }
+        if registry
             .module_contains_builtin(&view_state.active_module, BuiltinSettingsModule::Shortcuts)
             && let Some(query) = ctx.text_input_value(SETTINGS_SHORTCUTS_SEARCH_INPUT_KEY)
             && view_state.shortcuts_search_input != query

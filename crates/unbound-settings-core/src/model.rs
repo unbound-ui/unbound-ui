@@ -647,6 +647,9 @@ pub struct DisplaySection {
     pub ui_scale: f32,
     /// 界面主字体家族名称（空字符串表示系统默认）。
     pub ui_font: String,
+    /// 东亚/中文字体家族名称（空字符串表示跟随界面语言自动选定）。
+    #[serde(default)]
+    pub cjk_font: String,
     /// 等宽字体家族名称（空字符串表示系统默认）。
     pub mono_font: String,
     /// 文字字号缩放倍率（`0.75..=2.0`）。
@@ -661,6 +664,7 @@ impl Default for DisplaySection {
         Self {
             ui_scale: 1.0,
             ui_font: String::new(),
+            cjk_font: String::new(),
             mono_font: String::new(),
             font_scale: 1.0,
             frame_pacing: serde_json::Value::Null,

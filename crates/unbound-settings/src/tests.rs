@@ -504,6 +504,7 @@ fn settings_state_round_trips_json_across_all_accent_modes() {
         &mut vs,
         &SettingsEvent::FontChanged(FontSettings {
             ui_font_family: Some("Segoe UI Variable".to_owned()),
+            cjk_font_family: Some("Microsoft YaHei UI".to_owned()),
             mono_font_family: Some("Cascadia Code".to_owned()),
             font_scale: 1.1,
         }),

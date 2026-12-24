@@ -3046,6 +3046,11 @@ pub fn store_font_settings(store: &SettingsStore) -> FontSettings {
         } else {
             Some(d.ui_font.clone())
         },
+        cjk_font_family: if d.cjk_font.is_empty() {
+            None
+        } else {
+            Some(d.cjk_font.clone())
+        },
         mono_font_family: if d.mono_font.is_empty() {
             None
         } else {
@@ -3059,6 +3064,7 @@ pub fn store_font_settings(store: &SettingsStore) -> FontSettings {
 pub fn store_set_font_settings(store: &mut SettingsStore, font: &FontSettings) {
     let _ = store.update_builtin(BuiltinModuleId::Display, |b| {
         b.display.ui_font = font.ui_font_family.clone().unwrap_or_default();
+        b.display.cjk_font = font.cjk_font_family.clone().unwrap_or_default();
         b.display.mono_font = font.mono_font_family.clone().unwrap_or_default();
         b.display.font_scale = font.font_scale;
     });

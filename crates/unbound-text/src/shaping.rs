@@ -19,7 +19,10 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
 use crate::settings::{InvalidationTier, LineBreakMode, TextRenderSettings};
-use crate::shared_font_db::{FontSyncOutcome, SharedFontDb, configure_default_families};
+use crate::shared_font_db::{
+    FontSyncOutcome, SharedFontDb, SystemFontFamily, configure_default_families,
+    enumerate_font_families, face_supports_cjk,
+};
 
 /// 将所有影响塑形的属性打包为单一可比较的值。
 #[derive(Clone, Debug, PartialEq)]
@@ -1050,7 +1053,7 @@ pub struct TextEngine {
     ///
     /// 见 [`east_asian_family`]：Windows 的 CJK 界面字体与拉丁界面字体是两套，
     /// 必须显式绑定，否则塑形器的回退会挑到日文或楷体字库。
-    cjk_family_override: Option<&'static str>,
+    cjk_family_override: Option<String>,
     /// 平台符号字体解析策略（默认 [`SymbolFontPolicy::Auto`]）。
     symbol_font_policy: SymbolFontPolicy,
 }
@@ -1571,14 +1574,70 @@ impl TextEngine {
         !self.font_family_available(family)
     }
 
-    /// 东亚文本期望的首选系统 CJK 字体族是否在当前核心字体集合中缺失。
-    fn east_asian_fallback_missing(&self, text: &str, style: &TextStyle) -> bool {
-        if style.family.is_some() || !text.chars().any(is_east_asian_char) {
+    /// 判断给定字体族在当前字体库中是否已加载满足请求字重分桶的字体面。
+    ///
+    /// 用于避免冷启仅加载常规体（400）时把 `SemiBold(600)`/`Bold(700)` 误判为「已就绪」，
+    /// 从而在后台全量扫描补齐粗体/细体后自动触发失效重排。
+    fn family_has_weight_bucket(&self, family: &str, requested_weight: u16) -> bool {
+        let mut has_any = false;
+        let mut has_bold = false;
+        let mut has_light = false;
+        for face in self.font_system.db().faces() {
+            if face
+                .families
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(family))
+            {
+                has_any = true;
+                if face.weight.0 >= 600 {
+                    has_bold = true;
+                }
+                if face.weight.0 <= 350 {
+                    has_light = true;
+                }
+            }
+        }
+        if !has_any {
             return false;
         }
-        if let Some(override_family) = self.cjk_family_override {
-            if !self.font_family_available(override_family) {
+        if requested_weight >= 600 {
+            has_bold
+        } else if requested_weight <= 300 {
+            has_light
+        } else {
+            true
+        }
+    }
+
+    /// 判断给定字体族在当前字体库中是否具备东亚（CJK）字形支持能力。
+    fn family_supports_cjk(&self, family: &str) -> bool {
+        self.font_system.db().faces().any(|face| {
+            face.families
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(family))
+                && face_supports_cjk(face)
+        })
+    }
+
+    /// 东亚文本期望的首选系统 CJK 字体族（或对应字重面）是否在当前核心字体集合中缺失。
+    fn east_asian_fallback_missing(&self, text: &str, style: &TextStyle) -> bool {
+        if !text.chars().any(is_east_asian_char) {
+            return false;
+        }
+        if let Some(override_family) = self.cjk_family_override.as_deref() {
+            if !self.font_family_available(override_family)
+                || !self.family_has_weight_bucket(override_family, style.weight)
+            {
                 return true;
+            }
+        }
+        if let Some(explicit) = style.family.as_deref() {
+            if !explicit.is_empty()
+                && !explicit.eq_ignore_ascii_case("monospace")
+                && self.cjk_family_override.is_none()
+                && self.family_supports_cjk(explicit)
+            {
+                return !self.family_has_weight_bucket(explicit, style.weight);
             }
         }
         let mut has_kana = false;
@@ -1607,19 +1666,18 @@ impl TextEngine {
             NOTO_SANS_CJK_SC
         };
         !self.font_family_available(preferred)
+            || !self.family_has_weight_bucket(preferred, style.weight)
     }
 
     /// 显式指定东亚文字使用的系统字体族。
     ///
-    /// 界面语言切换时必须调用：中文界面用 `Microsoft YaHei UI`，
-    /// 日文界面用 `Yu Gothic UI`，韩文界面用 `Malgun Gothic`——
-    /// 三者的汉字字形并不相同（简繁日韩各有专属写法），
-    /// 用错字体族会让日文界面出现简体字。
-    ///
+    /// 界面语言切换或用户在设置中选定中文字体时调用；
     /// 传入 `None` 恢复为「按文本内容自动判定」。
-    pub fn set_east_asian_family(&mut self, family: Option<&'static str>) {
-        if self.cjk_family_override != family {
-            self.cjk_family_override = family;
+    pub fn set_east_asian_family(&mut self, family: Option<&str>) {
+        let normalized = family.map(str::trim).filter(|s| !s.is_empty());
+        if self.cjk_family_override.as_deref() != normalized {
+            self.cjk_family_override = normalized.map(str::to_owned);
+            self.font_revision = self.font_revision.wrapping_add(1);
             self.clear_caches();
         }
     }
@@ -1627,8 +1685,20 @@ impl TextEngine {
     /// 指定东亚文字使用的系统字体族（`None` 表示自动判定）。
     ///
     /// 见 [`Self::set_east_asian_family`]。
-    pub fn set_cjk_family(&mut self, family: Option<&'static str>) {
+    pub fn set_cjk_family(&mut self, family: Option<&str>) {
         self.set_east_asian_family(family);
+    }
+
+    /// 返回当前显式覆写的东亚字体族名称（`None` 表示自动判定）。
+    #[must_use]
+    pub fn cjk_family(&self) -> Option<&str> {
+        self.cjk_family_override.as_deref()
+    }
+
+    /// 枚举当前引擎字体库中可用的系统字体族列表（按 `locale` 本地化展示名）。
+    #[must_use]
+    pub fn list_system_font_families(&self, locale: &str) -> Vec<SystemFontFamily> {
+        enumerate_font_families(self.font_system.db(), locale)
     }
 
     /// 返回当前生效的符号字体解析策略。
@@ -1869,33 +1939,48 @@ impl TextEngine {
         }
     }
 
+    /// 统一解析指定文本与样式下东亚分段应当绑定的 CJK 字体族（供普通文本与富文本共用）。
+    ///
+    /// 规则：
+    /// - 文本不含东亚字符时返回 `None`；
+    /// - 样式显式指定了自带 CJK 能力的一体化字体且未单独覆写 `cjk_family_override` 时返回 `None`（直出主字体，保护一体化字距）；
+    /// - 其余情况（默认字体、`monospace`、纯拉丁自定义字体或显式指定了 `cjk_family_override`）一律解析为
+    ///   `cjk_family_override`（若系统可用）或按文本内容自动判定的系统 CJK 字体族。
+    fn resolve_east_asian_family<'a>(&'a self, text: &str, style: &TextStyle) -> Option<&'a str> {
+        if !text.chars().any(is_east_asian_char) {
+            return None;
+        }
+        if let Some(explicit) = style.family.as_deref() {
+            let trimmed = explicit.trim();
+            if !trimmed.is_empty()
+                && !trimmed.eq_ignore_ascii_case("monospace")
+                && self.cjk_family_override.is_none()
+                && self.family_supports_cjk(trimmed)
+            {
+                return None;
+            }
+        }
+        if let Some(override_family) = self.cjk_family_override.as_deref() {
+            if self.font_family_available(override_family) {
+                return Some(override_family);
+            }
+        }
+        east_asian_family(text, |family| self.font_family_available(family))
+    }
+
     fn prepare_buffer(&mut self, text: &str, style: &TextStyle) {
         let metrics = self.effective_metrics(style);
         self.ensure_buffer(metrics);
-        // 先构建 `Attrs`：它只借用 `style` 而非 `self`，因此下方对缓冲区的可变借用无歧义。
-        //
+        // 先构建 `Attrs` 与东亚字体族：均只借用不可变数据，随后再可变借用复用缓冲区。
         let attrs = self.attrs(style);
-        // 东亚文字单独绑定系统 CJK 字体。调用方显式指定字体族时不做接管——
-        // 那是刻意的排版选择，框架不应覆盖。
-        let east_asian = if style.family.is_some() {
-            None
-        } else {
-            let auto = || east_asian_family(text, |family| self.font_family_available(family));
-            match self.cjk_family_override {
-                // 显式指定的字体族在系统上缺失时仍要退回自动判定，
-                // 否则整段东亚文字会失去 CJK 绑定、落回塑形器的任意回退。
-                Some(family) => self
-                    .font_family_available(family)
-                    .then_some(family)
-                    .or_else(auto),
-                None => auto(),
-            }
-        };
+        let east_asian = self
+            .resolve_east_asian_family(text, style)
+            .map(str::to_owned);
         let buffer = self.buffer.as_mut().expect("buffer just created");
         // 复用缓冲区可能由折行路径设置过宽度限制，此处显式复位为无宽度限制的默认状态。
         buffer.set_wrap(cosmic_text::Wrap::Word);
         buffer.set_size(None, None);
-        match east_asian {
+        match east_asian.as_deref() {
             Some(family) => {
                 // 按「东亚 / 非东亚」把文本切成连续片段，每段单独给出字体族。
                 // 同一段内不做更细的切分：中文标点与全角符号必须与相邻汉字同族，
@@ -2479,41 +2564,69 @@ impl TextEngine {
         }
         self.stats.shape_misses += 1;
 
-        // 先构建 `Attrs` 文本段，再借用字体系统：文本段仅借用 spans，绝不借用 `self`。
-        // 当单个 span 的字号或行高偏离 `base` 时显式写入 `Attrs::metrics`，确保富文本混排字号真实生效。
+        // 先收集逻辑文本段及其对应的东亚绑定族名，再构建借用它们的 `Attrs` 列表，
+        // 确保富文本路径与普通文本路径 100% 共用同一套东亚分段与 CJK 字体绑定规则。
         let metrics = self.effective_metrics(base);
-        let mut runs: Vec<(&str, Attrs<'_>)> = Vec::new();
+        let mut raw_runs: Vec<(&str, &TextStyle, Option<Metrics>, Option<String>)> = Vec::new();
         let mut cursor = 0usize;
         for span in spans {
             let start = span.range.start.min(text.len());
             let end = span.range.end.min(text.len());
             if start > cursor {
                 if let Some(gap) = text.get(cursor..start) {
-                    runs.push((gap, self.attrs(base)));
+                    let ea = self.resolve_east_asian_family(gap, base).map(str::to_owned);
+                    raw_runs.push((gap, base, None, ea));
                 }
             }
             if end > start {
                 if let Some(slice) = text.get(start..end) {
                     let span_metrics = self.effective_metrics(&span.style);
-                    let span_attrs = if (span_metrics.font_size - metrics.font_size).abs() > 1e-3
+                    let custom_metrics = if (span_metrics.font_size - metrics.font_size).abs()
+                        > 1e-3
                         || (span_metrics.line_height - metrics.line_height).abs() > 1e-3
                     {
-                        self.attrs(&span.style).metrics(span_metrics)
+                        Some(span_metrics)
                     } else {
-                        self.attrs(&span.style)
+                        None
                     };
-                    runs.push((slice, span_attrs));
+                    let ea = self
+                        .resolve_east_asian_family(slice, &span.style)
+                        .map(str::to_owned);
+                    raw_runs.push((slice, &span.style, custom_metrics, ea));
                 }
             }
             cursor = end.max(cursor);
         }
         if cursor < text.len() {
             if let Some(gap) = text.get(cursor..) {
-                runs.push((gap, self.attrs(base)));
+                let ea = self.resolve_east_asian_family(gap, base).map(str::to_owned);
+                raw_runs.push((gap, base, None, ea));
             }
         }
-        if runs.is_empty() {
-            runs.push((text, self.attrs(base)));
+        if raw_runs.is_empty() {
+            let ea = self
+                .resolve_east_asian_family(text, base)
+                .map(str::to_owned);
+            raw_runs.push((text, base, None, ea));
+        }
+        let mut runs: Vec<(&str, Attrs<'_>)> = Vec::with_capacity(raw_runs.len());
+        for (slice, run_style, custom_metrics, east_asian) in &raw_runs {
+            let mut base_attrs = self.attrs(run_style);
+            if let Some(m) = *custom_metrics {
+                base_attrs = base_attrs.metrics(m);
+            }
+            if let Some(cjk_family) = east_asian.as_deref() {
+                for (segment, is_ea) in split_east_asian(slice) {
+                    let seg_attrs = if is_ea {
+                        base_attrs.clone().family(Family::Name(cjk_family))
+                    } else {
+                        base_attrs.clone()
+                    };
+                    runs.push((segment, seg_attrs));
+                }
+            } else {
+                runs.push((*slice, base_attrs));
+            }
         }
         let default = self.attrs(base);
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
@@ -2538,9 +2651,15 @@ impl TextEngine {
         if self.is_core_only()
             && (shaped.has_missing_glyphs()
                 || self.style_requests_unavailable_family(base)
-                || spans
-                    .iter()
-                    .any(|span| self.style_requests_unavailable_family(&span.style)))
+                || self.east_asian_fallback_missing(text, base)
+                || spans.iter().any(|span| {
+                    self.style_requests_unavailable_family(&span.style)
+                        || text
+                            .get(span.range.start.min(text.len())..span.range.end.min(text.len()))
+                            .is_some_and(|slice| {
+                                self.east_asian_fallback_missing(slice, &span.style)
+                            })
+                }))
         {
             self.fallback_shape_keys.insert(key);
         }
@@ -3587,5 +3706,80 @@ mod tests {
         let via_global = TextEngine::with_cache_budget(target_budget);
         assert_eq!(via_global.cache_budget_bytes(), target_budget);
         assert_eq!(via_global.stats().budget_bytes, target_budget);
+    }
+
+    #[test]
+    fn set_cjk_family_bumps_revision_clears_cache_and_binds_in_shape_rich() {
+        let mut e = engine();
+        let rev_before = e.font_revision;
+        let style = TextStyle::sized(14.0);
+        let _ = e.shape("Warmup", &style);
+        assert!(e.cache_resident_bytes() > 0);
+
+        // 动态设置 CJK 字体族应立即递增版本并清空缓存。
+        e.set_cjk_family(Some("Noto Sans CJK SC"));
+        assert_eq!(e.cjk_family(), Some("Noto Sans CJK SC"));
+        assert!(e.font_revision > rev_before);
+        assert_eq!(e.cache_resident_bytes(), 0);
+
+        // 富文本混合样式（加粗标题 + 等宽 + 常规中文）必须复用统一东亚拆段链路。
+        let text = "\u{5B89}\u{88C5}\u{9009}\u{9879} (\u{5FC5}\u{9009}, 45.5 MB)"; // lang-ok
+        let split_at = "\u{5B89}\u{88C5}\u{9009}\u{9879}".len(); // lang-ok
+        let spans = [
+            TextSpan::new(
+                0..split_at,
+                TextStyle {
+                    font_size: 14.0,
+                    weight: 600,
+                    ..TextStyle::default()
+                },
+                SpanColor::Rgba([255, 255, 255, 255]),
+            ),
+            TextSpan::new(
+                split_at..text.len(),
+                TextStyle {
+                    font_size: 14.0,
+                    family: Some("monospace".into()),
+                    ..TextStyle::default()
+                },
+                SpanColor::Rgba([200, 200, 200, 255]),
+            ),
+        ];
+        let shaped = e.shape_rich(text, &style, &spans, None);
+        assert!(shaped.width > 0.0);
+        assert!(!shaped.glyphs.is_empty());
+
+        // 清除自定义 CJK 字体族后恢复为 None。
+        e.set_cjk_family(None);
+        assert_eq!(e.cjk_family(), None);
+    }
+
+    #[test]
+    fn resolve_east_asian_family_preserves_cjk_fallback_for_latin_and_mono_families() {
+        let mut e = engine();
+        let installed = e
+            .list_system_font_families("en-US")
+            .into_iter()
+            .next()
+            .expect("system must expose at least one font family")
+            .family;
+        e.set_cjk_family(Some(&installed));
+        let sample = "\u{5B89}\u{88C5}\u{9009}\u{9879}"; // lang-ok
+        let mono_style = TextStyle {
+            font_size: 14.0,
+            family: Some("DejaVu Sans Mono".into()),
+            ..TextStyle::default()
+        };
+        assert_eq!(
+            e.resolve_east_asian_family(sample, &mono_style),
+            Some(installed.as_str())
+        );
+
+        // 未安装的自选字体族应平滑回退，绝不返回不存在的字体名。
+        e.set_cjk_family(Some("NonExistentFontFamilyXYZ_404"));
+        assert_ne!(
+            e.resolve_east_asian_family(sample, &mono_style),
+            Some("NonExistentFontFamilyXYZ_404")
+        );
     }
 }

@@ -534,6 +534,7 @@ fn all_builtin_typed_setters_round_trip_cleanly() {
 
     let font = FontSettings {
         ui_font_family: Some("Inter".to_owned()),
+        cjk_font_family: Some("Microsoft YaHei UI".to_owned()),
         mono_font_family: Some("JetBrains Mono".to_owned()),
         font_scale: 1.1,
     };

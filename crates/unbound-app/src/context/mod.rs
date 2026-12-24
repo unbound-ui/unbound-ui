@@ -218,6 +218,8 @@ pub struct AppContext {
     pub cjk_family: Option<&'static str>,
     /// 可选全局界面字体族覆盖（`None` 表示使用平台默认无衬线界面字体）。
     pub ui_font_family: Option<String>,
+    /// 可选全局东亚/中文字体族覆盖（`None` 表示回退至 `cjk_family` 或按文本自动判定）。
+    pub cjk_font_family: Option<String>,
     /// 可选全局等宽字体族覆盖（`None` 表示使用平台默认等宽字体）。
     pub mono_font_family: Option<String>,
     /// 全局文字字号缩放因子（默认 `1.0`，范围 `0.75..=2.0`）。

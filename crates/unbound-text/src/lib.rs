@@ -80,7 +80,8 @@ pub use shaping::{
     WrappedText, cjk_family_for_locale,
 };
 pub use shared_font_db::{
-    FontLoadState, FontSyncOutcome, SharedFontDb, SharedFontStats, global_shared_font_db,
+    FontLoadState, FontSyncOutcome, SharedFontDb, SharedFontStats, SystemFontFamily,
+    enumerate_font_families, global_shared_font_db, global_system_font_families,
     on_full_fonts_ready, shared_font_stats, trigger_background_font_scan,
 };
 pub use utf8::{
