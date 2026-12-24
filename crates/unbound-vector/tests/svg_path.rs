@@ -78,3 +78,37 @@ fn svg_path_cache_clamps_zero_capacity_and_stays_bounded() {
     assert!(!bounded.contains("M 0 0 L 0 1", 0.25));
     assert!(bounded.contains(&format!("M 0 0 L {} 1", total - 1), 0.25));
 }
+
+#[test]
+fn rejects_non_finite_numbers_and_relative_overflow() {
+    assert!(parse_svg_path("M 0 0 L 1e50 0", 0.25).is_err());
+    assert!(parse_svg_path("M 3e38 0 l 3e38 0", 0.25).is_err());
+}
+
+#[test]
+fn enforces_segment_count_cap_against_dos() {
+    let mut d = String::from("M 0 0");
+    for _ in 0..70_000 {
+        d.push_str(" l 1 0");
+    }
+    assert!(parse_svg_path(&d, 0.25).is_err());
+}
+
+#[test]
+fn handles_huge_arc_radii_and_non_finite_tolerance_safely() {
+    let arc = parse_svg_path("M 0 0 A 1e30 1e30 0 0 1 10 10", 0.25)
+        .expect("huge arc radii should degrade cleanly without NaN");
+    assert!(!arc.segments.is_empty());
+    for seg in &arc.segments {
+        assert!(seg.p0.x.is_finite() && seg.p0.y.is_finite());
+        assert!(seg.p1.x.is_finite() && seg.p1.y.is_finite());
+        assert!(seg.p2.x.is_finite() && seg.p2.y.is_finite());
+    }
+
+    let cubic = parse_svg_path("M 0 0 C 10 0 10 10 20 10", f32::NAN)
+        .expect("NaN tolerance should be sanitized");
+    assert!(!cubic.segments.is_empty());
+
+    let bad_scaled = cubic.scaled_into(Vec2::new(f32::NAN, 0.0), Vec2::new(24.0, 24.0), 24.0);
+    assert!(bad_scaled.is_empty());
+}

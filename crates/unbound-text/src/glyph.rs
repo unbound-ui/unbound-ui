@@ -25,6 +25,12 @@ use crate::sdf;
 use crate::settings::{InvalidationTier, PhaseMode, TextRenderSettings};
 use crate::shaping::{PositionedGlyph, ShapedText, TextEngine};
 
+/// `(fontdb::ID, requested_weight)` 有效字重缓存条目上限，防止动态字重输入造成无界增长。
+const MAX_FACE_WEIGHT_CACHE_ENTRIES: usize = 4096;
+/// CPU 侧 `swash` 光栅缓存条目上限，超过时自动回收以防高字号/海量字形引发内存 DoS。
+#[cfg(feature = "backend-swash")]
+const MAX_CPU_RASTER_CACHE_ENTRIES: usize = 4096;
+
 /// 更新目标图集类型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum AtlasTarget {
@@ -173,20 +179,31 @@ pub struct CosmicRaster {
 /// 原因。这里按字号画一个空心方框，并由调用方记一次回退。
 #[cfg(feature = "backend-swash")]
 fn placeholder_box(advance: f32, font_size: f32) -> CosmicRaster {
+    let safe_font_size = if font_size.is_finite() && font_size > 0.0 {
+        font_size.min(crate::directwrite_guard::MAX_GLYPH_RASTER_DIM as f32)
+    } else {
+        14.0
+    };
     // 方框不得宽过步进，否则会压到相邻字形。
     let width_limit = if advance.is_finite() && advance > 0.0 {
         advance * 0.9
     } else {
-        font_size * 0.72
+        safe_font_size * 0.72
     };
-    let side = (font_size * 0.72).min(width_limit).round().max(3.0) as u32;
-    let stroke = ((font_size / 16.0).round() as u32).max(1).min(side / 2);
-    let mut data = vec![0u8; (side * side) as usize];
+    let side = (safe_font_size * 0.72)
+        .min(width_limit)
+        .round()
+        .clamp(3.0, crate::directwrite_guard::MAX_GLYPH_RASTER_DIM as f32) as u32;
+    let stroke = ((safe_font_size / 16.0).round() as u32)
+        .max(1)
+        .min(side / 2);
+    let pixel_count = (side as usize).saturating_mul(side as usize);
+    let mut data = vec![0u8; pixel_count];
     for y in 0..side {
         for x in 0..side {
             let on_edge = x < stroke || y < stroke || x + stroke >= side || y + stroke >= side;
             if on_edge {
-                data[(y * side + x) as usize] = 255;
+                data[(y as usize) * (side as usize) + (x as usize)] = 255;
             }
         }
     }
@@ -195,7 +212,7 @@ fn placeholder_box(advance: f32, font_size: f32) -> CosmicRaster {
         height: side,
         // 留出 1 px 让方框不贴住笔位，观感上与 `.notdef` 一致。
         left: 1.0,
-        top: (font_size * 0.8).round(),
+        top: (safe_font_size * 0.8).round(),
         is_color: false,
         data,
     }
@@ -716,6 +733,9 @@ impl GlyphCache {
             .face(face)
             .map_or(0, |info| info.weight.0);
         let effective = resolve_directwrite_face_weight(face_weight, requested_weight, is_variable);
+        if self.face_effective_weight.len() >= MAX_FACE_WEIGHT_CACHE_ENTRIES {
+            self.face_effective_weight.clear();
+        }
         self.face_effective_weight
             .insert((face, requested_weight), effective);
         effective
@@ -1084,13 +1104,33 @@ impl GlyphCache {
                 msdf: false,
             });
         }
+        if width > crate::directwrite_guard::MAX_GLYPH_RASTER_DIM
+            || height > crate::directwrite_guard::MAX_GLYPH_RASTER_DIM
+        {
+            return None;
+        }
+        let src_pixels = usize::try_from(width)
+            .ok()?
+            .checked_mul(usize::try_from(height).ok()?)?;
+        let src_bytes = if is_color {
+            src_pixels.checked_mul(4)?
+        } else {
+            src_pixels
+        };
+        if data.len() < src_bytes {
+            return None;
+        }
 
         // 彩色字形（如 Emoji）已经是 4 通道 RGBA 位图，不能按单通道覆盖率生成距离场。
         let use_sdf = sdf_mode && !is_color;
         let pad = self.padding;
-        let pad2 = pad * 2;
-        let padded_w = width + pad2;
-        let padded_h = height + pad2;
+        let pad2 = pad.checked_mul(2)?;
+        let padded_w = width.checked_add(pad2)?;
+        let padded_h = height.checked_add(pad2)?;
+        let padded_pixels = usize::try_from(padded_w)
+            .ok()?
+            .checked_mul(usize::try_from(padded_h).ok()?)?;
+        let padded_rgba_bytes = padded_pixels.checked_mul(4)?;
         // 图集可能为腾出空间而淘汰已有字形；被淘汰键的缓存条目也必须一并删除，
         // 否则它将指向被回收复用的矩形区域。
         let mut evicted = core::mem::take(&mut self.evicted);
@@ -1102,7 +1142,7 @@ impl GlyphCache {
                 self.evicted = evicted;
                 return None;
             };
-            let mut upload = self.acquire_upload_buf((padded_w * padded_h * 4) as usize);
+            let mut upload = self.acquire_upload_buf(padded_rgba_bytes);
             pad_rgba_into(
                 data,
                 width,
@@ -1145,7 +1185,7 @@ impl GlyphCache {
                 self.sdf_spread,
                 &mut sdf_rgba,
             );
-            let mut upload = self.acquire_upload_buf((padded_w * padded_h * 4) as usize);
+            let mut upload = self.acquire_upload_buf(padded_rgba_bytes);
             pad_field_into(&sdf_rgba, width, height, pad, &mut upload);
             self.sdf_rgba_scratch = sdf_rgba;
             self.updates.push(AtlasUpdate {
@@ -1173,7 +1213,7 @@ impl GlyphCache {
                 self.evicted = evicted;
                 return None;
             };
-            let mut upload = self.acquire_upload_buf((padded_w * padded_h) as usize);
+            let mut upload = self.acquire_upload_buf(padded_pixels);
             pad_r8_into(data, width, height, pad, &mut upload);
             self.updates.push(AtlasUpdate {
                 target: AtlasTarget::Coverage,
@@ -1290,6 +1330,9 @@ impl GlyphCache {
         italic: bool,
         weight: u16,
     ) -> Option<CosmicRaster> {
+        if self.cpu_raster_cache_entries() >= MAX_CPU_RASTER_CACHE_ENTRIES {
+            self.trim_cpu_raster_cache();
+        }
         let mut flags = CacheKeyFlags::empty();
         if italic {
             flags |= CacheKeyFlags::FAKE_ITALIC;
@@ -1355,6 +1398,9 @@ impl GlyphCache {
         italic: bool,
         weight: u16,
     ) -> Option<(u32, u32, f32, f32, bool)> {
+        if self.cpu_raster_cache_entries() >= MAX_CPU_RASTER_CACHE_ENTRIES {
+            self.trim_cpu_raster_cache();
+        }
         let mut flags = CacheKeyFlags::empty();
         if italic {
             flags |= CacheKeyFlags::FAKE_ITALIC;
@@ -3306,5 +3352,42 @@ mod tests {
                 &expected_field.data[src_off..src_off + (w * 4) as usize]
             );
         }
+    }
+
+    #[cfg(feature = "backend-swash")]
+    #[test]
+    fn placeholder_box_clamps_huge_and_non_finite_font_size() {
+        for (adv, size) in [
+            (f32::INFINITY, f32::INFINITY),
+            (1e9, 1e9),
+            (f32::NAN, -10.0),
+        ] {
+            let box_raster = placeholder_box(adv, size);
+            assert!(box_raster.width >= 3);
+            assert!(box_raster.width <= crate::directwrite_guard::MAX_GLYPH_RASTER_DIM);
+            assert_eq!(box_raster.width, box_raster.height);
+            assert_eq!(
+                box_raster.data.len(),
+                (box_raster.width as usize) * (box_raster.height as usize)
+            );
+        }
+    }
+
+    #[test]
+    fn commit_raster_rejects_oversized_or_short_buffer() {
+        let mut cache = GlyphCache::new();
+        let key = GlyphKey::styled(301, 24.0, 0, false, 1, 400, false);
+        let too_big = crate::directwrite_guard::MAX_GLYPH_RASTER_DIM + 1;
+        assert!(
+            cache
+                .commit_raster(key, 12.0, too_big, 8, 0.0, 8.0, false, &[], false)
+                .is_none()
+        );
+        // 源缓冲区不足 `8 * 8 = 64` 字节时应安全返回 `None`，不得越界 panic。
+        assert!(
+            cache
+                .commit_raster(key, 12.0, 8, 8, 0.0, 8.0, false, &[0u8; 4], false)
+                .is_none()
+        );
     }
 }

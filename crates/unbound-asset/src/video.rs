@@ -743,8 +743,20 @@ fn validate_cpu_planes(
             });
         }
 
-        let plane_bytes = plane.stride_bytes.saturating_mul(plane.height as usize);
-        let end = plane.offset_bytes.saturating_add(plane_bytes);
+        let Some(plane_bytes) = plane.stride_bytes.checked_mul(plane.height as usize) else {
+            return Err(VideoFrameError::PlaneOutOfBounds {
+                plane: index,
+                end: usize::MAX,
+                data_len: data.len(),
+            });
+        };
+        let Some(end) = plane.offset_bytes.checked_add(plane_bytes) else {
+            return Err(VideoFrameError::PlaneOutOfBounds {
+                plane: index,
+                end: usize::MAX,
+                data_len: data.len(),
+            });
+        };
         if end > data.len() {
             return Err(VideoFrameError::PlaneOutOfBounds {
                 plane: index,
@@ -1406,5 +1418,51 @@ mod tests {
         let err = VideoFrameError::InvalidExternalHandle;
         assert!(!err.to_string().is_empty());
         assert!(err.to_string().is_ascii());
+    }
+
+    #[test]
+    fn validate_cpu_planes_rejects_stride_and_offset_overflow() {
+        let data = vec![0u8; 64];
+        let uv_plane = VideoFramePlane {
+            offset_bytes: 16,
+            stride_bytes: 4,
+            width: 2,
+            height: 2,
+        };
+        let overflow_stride = VideoFramePlane {
+            offset_bytes: 0,
+            stride_bytes: usize::MAX,
+            width: 4,
+            height: 4,
+        };
+        let err = VideoFramePayload::from_cpu_planes(
+            4,
+            4,
+            VideoPixelFormat::Nv12,
+            VideoColorSpace::bt709_limited(),
+            0,
+            data.clone(),
+            vec![overflow_stride, uv_plane],
+        )
+        .unwrap_err();
+        assert!(matches!(err, VideoFrameError::PlaneOutOfBounds { .. }));
+
+        let overflow_offset = VideoFramePlane {
+            offset_bytes: usize::MAX - 1,
+            stride_bytes: 4,
+            width: 4,
+            height: 4,
+        };
+        let err2 = VideoFramePayload::from_cpu_planes(
+            4,
+            4,
+            VideoPixelFormat::Nv12,
+            VideoColorSpace::bt709_limited(),
+            0,
+            data,
+            vec![overflow_offset, uv_plane],
+        )
+        .unwrap_err();
+        assert!(matches!(err2, VideoFrameError::PlaneOutOfBounds { .. }));
     }
 }

@@ -7,7 +7,10 @@ use std::hash::{Hash, Hasher};
 
 use unbound_math::Vec2;
 
-use crate::{QuadSegment, cubic_to_quads};
+use crate::{QuadSegment, cubic_to_quads_stack, is_finite_vec2, sanitize_tolerance};
+
+/// 单条 SVG 路径允许产出的二次贝塞尔线段硬上限，防止畸形输入引发无界内存分配（DoS）。
+pub const MAX_SVG_SEGMENTS: usize = 65_536;
 
 /// SVG 路径 `d` 属性格式错误时返回的错误类型。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,8 +57,19 @@ impl SvgPath {
         target_size: Vec2,
         viewbox: f32,
     ) -> Vec<QuadSegment> {
+        if !is_finite_vec2(target_origin)
+            || !is_finite_vec2(target_size)
+            || !viewbox.is_finite()
+            || target_size.x <= 0.0
+            || target_size.y <= 0.0
+        {
+            return Vec::new();
+        }
         let vb = viewbox.max(1e-3);
         let scale = (target_size.x / vb).min(target_size.y / vb);
+        if !scale.is_finite() {
+            return Vec::new();
+        }
         let offset = target_origin
             + Vec2::new(
                 (target_size.x - vb * scale) * 0.5,
@@ -245,7 +259,8 @@ impl SvgPathCache {
 /// 将浮点容差量化为整型缓存键分量。
 #[inline]
 fn quantise_tolerance(tolerance: f32) -> u32 {
-    (tolerance.max(1e-4) * 1000.0).round() as u32
+    let tol = sanitize_tolerance(tolerance, 1e-4).min(1_000_000.0);
+    (tol * 1000.0).round() as u32
 }
 
 struct Scanner<'a> {
@@ -331,10 +346,17 @@ impl<'a> Scanner<'a> {
             offset: start,
             message: "invalid utf-8 in number",
         })?;
-        s.parse::<f32>().map_err(|_| SvgPathError {
+        let value = s.parse::<f32>().map_err(|_| SvgPathError {
             offset: start,
             message: "invalid floating-point number",
-        })
+        })?;
+        if !value.is_finite() {
+            return Err(SvgPathError {
+                offset: start,
+                message: "non-finite floating-point number",
+            });
+        }
+        Ok(value)
     }
 
     fn next_flag(&mut self) -> Result<bool, SvgPathError> {
@@ -377,9 +399,57 @@ impl<'a> Scanner<'a> {
     }
 }
 
+#[inline]
+fn ensure_finite_point(pt: Vec2, offset: usize) -> Result<Vec2, SvgPathError> {
+    if is_finite_vec2(pt) {
+        Ok(pt)
+    } else {
+        Err(SvgPathError {
+            offset,
+            message: "non-finite path coordinate",
+        })
+    }
+}
+
+#[inline]
+fn push_segment_bounded(
+    segments: &mut Vec<QuadSegment>,
+    seg: QuadSegment,
+    offset: usize,
+) -> Result<(), SvgPathError> {
+    if segments.len() >= MAX_SVG_SEGMENTS {
+        return Err(SvgPathError {
+            offset,
+            message: "svg path exceeds maximum segment limit",
+        });
+    }
+    segments.push(seg);
+    Ok(())
+}
+
+fn extend_cubic_bounded(
+    segments: &mut Vec<QuadSegment>,
+    p0: Vec2,
+    p1: Vec2,
+    p2: Vec2,
+    p3: Vec2,
+    tol: f32,
+    offset: usize,
+) -> Result<(), SvgPathError> {
+    let (quads, count) = cubic_to_quads_stack(p0, p1, p2, p3, tol);
+    if segments.len().saturating_add(count) > MAX_SVG_SEGMENTS {
+        return Err(SvgPathError {
+            offset,
+            message: "svg path exceeds maximum segment limit",
+        });
+    }
+    segments.extend_from_slice(&quads[..count]);
+    Ok(())
+}
+
 /// 将 SVG 路径 `d` 属性解析为二次贝塞尔线段。
 pub fn parse_svg_path(d: &str, tolerance: f32) -> Result<SvgPath, SvgPathError> {
-    let tol = tolerance.max(1e-3);
+    let tol = sanitize_tolerance(tolerance, 1e-3);
     let mut scan = Scanner::new(d);
     let mut segments = Vec::new();
     let mut subpaths = Vec::new();
@@ -433,7 +503,7 @@ pub fn parse_svg_path(d: &str, tolerance: f32) -> Result<SvgPath, SvgPathError> 
         match cmd {
             b'M' | b'm' => {
                 flush_subpath(&mut subpaths, subpath_seg_start, segments.len(), false);
-                let pt = base + scan.next_vec2()?;
+                let pt = ensure_finite_point(base + scan.next_vec2()?, scan.pos)?;
                 cur = pt;
                 subpath_start_pt = pt;
                 subpath_seg_start = segments.len();
@@ -441,18 +511,22 @@ pub fn parse_svg_path(d: &str, tolerance: f32) -> Result<SvgPath, SvgPathError> 
                 last_quad_ctrl = None;
                 while scan.has_more_numbers() {
                     let next_base = if rel { cur } else { Vec2::ZERO };
-                    let next = next_base + scan.next_vec2()?;
+                    let next = ensure_finite_point(next_base + scan.next_vec2()?, scan.pos)?;
                     if (next - cur).length_squared() > 1e-10 {
-                        segments.push(QuadSegment::line(cur, next));
+                        push_segment_bounded(
+                            &mut segments,
+                            QuadSegment::line(cur, next),
+                            scan.pos,
+                        )?;
                     }
                     cur = next;
                 }
                 active_cmd = Some(if rel { b'l' } else { b'L' });
             }
             b'L' | b'l' => {
-                let pt = base + scan.next_vec2()?;
+                let pt = ensure_finite_point(base + scan.next_vec2()?, scan.pos)?;
                 if (pt - cur).length_squared() > 1e-10 {
-                    segments.push(QuadSegment::line(cur, pt));
+                    push_segment_bounded(&mut segments, QuadSegment::line(cur, pt), scan.pos)?;
                 }
                 cur = pt;
                 last_cubic_ctrl = None;
@@ -460,9 +534,9 @@ pub fn parse_svg_path(d: &str, tolerance: f32) -> Result<SvgPath, SvgPathError> 
             }
             b'H' | b'h' => {
                 let x = (if rel { cur.x } else { 0.0 }) + scan.next_number()?;
-                let pt = Vec2::new(x, cur.y);
+                let pt = ensure_finite_point(Vec2::new(x, cur.y), scan.pos)?;
                 if (pt - cur).length_squared() > 1e-10 {
-                    segments.push(QuadSegment::line(cur, pt));
+                    push_segment_bounded(&mut segments, QuadSegment::line(cur, pt), scan.pos)?;
                 }
                 cur = pt;
                 last_cubic_ctrl = None;
@@ -470,50 +544,56 @@ pub fn parse_svg_path(d: &str, tolerance: f32) -> Result<SvgPath, SvgPathError> 
             }
             b'V' | b'v' => {
                 let y = (if rel { cur.y } else { 0.0 }) + scan.next_number()?;
-                let pt = Vec2::new(cur.x, y);
+                let pt = ensure_finite_point(Vec2::new(cur.x, y), scan.pos)?;
                 if (pt - cur).length_squared() > 1e-10 {
-                    segments.push(QuadSegment::line(cur, pt));
+                    push_segment_bounded(&mut segments, QuadSegment::line(cur, pt), scan.pos)?;
                 }
                 cur = pt;
                 last_cubic_ctrl = None;
                 last_quad_ctrl = None;
             }
             b'C' | b'c' => {
-                let c1 = base + scan.next_vec2()?;
-                let c2 = base + scan.next_vec2()?;
-                let end = base + scan.next_vec2()?;
-                segments.extend(cubic_to_quads(cur, c1, c2, end, tol));
+                let c1 = ensure_finite_point(base + scan.next_vec2()?, scan.pos)?;
+                let c2 = ensure_finite_point(base + scan.next_vec2()?, scan.pos)?;
+                let end = ensure_finite_point(base + scan.next_vec2()?, scan.pos)?;
+                extend_cubic_bounded(&mut segments, cur, c1, c2, end, tol, scan.pos)?;
                 last_cubic_ctrl = Some(c2);
                 last_quad_ctrl = None;
                 cur = end;
             }
             b'S' | b's' => {
-                let c1 = match last_cubic_ctrl {
-                    Some(prev) => cur * 2.0 - prev,
-                    None => cur,
-                };
-                let c2 = base + scan.next_vec2()?;
-                let end = base + scan.next_vec2()?;
-                segments.extend(cubic_to_quads(cur, c1, c2, end, tol));
+                let c1 = ensure_finite_point(
+                    match last_cubic_ctrl {
+                        Some(prev) => cur * 2.0 - prev,
+                        None => cur,
+                    },
+                    scan.pos,
+                )?;
+                let c2 = ensure_finite_point(base + scan.next_vec2()?, scan.pos)?;
+                let end = ensure_finite_point(base + scan.next_vec2()?, scan.pos)?;
+                extend_cubic_bounded(&mut segments, cur, c1, c2, end, tol, scan.pos)?;
                 last_cubic_ctrl = Some(c2);
                 last_quad_ctrl = None;
                 cur = end;
             }
             b'Q' | b'q' => {
-                let c = base + scan.next_vec2()?;
-                let end = base + scan.next_vec2()?;
-                segments.push(QuadSegment::new(cur, c, end));
+                let c = ensure_finite_point(base + scan.next_vec2()?, scan.pos)?;
+                let end = ensure_finite_point(base + scan.next_vec2()?, scan.pos)?;
+                push_segment_bounded(&mut segments, QuadSegment::new(cur, c, end), scan.pos)?;
                 last_quad_ctrl = Some(c);
                 last_cubic_ctrl = None;
                 cur = end;
             }
             b'T' | b't' => {
-                let c = match last_quad_ctrl {
-                    Some(prev) => cur * 2.0 - prev,
-                    None => cur,
-                };
-                let end = base + scan.next_vec2()?;
-                segments.push(QuadSegment::new(cur, c, end));
+                let c = ensure_finite_point(
+                    match last_quad_ctrl {
+                        Some(prev) => cur * 2.0 - prev,
+                        None => cur,
+                    },
+                    scan.pos,
+                )?;
+                let end = ensure_finite_point(base + scan.next_vec2()?, scan.pos)?;
+                push_segment_bounded(&mut segments, QuadSegment::new(cur, c, end), scan.pos)?;
                 last_quad_ctrl = Some(c);
                 last_cubic_ctrl = None;
                 cur = end;
@@ -524,7 +604,7 @@ pub fn parse_svg_path(d: &str, tolerance: f32) -> Result<SvgPath, SvgPathError> 
                 let x_axis_rot = scan.next_number()?.to_radians();
                 let large_arc = scan.next_flag()?;
                 let sweep = scan.next_flag()?;
-                let end = base + scan.next_vec2()?;
+                let end = ensure_finite_point(base + scan.next_vec2()?, scan.pos)?;
                 arc_to_quads(
                     cur,
                     rx,
@@ -534,15 +614,20 @@ pub fn parse_svg_path(d: &str, tolerance: f32) -> Result<SvgPath, SvgPathError> 
                     sweep,
                     end,
                     tol,
+                    scan.pos,
                     &mut segments,
-                );
+                )?;
                 cur = end;
                 last_cubic_ctrl = None;
                 last_quad_ctrl = None;
             }
             b'Z' | b'z' => {
                 if (subpath_start_pt - cur).length_squared() > 1e-10 {
-                    segments.push(QuadSegment::line(cur, subpath_start_pt));
+                    push_segment_bounded(
+                        &mut segments,
+                        QuadSegment::line(cur, subpath_start_pt),
+                        scan.pos,
+                    )?;
                 }
                 cur = subpath_start_pt;
                 flush_subpath(&mut subpaths, subpath_seg_start, segments.len(), true);
@@ -592,14 +677,17 @@ fn arc_to_quads(
     sweep: bool,
     p1: Vec2,
     tolerance: f32,
+    offset: usize,
     out: &mut Vec<QuadSegment>,
-) {
-    if (p0 - p1).length_squared() <= 1e-10 {
-        return;
+) -> Result<(), SvgPathError> {
+    if !is_finite_vec2(p0) || !is_finite_vec2(p1) || !phi.is_finite() {
+        return Ok(());
     }
-    if rx <= 1e-5 || ry <= 1e-5 {
-        out.push(QuadSegment::line(p0, p1));
-        return;
+    if (p0 - p1).length_squared() <= 1e-10 {
+        return Ok(());
+    }
+    if !rx.is_finite() || !ry.is_finite() || rx <= 1e-5 || ry <= 1e-5 {
+        return push_segment_bounded(out, QuadSegment::line(p0, p1), offset);
     }
 
     let (sin_p, cos_p) = phi.sin_cos();
@@ -608,7 +696,15 @@ fn arc_to_quads(
     let x1p = cos_p * dx2 + sin_p * dy2;
     let y1p = -sin_p * dx2 + cos_p * dy2;
 
-    let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+    let rx_sq = rx * rx;
+    let ry_sq = ry * ry;
+    if !rx_sq.is_finite() || !ry_sq.is_finite() || rx_sq <= 0.0 || ry_sq <= 0.0 {
+        return push_segment_bounded(out, QuadSegment::line(p0, p1), offset);
+    }
+    let lambda = (x1p * x1p) / rx_sq + (y1p * y1p) / ry_sq;
+    if !lambda.is_finite() {
+        return push_segment_bounded(out, QuadSegment::line(p0, p1), offset);
+    }
     if lambda > 1.0 {
         let s = lambda.sqrt();
         rx *= s;
@@ -621,6 +717,9 @@ fn arc_to_quads(
     let y1p2 = y1p * y1p;
     let num = (rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2).max(0.0);
     let den = (rx2 * y1p2 + ry2 * x1p2).max(1e-12);
+    if !num.is_finite() || !den.is_finite() {
+        return push_segment_bounded(out, QuadSegment::line(p0, p1), offset);
+    }
     let sign = if large_arc == sweep { -1.0 } else { 1.0 };
     let coef = sign * (num / den).sqrt();
     let cxp = coef * (rx * y1p / ry);
@@ -628,6 +727,9 @@ fn arc_to_quads(
 
     let cx = cos_p * cxp - sin_p * cyp + (p0.x + p1.x) * 0.5;
     let cy = sin_p * cxp + cos_p * cyp + (p0.y + p1.y) * 0.5;
+    if !cx.is_finite() || !cy.is_finite() {
+        return push_segment_bounded(out, QuadSegment::line(p0, p1), offset);
+    }
 
     let vec_angle = |ux: f32, uy: f32, vx: f32, vy: f32| -> f32 {
         let dot = ux * vx + uy * vy;
@@ -648,10 +750,16 @@ fn arc_to_quads(
     } else if sweep && dtheta < 0.0 {
         dtheta += TAU;
     }
+    if !theta1.is_finite() || !dtheta.is_finite() {
+        return push_segment_bounded(out, QuadSegment::line(p0, p1), offset);
+    }
 
-    let pieces = ((dtheta.abs() / FRAC_PI_2).ceil() as usize).max(1);
+    let pieces = ((dtheta.abs() / FRAC_PI_2).ceil() as usize).clamp(1, 4);
     let step = dtheta / pieces as f32;
     let alpha = (4.0 / 3.0) * (step * 0.25).tan();
+    if !alpha.is_finite() {
+        return push_segment_bounded(out, QuadSegment::line(p0, p1), offset);
+    }
 
     let mut cur = p0;
     let mut a0 = theta1;
@@ -673,9 +781,10 @@ fn arc_to_quads(
         let c_p1 = map(ep1);
         let c_p2 = map(ep2);
         let next = if i + 1 == pieces { p1 } else { map(e_end) };
-        out.extend(cubic_to_quads(cur, c_p1, c_p2, next, tolerance));
+        extend_cubic_bounded(out, cur, c_p1, c_p2, next, tolerance, offset)?;
         cur = next;
         a0 = a1;
     }
     let _ = PI;
+    Ok(())
 }

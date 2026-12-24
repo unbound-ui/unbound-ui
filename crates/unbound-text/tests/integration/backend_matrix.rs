@@ -1,5 +1,9 @@
 //! 构建矩阵与单后端编译隔离验证测试。
 
+#[cfg(any(
+    feature = "backend-swash",
+    all(windows, feature = "backend-directwrite")
+))]
 use unbound_math::Vec2;
 use unbound_text::{
     CapabilityStatus, GlyphCache, RasterBackend, TextCapabilities, TextEngine, TextStyle,
@@ -72,6 +76,7 @@ fn single_backend_glyph_rasterization_smoke() {
     let style = TextStyle::sized(16.0);
     let text = "Hello Unbound Matrix!";
     let shaped = engine.shape(text, &style);
+    let _ = &shaped;
 
     #[cfg(all(windows, feature = "backend-directwrite"))]
     {

@@ -274,6 +274,12 @@ impl AssetPipeline {
     pub fn drain(&mut self) -> Result<Vec<Completed>, AssetError> {
         let mut out = Vec::with_capacity(self.inflight);
         while self.inflight > 0 {
+            if self.worker_count() == 0 && self.done.is_empty() {
+                self.ensure_workers();
+                if self.worker_count() == 0 && self.done.is_empty() {
+                    return Err(AssetError::WorkerGone);
+                }
+            }
             match self.done.recv() {
                 Ok(completed) => {
                     self.inflight = self.inflight.saturating_sub(1);
@@ -339,8 +345,16 @@ impl AssetPipeline {
 }
 
 /// 处理单个解码任务，保证解码字节仅单份持有。
+///
+/// 通过 `catch_unwind` 隔离外部解码器 panic，防止工作线程意外终止导致
+/// `inflight` 永久泄漏或 `drain()` 死锁。
 fn process_job(job: Job, done: &Sender<Completed>, shared: &Shared) -> bool {
-    let outcome = shared.decoder.decode(job.kind, &job.bytes);
+    let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        shared.decoder.decode(job.kind, &job.bytes)
+    })) {
+        Ok(res) => res,
+        Err(_) => Err(AssetError::Decode("decode worker panicked".to_owned())),
+    };
     let mut staged_location = false;
     let completed = match outcome {
         Ok(asset) if shared.stage_in_ring => {
@@ -379,20 +393,36 @@ fn process_job(job: Job, done: &Sender<Completed>, shared: &Shared) -> bool {
     sent
 }
 
+/// RAII 守卫：确保工作线程无论正常退出还是异常展开都会归还 `active_workers` 计数。
+struct WorkerCountGuard<'a> {
+    shared: &'a Shared,
+    armed: bool,
+}
+
+impl Drop for WorkerCountGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.shared.active_workers.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
 /// 工作线程主循环。
 fn worker_loop(jobs: Receiver<Job>, done: Sender<Completed>, shared: Arc<Shared>) {
+    let mut guard = WorkerCountGuard {
+        shared: &shared,
+        armed: true,
+    };
     loop {
         match jobs.recv_timeout(shared.idle_timeout) {
             Ok(job) => {
                 if !process_job(job, &done, &shared) {
-                    shared.active_workers.fetch_sub(1, Ordering::AcqRel);
                     return;
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
                 if let Ok(job) = jobs.try_recv() {
                     if !process_job(job, &done, &shared) {
-                        shared.active_workers.fetch_sub(1, Ordering::AcqRel);
                         return;
                     }
                     continue;
@@ -402,6 +432,7 @@ fn worker_loop(jobs: Receiver<Job>, done: Sender<Completed>, shared: Arc<Shared>
                     shared.active_workers.fetch_add(1, Ordering::AcqRel);
                     continue;
                 }
+                guard.armed = false;
                 if prev == 1
                     && shared.active_workers.load(Ordering::Acquire) == 0
                     && shared.staged_in_channel.load(Ordering::Acquire) == 0
@@ -412,7 +443,6 @@ fn worker_loop(jobs: Receiver<Job>, done: Sender<Completed>, shared: Arc<Shared>
                 return;
             }
             Err(RecvTimeoutError::Disconnected) => {
-                shared.active_workers.fetch_sub(1, Ordering::AcqRel);
                 return;
             }
         }
@@ -697,5 +727,39 @@ mod tests {
         }
         assert!(pipeline.failures().len() <= MAX_FAILURE_HISTORY);
         assert!(!pipeline.failures().is_empty());
+    }
+
+    #[test]
+    fn panicking_decoder_is_isolated_and_does_not_hang_drain() {
+        struct PanicOnCommandDecoder;
+        impl Decoder for PanicOnCommandDecoder {
+            fn decode(&self, _kind: AssetKind, bytes: &[u8]) -> Result<DecodedAsset, AssetError> {
+                assert!(bytes != b"panic", "simulated decoder panic");
+                Ok(DecodedAsset::raw(bytes.to_vec()))
+            }
+        }
+        let mut pipeline = AssetPipeline::with_decoder(
+            PipelineConfig {
+                workers: 1,
+                stage_in_ring: false,
+                ..config()
+            },
+            Box::new(PanicOnCommandDecoder),
+        );
+        pipeline
+            .request(AssetId(101), AssetKind::Raw, b"panic".to_vec())
+            .unwrap();
+        pipeline
+            .request(AssetId(102), AssetKind::Raw, b"ok".to_vec())
+            .unwrap();
+        let done = pipeline.drain().unwrap();
+        assert_eq!(done.len(), 2);
+        let failed = done.iter().find(|item| item.id == AssetId(101)).unwrap();
+        assert!(!failed.is_ready());
+        assert!(failed.error.is_some());
+        let ok = done.iter().find(|item| item.id == AssetId(102)).unwrap();
+        assert!(ok.is_ready());
+        assert_eq!(pipeline.failures().len(), 1);
+        assert_eq!(pipeline.failures()[0].0, AssetId(101));
     }
 }

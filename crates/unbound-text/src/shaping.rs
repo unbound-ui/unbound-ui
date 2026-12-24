@@ -24,6 +24,47 @@ use crate::shared_font_db::{
     enumerate_font_families, face_supports_cjk,
 };
 
+/// 排版字号上限（逻辑像素），防止畸形样式导致 `cosmic-text` 分配巨型度量。
+const MAX_FONT_SIZE: f32 = 1024.0;
+/// 排版行高上限（逻辑像素）。
+const MAX_LINE_HEIGHT: f32 = 2048.0;
+/// 排版折行宽度上限（逻辑像素），与 ¼ px 量化键对齐避免 `u32` 溢出。
+const MAX_LAYOUT_WIDTH: f32 = 16_777_216.0;
+/// 核心字体阶段记录待回退重塑键集合的条目上限，防止长周期运行无界增长。
+const MAX_FALLBACK_KEYS: usize = 4096;
+
+/// 将外部传入的字号收敛到合法有限区间 `[1.0, MAX_FONT_SIZE]`。
+#[inline]
+fn sanitize_font_size(font_size: f32) -> f32 {
+    if font_size.is_finite() && font_size > 0.0 {
+        font_size.clamp(1.0, MAX_FONT_SIZE)
+    } else {
+        14.0
+    }
+}
+
+/// 将外部传入的折行/省略宽度收敛到合法有限区间 `[floor, MAX_LAYOUT_WIDTH]`。
+#[inline]
+fn sanitize_max_width(max_width: f32, floor: f32) -> f32 {
+    if max_width.is_finite() {
+        max_width.clamp(floor, MAX_LAYOUT_WIDTH)
+    } else if max_width.is_sign_positive() {
+        MAX_LAYOUT_WIDTH
+    } else {
+        floor
+    }
+}
+
+/// 将字节下标向下对齐到合法的 UTF-8 字符边界。
+#[inline]
+fn floor_utf8_boundary(text: &str, mut index: usize) -> usize {
+    index = index.min(text.len());
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
 /// 将所有影响塑形的属性打包为单一可比较的值。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextStyle {
@@ -1860,15 +1901,21 @@ impl TextEngine {
     }
 
     /// 综合局部样式与全局设置推导生效的排版度量。
+    ///
+    /// 对非有限或越界的 `font_size` / `line_height` 做安全收敛，防止
+    /// `cosmic_text::Metrics::new` 触发 panic 或因 `NaN` 导致缓冲重建抖动。
     fn effective_metrics(&self, style: &TextStyle) -> Metrics {
-        let line_height = if self.settings.line_height > 0.0 {
-            self.settings.line_height
-        } else if style.line_height > 0.0 {
-            style.line_height
-        } else {
-            (style.font_size * 1.4).round()
-        };
-        Metrics::new(style.font_size, line_height)
+        let font_size = sanitize_font_size(style.font_size);
+        let raw_line_height =
+            if self.settings.line_height.is_finite() && self.settings.line_height > 0.0 {
+                self.settings.line_height
+            } else if style.line_height.is_finite() && style.line_height > 0.0 {
+                style.line_height
+            } else {
+                (font_size * 1.4).round()
+            };
+        let line_height = raw_line_height.clamp(1.0, MAX_LINE_HEIGHT);
+        Metrics::new(font_size, line_height)
     }
 
     fn hash_text(text: &str) -> u64 {
@@ -1918,13 +1965,16 @@ impl TextEngine {
         // 字距调整：全局设置优先（非零时使用全局值，否则回退到 style 局部值）。
         // `TextRenderSettings` / `TextStyle` 中的字距单位为逻辑像素，而 `cosmic_text::Attrs::letter_spacing`
         // 接收 `em` 单位，因此按当前字号换算为 `em`（`0.0` 保持 `0.0` 不变）。
-        let spacing_px = if self.settings.letter_spacing != 0.0 {
-            self.settings.letter_spacing
-        } else {
-            style.letter_spacing
-        };
+        let spacing_px =
+            if self.settings.letter_spacing.is_finite() && self.settings.letter_spacing != 0.0 {
+                self.settings.letter_spacing
+            } else if style.letter_spacing.is_finite() {
+                style.letter_spacing
+            } else {
+                0.0
+            };
         if spacing_px != 0.0 {
-            let spacing_em = spacing_px / style.font_size.max(1.0);
+            let spacing_em = (spacing_px / sanitize_font_size(style.font_size)).clamp(-16.0, 16.0);
             attrs = attrs.letter_spacing(spacing_em);
         }
         attrs
@@ -2015,6 +2065,7 @@ impl TextEngine {
         self.stats.shape_misses += 1;
         let shaped = Arc::new(self.shape_uncached(text, style));
         if self.is_core_only()
+            && self.fallback_shape_keys.len() < MAX_FALLBACK_KEYS
             && (shaped.has_missing_glyphs()
                 || self.style_requests_unavailable_family(style)
                 || self.east_asian_fallback_missing(text, style))
@@ -2076,11 +2127,8 @@ impl TextEngine {
             let mut utf16_indices = Vec::with_capacity(shaped.glyphs.len());
             for glyph in &shaped.glyphs {
                 let byte = usize::try_from(glyph.cluster).ok()?.min(text.len());
-                let index = if text.is_char_boundary(byte) {
-                    text[..byte].encode_utf16().count()
-                } else {
-                    return None;
-                };
+                let prefix = text.get(..byte)?;
+                let index = prefix.encode_utf16().count();
                 utf16_indices.push(u32::try_from(index).ok()?);
             }
             let (positions, width) = crate::directwrite::layout_cluster_positions(
@@ -2245,7 +2293,8 @@ impl TextEngine {
         let _ = self.sync_shared_fonts();
         let mut style_hash = 0u64;
         style.hash_into(&mut style_hash);
-        let width_key = (max_width.max(1.0) * 4.0).round() as u32;
+        let safe_width = sanitize_max_width(max_width, 1.0);
+        let width_key = (safe_width * 4.0).round() as u32;
         let wrapped_hash = style_hash ^ u64::from(width_key).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let key = (Self::hash_text(text), wrapped_hash);
         if let Some(cached) = self.cache.get_shaped(TextCacheKey::Shape(key)) {
@@ -2255,6 +2304,7 @@ impl TextEngine {
         self.stats.shape_misses += 1;
         let shaped = Arc::new(self.shape_wrapped_uncached(text, style, width_key as f32 * 0.25));
         if self.is_core_only()
+            && self.fallback_shape_keys.len() < MAX_FALLBACK_KEYS
             && (shaped.has_missing_glyphs()
                 || self.style_requests_unavailable_family(style)
                 || self.east_asian_fallback_missing(text, style))
@@ -2302,7 +2352,8 @@ impl TextEngine {
         let _ = self.sync_shared_fonts();
         let mut style_hash = 0u64;
         style.hash_into(&mut style_hash);
-        let width_key = (max_width.max(0.0) * 4.0).round() as u32;
+        let safe_width = sanitize_max_width(max_width, 0.0);
+        let width_key = (safe_width * 4.0).round() as u32;
         let key = (Self::hash_text(text), style_hash, width_key);
         if let Some(cached) = self.cache.get_wrapped(TextCacheKey::Wrap(key)) {
             self.stats.wrap_hits += 1;
@@ -2312,6 +2363,7 @@ impl TextEngine {
         let (wrapped, has_missing) =
             self.wrap_uncached_with_missing(text, style, width_key as f32 * 0.25);
         if self.is_core_only()
+            && self.fallback_wrap_keys.len() < MAX_FALLBACK_KEYS
             && (has_missing
                 || self.style_requests_unavailable_family(style)
                 || self.east_asian_fallback_missing(text, style))
@@ -2404,7 +2456,8 @@ impl TextEngine {
         let _ = self.sync_shared_fonts();
         let mut style_hash = 0u64;
         style.hash_into(&mut style_hash);
-        let width_key = (max_width.max(0.0) * 4.0).round() as u32;
+        let max_width = sanitize_max_width(max_width, 0.0);
+        let width_key = (max_width * 4.0).round() as u32;
         let elide_key = (Self::hash_text(text), style_hash, width_key);
         if let Some(cached) = self.cache.get_shaped(TextCacheKey::Elide(elide_key)) {
             self.stats.shape_hits += 1;
@@ -2450,6 +2503,7 @@ impl TextEngine {
         };
 
         if self.is_core_only()
+            && self.fallback_elide_keys.len() < MAX_FALLBACK_KEYS
             && (result.has_missing_glyphs()
                 || self.style_requests_unavailable_family(style)
                 || self.east_asian_fallback_missing(text, style))
@@ -2477,7 +2531,8 @@ impl TextEngine {
         let _ = self.sync_shared_fonts();
         let mut style_hash = 0u64;
         style.hash_into(&mut style_hash);
-        let width_key = (max_width.max(0.0) * 4.0).round() as u32;
+        let max_width = sanitize_max_width(max_width, 0.0);
+        let width_key = (max_width * 4.0).round() as u32;
         let clamped_style_hash =
             style_hash ^ (max_lines as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let text_hash = Self::hash_text(text);
@@ -2490,6 +2545,7 @@ impl TextEngine {
         let wrapped = self.wrap(text, style, max_width);
         if wrapped.lines.len() <= max_lines {
             if self.is_core_only()
+                && self.fallback_wrap_keys.len() < MAX_FALLBACK_KEYS
                 && self
                     .fallback_wrap_keys
                     .contains(&(text_hash, style_hash, width_key))
@@ -2517,6 +2573,7 @@ impl TextEngine {
         out.height = out.lines.len() as f32 * out.line_height;
         let out = Arc::new(out);
         if self.is_core_only()
+            && self.fallback_wrap_keys.len() < MAX_FALLBACK_KEYS
             && self
                 .fallback_wrap_keys
                 .contains(&(text_hash, style_hash, width_key))
@@ -2555,7 +2612,10 @@ impl TextEngine {
             style_hash = style_hash.wrapping_mul(FNV_PRIME) ^ (span.range.end as u64);
             span.style.hash_into(&mut style_hash);
         }
-        let width_key = max_width.map_or(0, |width| (width.max(1.0) * 4.0).round() as u32);
+        let max_width = max_width
+            .filter(|w| w.is_finite())
+            .map(|w| sanitize_max_width(w, 1.0));
+        let width_key = max_width.map_or(0, |width| (width * 4.0).round() as u32);
         style_hash = style_hash.wrapping_mul(FNV_PRIME) ^ u64::from(width_key);
         let key = (Self::hash_text(text), style_hash);
         if let Some(cached) = self.cache.get_shaped(TextCacheKey::Shape(key)) {
@@ -2570,8 +2630,10 @@ impl TextEngine {
         let mut raw_runs: Vec<(&str, &TextStyle, Option<Metrics>, Option<String>)> = Vec::new();
         let mut cursor = 0usize;
         for span in spans {
-            let start = span.range.start.min(text.len());
-            let end = span.range.end.min(text.len());
+            // 将 span 边界向下对齐到合法 UTF-8 字符边界，避免调用方传入非字符边界
+            // 导致 `cursor` 停留在多字节字符中间、进而静默丢弃后续全部文本。
+            let start = floor_utf8_boundary(text, span.range.start.min(text.len()));
+            let end = floor_utf8_boundary(text, span.range.end.min(text.len()));
             if start > cursor {
                 if let Some(gap) = text.get(cursor..start) {
                     let ea = self.resolve_east_asian_family(gap, base).map(str::to_owned);
@@ -3781,5 +3843,50 @@ mod tests {
             e.resolve_east_asian_family(sample, &mono_style),
             Some("NonExistentFontFamilyXYZ_404")
         );
+    }
+
+    #[test]
+    fn non_finite_style_and_width_do_not_panic() {
+        let mut e = engine();
+        let bad_style = TextStyle {
+            font_size: f32::NAN,
+            line_height: f32::INFINITY,
+            letter_spacing: f32::NAN,
+            ..TextStyle::default()
+        };
+        let shaped = e.shape("hello world", &bad_style);
+        assert!(shaped.width.is_finite() && shaped.height.is_finite());
+
+        let wrapped = e.shape_wrapped("hello world", &bad_style, f32::NAN);
+        assert!(wrapped.width.is_finite() && wrapped.height.is_finite());
+
+        let lines = e.wrap("hello world", &bad_style, f32::INFINITY);
+        assert!(lines.width.is_finite() && lines.height.is_finite());
+
+        let elided = e.shape_elided("hello world", &bad_style, f32::NAN);
+        assert!(elided.width.is_finite());
+
+        let clamped = e.wrap_clamped("hello world", &bad_style, f32::NAN, 1);
+        assert!(clamped.width.is_finite());
+    }
+
+    #[test]
+    fn shape_rich_aligns_mid_utf8_span_boundaries_without_dropping_tail() {
+        let mut e = engine();
+        let style = TextStyle::default();
+        let text = "\u{4e2d}\u{6587}tail"; // lang-ok
+        // 故意传入落入 3 字节 UTF-8 字符内部的字节边界 `1..4`。
+        let spans = [TextSpan::new(
+            1..4,
+            TextStyle {
+                weight: 700,
+                ..TextStyle::default()
+            },
+            SpanColor::Rgba([255, 255, 255, 255]),
+        )];
+        let rich = e.shape_rich(text, &style, &spans, None);
+        let tail_only = e.shape("tail", &style);
+        assert!(rich.width >= tail_only.width);
+        assert!(rich.glyphs.len() >= tail_only.glyphs.len());
     }
 }

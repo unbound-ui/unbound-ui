@@ -23,6 +23,10 @@ fn generate_3500_cjk_characters() -> String {
 }
 
 /// 100 个典型 UI 文本字形（覆盖高频控件文案、中英文混排、数字与符号）。
+#[cfg(any(
+    feature = "backend-swash",
+    all(windows, feature = "backend-directwrite")
+))]
 const TYPICAL_UI_100_GLYPHS: &str = "确定 取消 应用 设置 文件 编辑 查看 帮助 搜索 窗口 终端 运行 调试 提交 0123456789 OK Cancel Save Edit Find Run Debug Status Ready!"; // lang-ok: CJK UI sample text for cold start benchmark
 
 /// 基准 1：构建档位与 Cargo Features 矩阵解耦验证。
@@ -246,6 +250,7 @@ fn baseline_vram_peak_chinese_characters_phase_ladder() {
 fn baseline_first_frame_cold_start_latency() {
     let _guard = ENV_MUTEX.lock().unwrap_or_else(|p| p.into_inner());
     let caps = TextCapabilities::probe();
+    let _ = &caps;
 
     // 预热字体引擎以消除底层 OS 首次加载系统字体库的冷启动系统调用干扰
     {

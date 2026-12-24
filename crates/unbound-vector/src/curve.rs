@@ -14,7 +14,7 @@
 
 use unbound_math::Vec2;
 
-use crate::{MAX_SEGMENTS, Obb, QuadSegment, distance_to_quad};
+use crate::{Obb, QuadSegment, cubic_to_quads_stack};
 
 /// 为 GPU 准备的二次贝塞尔曲线实例。
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
@@ -53,81 +53,6 @@ impl CurveInstance {
             p2: local(segment.p2),
         }
     }
-}
-
-/// 在栈上完成自适应三次 → 二次贝塞尔降阶，避免中间 `Vec<QuadSegment>` 堆分配。
-fn cubic_to_quads_stack(
-    p0: Vec2,
-    p1: Vec2,
-    p2: Vec2,
-    p3: Vec2,
-    tolerance: f32,
-) -> ([QuadSegment; MAX_SEGMENTS as usize], usize) {
-    let tol = tolerance.max(1e-4);
-    let l1 = (p0 - p1 * 2.0 + p2).length();
-    let l2 = (p1 - p2 * 2.0 + p3).length();
-    let l = l1.max(l2);
-    // Wang 公式：误差 ≈ 0.75·L/n²，因此 n ≈ sqrt(0.75·L/tol)。
-    let estimate = if l <= 1e-6 {
-        1
-    } else {
-        ((0.75 * l) / tol).sqrt().ceil() as u32
-    };
-    let mut n = estimate.clamp(1, MAX_SEGMENTS);
-    let mut quads = [QuadSegment::default(); MAX_SEGMENTS as usize];
-
-    loop {
-        let count = n as usize;
-        for (i, slot) in quads.iter_mut().enumerate().take(count) {
-            let t0 = i as f32 / n as f32;
-            let t1 = (i + 1) as f32 / n as f32;
-            let (a0, a1, a2, a3) = sub_cubic(p0, p1, p2, p3, t0, t1);
-            // 最小二乘降阶：q1 = (3(a1 + a2) - (a0 + a3)) / 4。
-            let q1 = (a1 + a2) * 0.75 - (a0 + a3) * 0.25;
-            *slot = QuadSegment::new(a0, q1, a3);
-        }
-        if n >= MAX_SEGMENTS || measure_error(p0, p1, p2, p3, &quads[..count]) <= tol {
-            return (quads, count);
-        }
-        n = (n * 2).min(MAX_SEGMENTS);
-    }
-}
-
-/// 降阶曲线链与原三次曲线之间的最大偏差。
-fn measure_error(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2, quads: &[QuadSegment]) -> f32 {
-    const SAMPLES: usize = 32;
-    let mut worst: f32 = 0.0;
-    for i in 0..=SAMPLES {
-        let t = i as f32 / SAMPLES as f32;
-        let mt = 1.0 - t;
-        let p = p0 * (mt * mt * mt)
-            + p1 * (3.0 * mt * mt * t)
-            + p2 * (3.0 * mt * t * t)
-            + p3 * (t * t * t);
-        let d = quads
-            .iter()
-            .map(|q| distance_to_quad(q, p))
-            .fold(f32::INFINITY, f32::min);
-        worst = worst.max(d);
-    }
-    worst
-}
-
-/// 通过 de Casteljau 算法提取 `[t0, t1]` 区间上的子三次曲线。
-fn sub_cubic(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2, t0: f32, t1: f32) -> (Vec2, Vec2, Vec2, Vec2) {
-    let split = |a: Vec2, b: Vec2, c: Vec2, d: Vec2, t: f32| {
-        let ab = a.lerp(b, t);
-        let bc = b.lerp(c, t);
-        let cd = c.lerp(d, t);
-        let abc = ab.lerp(bc, t);
-        let bcd = bc.lerp(cd, t);
-        let abcd = abc.lerp(bcd, t);
-        ((a, ab, abc, abcd), (abcd, bcd, cd, d))
-    };
-    let (left, _) = split(p0, p1, p2, p3, t1);
-    let t = if t1 > 1e-6 { t0 / t1 } else { 0.0 };
-    let (_, sub) = split(left.0, left.1, left.2, left.3, t);
-    sub
 }
 
 /// 将三次贝塞尔曲线零分配降阶并转换为 GPU 实例写入 `out`。
@@ -180,7 +105,7 @@ pub fn cubic_bounds(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2) -> (Vec2, Vec2) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cubic_to_quads;
+    use crate::{MAX_SEGMENTS, cubic_to_quads};
 
     #[test]
     fn the_control_points_are_in_the_box_frame() {

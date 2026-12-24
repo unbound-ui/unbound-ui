@@ -420,7 +420,10 @@ pub fn decode_bc7_to_rgba8_fallback(payload: &CompressedTexturePayload) -> Vec<u
     let height = payload.height() as usize;
     let blocks_x = width / (BC7_BLOCK_DIM as usize);
     let blocks_y = height / (BC7_BLOCK_DIM as usize);
-    let mut rgba = vec![0u8; width * height * 4];
+    let Some(rgba_len) = width.checked_mul(height).and_then(|n| n.checked_mul(4)) else {
+        return Vec::new();
+    };
+    let mut rgba = vec![0u8; rgba_len];
 
     for by in 0..blocks_y {
         for bx in 0..blocks_x {
@@ -691,8 +694,8 @@ impl AtlasAllocation {
         [
             self.x as f32 * inv,
             self.y as f32 * inv,
-            (self.x + self.width) as f32 * inv,
-            (self.y + self.height) as f32 * inv,
+            self.x.saturating_add(self.width) as f32 * inv,
+            self.y.saturating_add(self.height) as f32 * inv,
         ]
     }
 }
