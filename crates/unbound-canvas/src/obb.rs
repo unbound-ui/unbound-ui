@@ -168,6 +168,9 @@ impl Obb {
             }
             let u = p.dot(axis_x);
             let v = p.dot(axis_y);
+            if !u.is_finite() || !v.is_finite() {
+                continue;
+            }
             min_u = min_u.min(u);
             max_u = max_u.max(u);
             min_v = min_v.min(v);
@@ -183,6 +186,9 @@ impl Obb {
         let center_v = (min_v + max_v) * 0.5;
         let center = axis_x * center_u + axis_y * center_v;
         let size = Vec2::new((max_u - min_u).max(0.0), (max_v - min_v).max(0.0));
+        if !center.is_finite() || !size.is_finite() {
+            return None;
+        }
         Some(Self::from_center_size(center, size, angle))
     }
 
@@ -211,14 +217,34 @@ impl Obb {
             if !obb.is_finite() {
                 continue;
             }
-            for p in obb.corners() {
+            let corners = obb.corners();
+            if corners.iter().any(|p| !p.is_finite()) {
+                continue;
+            }
+            let mut obb_valid = true;
+            let mut local_min_u = f32::INFINITY;
+            let mut local_max_u = f32::NEG_INFINITY;
+            let mut local_min_v = f32::INFINITY;
+            let mut local_max_v = f32::NEG_INFINITY;
+            for p in corners {
                 let u = p.dot(axis_x);
                 let v = p.dot(axis_y);
-                min_u = min_u.min(u);
-                max_u = max_u.max(u);
-                min_v = min_v.min(v);
-                max_v = max_v.max(v);
+                if !u.is_finite() || !v.is_finite() {
+                    obb_valid = false;
+                    break;
+                }
+                local_min_u = local_min_u.min(u);
+                local_max_u = local_max_u.max(u);
+                local_min_v = local_min_v.min(v);
+                local_max_v = local_max_v.max(v);
             }
+            if !obb_valid {
+                continue;
+            }
+            min_u = min_u.min(local_min_u);
+            max_u = max_u.max(local_max_u);
+            min_v = min_v.min(local_min_v);
+            max_v = max_v.max(local_max_v);
             has_any = true;
         }
 
@@ -230,6 +256,9 @@ impl Obb {
         let center_v = (min_v + max_v) * 0.5;
         let center = axis_x * center_u + axis_y * center_v;
         let size = Vec2::new((max_u - min_u).max(0.0), (max_v - min_v).max(0.0));
+        if !center.is_finite() || !size.is_finite() {
+            return None;
+        }
         Some(Self::from_center_size(center, size, angle))
     }
 }
@@ -255,14 +284,16 @@ pub fn point_in_quad(quad: &[Vec2; 4], point: Vec2) -> bool {
     if !point.is_finite() || quad.iter().any(|p| !p.is_finite()) {
         return false;
     }
-    // 使用有向面积（鞋带公式 2 倍面积）拒绝退化四边形。
+    // 以 `quad[0]` 为局部原点计算有向面积（鞋带公式 2 倍面积），
+    // 消除大世界坐标下的大数相减精度灾难，并拒绝退化或溢出四边形。
+    let origin = quad[0];
     let mut double_area = 0.0_f32;
     for i in 0..4 {
-        let a = quad[i];
-        let b = quad[(i + 1) % 4];
+        let a = quad[i] - origin;
+        let b = quad[(i + 1) % 4] - origin;
         double_area += a.cross(b);
     }
-    if double_area.abs() <= 1e-12 {
+    if !(double_area.is_finite() && double_area.abs() > 1e-12) {
         return false;
     }
 
@@ -272,6 +303,9 @@ pub fn point_in_quad(quad: &[Vec2; 4], point: Vec2) -> bool {
         let a = quad[i];
         let b = quad[(i + 1) % 4];
         let cross = (b - a).cross(point - a);
+        if !cross.is_finite() {
+            return false;
+        }
         if cross > 1e-6 {
             has_pos = true;
         } else if cross < -1e-6 {
@@ -294,12 +328,18 @@ fn separated_on_axis(poly_a: &[Vec2], poly_b: &[Vec2], axis: Vec2) -> bool {
     let (mut min_a, mut max_a) = (f32::INFINITY, f32::NEG_INFINITY);
     for p in poly_a {
         let proj = p.dot(dir);
+        if !proj.is_finite() {
+            return false;
+        }
         min_a = min_a.min(proj);
         max_a = max_a.max(proj);
     }
     let (mut min_b, mut max_b) = (f32::INFINITY, f32::NEG_INFINITY);
     for p in poly_b {
         let proj = p.dot(dir);
+        if !proj.is_finite() {
+            return false;
+        }
         min_b = min_b.min(proj);
         max_b = max_b.max(proj);
     }
@@ -320,13 +360,13 @@ pub fn sat_convex_polygons_intersect(poly_a: &[Vec2], poly_b: &[Vec2]) -> bool {
 
     for i in 0..poly_a.len() {
         let edge = poly_a[(i + 1) % poly_a.len()] - poly_a[i];
-        if separated_on_axis(poly_a, poly_b, edge.perp()) {
+        if !edge.is_finite() || separated_on_axis(poly_a, poly_b, edge.perp()) {
             return false;
         }
     }
     for i in 0..poly_b.len() {
         let edge = poly_b[(i + 1) % poly_b.len()] - poly_b[i];
-        if separated_on_axis(poly_a, poly_b, edge.perp()) {
+        if !edge.is_finite() || separated_on_axis(poly_a, poly_b, edge.perp()) {
             return false;
         }
     }
@@ -336,10 +376,10 @@ pub fn sat_convex_polygons_intersect(poly_a: &[Vec2], poly_b: &[Vec2]) -> bool {
 /// 基于分离轴定理（SAT）判定凸四边形 `quad` 与轴对齐矩形 `rect` 是否相交或相触。
 ///
 /// 即使 `rect` 退化为水平/垂直线段或单点（`size.x == 0` 或 `size.y == 0`），
-/// 显式检验世界坐标轴仍可给出精确结果；负尺寸或非有限矩形直接返回 `false`。
-#[must_use]
+/// 显式检验世界坐标轴仍可给出精确结果；负尺寸或非有限矩形直接返回 `false`。\n#[must_use]
 pub fn quad_intersects_rect(quad: &[Vec2; 4], rect: Rect) -> bool {
     if !rect.is_finite()
+        || !rect.max().is_finite()
         || rect.size.x < 0.0
         || rect.size.y < 0.0
         || quad.iter().any(|p| !p.is_finite())
@@ -359,6 +399,9 @@ pub fn quad_intersects_rect(quad: &[Vec2; 4], rect: Rect) -> bool {
     let mut has_edge = false;
     for i in 0..4 {
         let edge = quad[(i + 1) % 4] - quad[i];
+        if !edge.is_finite() {
+            return false;
+        }
         if edge.length_squared() > 1e-12 {
             has_edge = true;
             if separated_on_axis(quad, &rect_corners, edge.perp()) {
@@ -474,5 +517,33 @@ mod tests {
         for corner in o1.corners().into_iter().chain(o2.corners()) {
             assert!(padded.contains_point(corner));
         }
+    }
+
+    /// 大坐标下的四边形命中应保持精度，极端溢出或非有限输入应安全返回 false / None。
+    #[test]
+    fn large_coordinates_stay_accurate_and_overflow_inputs_return_safely() {
+        let big = rect(1_000_000.0, 1_000_000.0, 100.0, 50.0);
+        let obb = Obb::new(big, FRAC_PI_4);
+        let quad = obb.corners();
+        assert!(point_in_quad(&quad, big.center()));
+        assert!(!point_in_quad(&quad, big.center() + Vec2::new(200.0, 0.0)));
+
+        let huge_quad = [
+            Vec2::new(f32::MAX, f32::MAX),
+            Vec2::new(-f32::MAX, f32::MAX),
+            Vec2::new(-f32::MAX, -f32::MAX),
+            Vec2::new(f32::MAX, -f32::MAX),
+        ];
+        assert!(!point_in_quad(&huge_quad, Vec2::ZERO));
+        assert!(!quad_intersects_rect(
+            &huge_quad,
+            rect(0.0, 0.0, 10.0, 10.0)
+        ));
+        assert!(!quad_intersects_rect(
+            &quad,
+            rect(f32::MAX, 0.0, f32::MAX, 10.0)
+        ));
+        assert!(Obb::from_points([Vec2::new(f32::MAX, f32::MAX)], FRAC_PI_4).is_none());
+        assert!(Obb::group_bounds([Obb::new(rect(f32::MAX, 0.0, 10.0, 10.0), 0.0)], 0.0).is_none());
     }
 }

@@ -42,7 +42,50 @@ pub struct LayoutStats {
 impl LayoutStats {
     #[must_use]
     pub fn total_us(&self) -> u64 {
-        self.taffy_us + self.sync_us
+        self.taffy_us.saturating_add(self.sync_us)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 浮点安全清洗与位级比较辅助
+// ---------------------------------------------------------------------------
+
+#[inline]
+fn sanitize_finite(v: f32) -> f32 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
+#[inline]
+fn sanitize_non_negative(v: f32) -> f32 {
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
+}
+
+#[inline]
+fn sanitize_viewport_axis(v: f32) -> f32 {
+    if v.is_finite() { v.max(1.0) } else { 1.0 }
+}
+
+#[inline]
+fn dim_eq_bits(a: Dim, b: Dim) -> bool {
+    a.unit == b.unit && a.value.to_bits() == b.value.to_bits()
+}
+
+#[inline]
+fn edges_eq_bits(a: Edges, b: Edges) -> bool {
+    a.left.to_bits() == b.left.to_bits()
+        && a.top.to_bits() == b.top.to_bits()
+        && a.right.to_bits() == b.right.to_bits()
+        && a.bottom.to_bits() == b.bottom.to_bits()
+}
+
+#[inline]
+fn opt_vec2_eq_bits(a: Option<Vec2>, b: Option<Vec2>) -> bool {
+    match (a, b) {
+        (Some(va), Some(vb)) => {
+            va.x.to_bits() == vb.x.to_bits() && va.y.to_bits() == vb.y.to_bits()
+        }
+        (None, None) => true,
+        _ => false,
     }
 }
 
@@ -52,25 +95,25 @@ impl LayoutStats {
 
 fn dim(d: Dim) -> Dimension {
     match d.kind() {
-        DimUnit::Px => Dimension::length(d.value),
-        DimUnit::Percent => Dimension::percent((d.value / 100.0).max(0.0)),
+        DimUnit::Px => Dimension::length(sanitize_non_negative(d.value)),
+        DimUnit::Percent => Dimension::percent(sanitize_non_negative(d.value / 100.0)),
         // `fr` 是网格概念；作为 flex basis 时，直接使用字面值是最合理的近似。
         //
-        DimUnit::Fr => Dimension::length(d.value),
+        DimUnit::Fr => Dimension::length(sanitize_non_negative(d.value)),
         DimUnit::Auto => Dimension::auto(),
     }
 }
 
 fn inset(d: Dim) -> LengthPercentageAuto {
     match d.kind() {
-        DimUnit::Px => LengthPercentageAuto::length(d.value),
-        DimUnit::Percent => LengthPercentageAuto::percent((d.value / 100.0).max(0.0)),
+        DimUnit::Px => LengthPercentageAuto::length(sanitize_finite(d.value)),
+        DimUnit::Percent => LengthPercentageAuto::percent(sanitize_non_negative(d.value / 100.0)),
         _ => LengthPercentageAuto::auto(),
     }
 }
 
 fn fixed(v: f32) -> LengthPercentage {
-    LengthPercentage::length(v)
+    LengthPercentage::length(sanitize_non_negative(v))
 }
 
 /// 将 `Dim` 轨道映射为 Taffy 的最小/最大轨道尺寸对。
@@ -78,18 +121,25 @@ fn grid_track<S: taffy::style::CheapCloneStr>(d: Dim) -> taffy::style::GridTempl
     use taffy::style::{MaxTrackSizingFunction, MinTrackSizingFunction};
     use taffy::style_helpers;
     match d.kind() {
-        DimUnit::Px => style_helpers::minmax(
-            MinTrackSizingFunction::length(d.value.max(0.0)),
-            MaxTrackSizingFunction::length(d.value.max(0.0)),
-        ),
+        DimUnit::Px => {
+            let len = sanitize_non_negative(d.value);
+            style_helpers::minmax(
+                MinTrackSizingFunction::length(len),
+                MaxTrackSizingFunction::length(len),
+            )
+        }
         DimUnit::Percent => {
-            let percent = (d.value / 100.0).clamp(0.0, 1.0);
+            let percent = if d.value.is_finite() {
+                (d.value / 100.0).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             style_helpers::minmax(
                 MinTrackSizingFunction::percent(percent),
                 MaxTrackSizingFunction::percent(percent),
             )
         }
-        DimUnit::Fr => style_helpers::flex(d.value.max(0.0)),
+        DimUnit::Fr => style_helpers::flex(sanitize_non_negative(d.value)),
         DimUnit::Auto => style_helpers::minmax(
             MinTrackSizingFunction::auto(),
             MaxTrackSizingFunction::auto(),
@@ -101,17 +151,16 @@ fn grid_track<S: taffy::style::CheapCloneStr>(d: Dim) -> taffy::style::GridTempl
 fn grid_placement(start: i16, span_count: u8) -> taffy::Line<taffy::style::GridPlacement> {
     use taffy::style::GridPlacement;
     use taffy::style_helpers::{line, span};
-    let span_count = u16::from(span_count);
     if span_count > 0 {
         if start > 0 {
             taffy::Line {
                 start: line(start),
-                end: line(start + i16::try_from(span_count).unwrap_or(i16::MAX)),
+                end: line(start.saturating_add(i16::from(span_count))),
             }
         } else {
             taffy::Line {
                 start: GridPlacement::Auto,
-                end: span(span_count),
+                end: span(u16::from(span_count)),
             }
         }
     } else if start > 0 {
@@ -234,11 +283,11 @@ fn style_for_desc(d: &RawNodeDesc) -> Style {
             bottom: fixed(d.border_width),
         },
         gap: taffy::Size {
-            width: LengthPercentage::length(d.gap_column),
-            height: LengthPercentage::length(d.gap_row),
+            width: fixed(d.gap_column),
+            height: fixed(d.gap_row),
         },
-        flex_grow: d.flex_grow.max(0.0),
-        flex_shrink: d.flex_shrink.max(0.0),
+        flex_grow: sanitize_non_negative(d.flex_grow),
+        flex_shrink: sanitize_non_negative(d.flex_shrink),
         flex_basis: dim(d.flex_basis),
         position: match d.position_kind() {
             Position::Relative => taffy::Position::Relative,
@@ -282,7 +331,7 @@ fn style_for_desc(d: &RawNodeDesc) -> Style {
         },
         ..Default::default()
     };
-    if d.aspect_ratio > 0.0 {
+    if d.aspect_ratio.is_finite() && d.aspect_ratio > 0.0 {
         style.aspect_ratio = Some(d.aspect_ratio);
     }
     // `fr` 表示“可用空间的份额”，而非像素值。若将其直接映射为字面 `1.0` 像素，
@@ -294,12 +343,13 @@ fn style_for_desc(d: &RawNodeDesc) -> Style {
         // 只有比例轴贡献份额；另一轴仍保持长度（例如 `40 px` 的高度不应变成拉伸因子）。
         //
         style.flex_grow = match (width_fr, height_fr) {
-            (true, true) => d.width.value.max(d.height.value),
-            (true, false) => d.width.value,
-            (false, true) => d.height.value,
-            (false, false) => unreachable!(),
-        }
-        .max(0.0);
+            (true, true) => {
+                sanitize_non_negative(d.width.value).max(sanitize_non_negative(d.height.value))
+            }
+            (true, false) => sanitize_non_negative(d.width.value),
+            (false, true) => sanitize_non_negative(d.height.value),
+            (false, false) => 0.0,
+        };
         style.flex_basis = Dimension::length(0.0);
         if width_fr {
             style.size.width = Dimension::auto();
@@ -341,21 +391,23 @@ fn measure_leaf(
         .and_then(|id| world.get(id))
         .and_then(|n| n.measure)
         .unwrap_or(Vec2::ZERO);
+    let intrinsic_w = sanitize_non_negative(intrinsic.x);
+    let intrinsic_h = sanitize_non_negative(intrinsic.y);
     taffy::compute_leaf_layout(
         input,
         style,
         |_, _| 0.0,
         |known, _| taffy::Size {
-            width: known.width.unwrap_or(intrinsic.x).max(0.0),
-            height: known.height.unwrap_or(intrinsic.y).max(0.0),
+            width: sanitize_non_negative(known.width.unwrap_or(intrinsic_w)),
+            height: sanitize_non_negative(known.height.unwrap_or(intrinsic_h)),
         },
     )
 }
 
 fn available(viewport: Vec2) -> taffy::Size<AvailableSpace> {
     taffy::Size {
-        width: AvailableSpace::Definite(viewport.x.max(1.0)),
-        height: AvailableSpace::Definite(viewport.y.max(1.0)),
+        width: AvailableSpace::Definite(sanitize_viewport_axis(viewport.x)),
+        height: AvailableSpace::Definite(sanitize_viewport_axis(viewport.y)),
     }
 }
 
@@ -368,8 +420,8 @@ fn definite_size(world: &UiWorld, id: NodeId) -> (Option<f32>, Option<f32>) {
         return (None, None);
     };
     let px = |d: Dim| {
-        if d.unit == DimUnit::Px as u8 {
-            Some(d.value)
+        if d.unit == DimUnit::Px as u8 && d.value.is_finite() {
+            Some(d.value.max(0.0))
         } else {
             None
         }
@@ -379,10 +431,10 @@ fn definite_size(world: &UiWorld, id: NodeId) -> (Option<f32>, Option<f32>) {
 
 fn rect_of(layout: &Layout) -> Rect {
     Rect::new(
-        layout.location.x,
-        layout.location.y,
-        layout.size.width,
-        layout.size.height,
+        sanitize_finite(layout.location.x),
+        sanitize_finite(layout.location.y),
+        sanitize_non_negative(layout.size.width),
+        sanitize_non_negative(layout.size.height),
     )
 }
 
@@ -519,21 +571,23 @@ impl LayoutStyleKey {
     }
 
     /// 精确比对 `RawNodeDesc` 中所有参与 `style_for_desc` 计算的字段，避免漏更新。
+    ///
+    /// 对浮点字段统一采用位级比较，防止 `NaN != NaN` 导致每帧持续击穿样式缓存。
     fn matches_desc(&self, d: &RawNodeDesc) -> bool {
-        if self.width != d.width
-            || self.height != d.height
-            || self.min_width != d.min_width
-            || self.min_height != d.min_height
-            || self.max_width != d.max_width
-            || self.max_height != d.max_height
-            || self.padding != d.padding
-            || self.margin != d.margin
-            || self.inset != d.inset
+        if !dim_eq_bits(self.width, d.width)
+            || !dim_eq_bits(self.height, d.height)
+            || !dim_eq_bits(self.min_width, d.min_width)
+            || !dim_eq_bits(self.min_height, d.min_height)
+            || !dim_eq_bits(self.max_width, d.max_width)
+            || !dim_eq_bits(self.max_height, d.max_height)
+            || !edges_eq_bits(self.padding, d.padding)
+            || !edges_eq_bits(self.margin, d.margin)
+            || !edges_eq_bits(self.inset, d.inset)
             || self.gap_row.to_bits() != d.gap_row.to_bits()
             || self.gap_column.to_bits() != d.gap_column.to_bits()
             || self.flex_grow.to_bits() != d.flex_grow.to_bits()
             || self.flex_shrink.to_bits() != d.flex_shrink.to_bits()
-            || self.flex_basis != d.flex_basis
+            || !dim_eq_bits(self.flex_basis, d.flex_basis)
             || self.aspect_ratio.to_bits() != d.aspect_ratio.to_bits()
             || self.border_width.to_bits() != d.border_width.to_bits()
             || self.display != d.display
@@ -558,8 +612,14 @@ impl LayoutStyleKey {
             let rows = usize::from(d.grid_row_count).min(d.grid_rows.len());
             tracks.col_count == d.grid_col_count
                 && tracks.row_count == d.grid_row_count
-                && tracks.cols[..cols] == d.grid_cols[..cols]
-                && tracks.rows[..rows] == d.grid_rows[..rows]
+                && tracks.cols[..cols]
+                    .iter()
+                    .zip(&d.grid_cols[..cols])
+                    .all(|(&a, &b)| dim_eq_bits(a, b))
+                && tracks.rows[..rows]
+                    .iter()
+                    .zip(&d.grid_rows[..rows])
+                    .all(|(&a, &b)| dim_eq_bits(a, b))
         } else {
             self.grid_tracks.is_none()
         }
@@ -607,6 +667,8 @@ pub struct LayoutEngine {
     scratch_children: Vec<taffy::NodeId>,
     /// 复用的死节点检测缓冲区，避免全树同步时每帧分配 `Vec`。
     scratch_dead: Vec<NodeId>,
+    /// 复用的自定义文本测量结果暂存缓冲区，避免 `solve_with_measurer` 每帧重复分配 `Vec`。
+    scratch_measured: Vec<(NodeId, Vec2)>,
     /// 复用的孤立边界子树求解暂存区，避免增量边界重排重复分配 `TaffyTree` 与中间容器。
     isolated_scratch: IsolatedSolverScratch,
 }
@@ -638,6 +700,7 @@ impl LayoutEngine {
             scratch_stack: Vec::new(),
             scratch_children: Vec::new(),
             scratch_dead: Vec::new(),
+            scratch_measured: Vec::new(),
             isolated_scratch: IsolatedSolverScratch::new(),
         }
     }
@@ -653,6 +716,7 @@ impl LayoutEngine {
         self.scratch_stack.clear();
         self.scratch_children.clear();
         self.scratch_dead.clear();
+        self.scratch_measured.clear();
         self.isolated_scratch.clear();
     }
 
@@ -772,7 +836,7 @@ impl LayoutEngine {
                             cached.measure = measure;
                             cached.text_hash = text_hash;
                             cached.measure_fingerprint = measure_fingerprint;
-                        } else if cached.measure != measure
+                        } else if !opt_vec2_eq_bits(cached.measure, measure)
                             || cached.text_hash != text_hash
                             || cached.measure_fingerprint != measure_fingerprint
                         {
@@ -917,10 +981,11 @@ impl LayoutEngine {
         };
 
         let start = std::time::Instant::now();
-        let mut measured: Vec<(NodeId, Vec2)> = Vec::new();
+        self.scratch_measured.clear();
         {
             let world_ref: &UiWorld = world;
             let taffy = &mut self.taffy;
+            let measured = &mut self.scratch_measured;
             let _ = taffy.compute_layout_with_measure(
                 taffy_root,
                 available(viewport),
@@ -934,12 +999,12 @@ impl LayoutEngine {
                         ctx.map(|c| *c),
                         world_ref,
                         &mut measure_fn,
-                        &mut measured,
+                        measured,
                     )
                 },
             );
         }
-        for (id, size) in measured {
+        for &(id, size) in &self.scratch_measured {
             if let Some(node) = world.get_mut(id) {
                 node.measure = Some(size);
             }
@@ -947,7 +1012,7 @@ impl LayoutEngine {
                 cached.measure = Some(size);
             }
         }
-        let taffy_us = start.elapsed().as_micros() as u64;
+        let taffy_us = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
 
         let visited = self.collect(world, root);
         world.apply_rects(&self.rects);
@@ -959,11 +1024,12 @@ impl LayoutEngine {
         }
     }
 
-    /// 读取边界上一次布局得到的尺寸，若尚无记录则读取世界树中的当前矩形尺寸。
+    /// 读取边界上一次布局得到的尺寸，若尚无记录则安全读取世界树中的当前矩形尺寸。
     fn previous_boundary_size(&self, world: &UiWorld, boundary: NodeId) -> Vec2 {
-        self.rects
-            .get(&boundary)
-            .map_or_else(|| world.node(boundary).rect.size, |r| r.size)
+        self.rects.get(&boundary).map_or_else(
+            || world.get(boundary).map_or(Vec2::ZERO, |n| n.rect.size),
+            |r| r.size,
+        )
     }
 
     /// 将 `self.isolated_scratch` 的最新求解结果提交到 `self.rects`、`self.cache` 与 `world`。
@@ -1020,18 +1086,18 @@ impl LayoutEngine {
                 boundaries
                     .par_iter()
                     .map(|b| {
-                        let prev_size = world.node(*b).rect.size;
+                        let prev_size = world.get(*b).map_or(Vec2::ZERO, |n| n.rect.size);
                         let (space, _, _) = resolve_boundary_space(world, *b, prev_size, viewport);
                         solve_isolated(world, *b, space)
                     })
                     .collect()
             });
-            let taffy_us = start.elapsed().as_micros() as u64;
+            let taffy_us = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
 
             let mut visited = 0u32;
             for (chunk, boundary) in nested.into_iter().zip(boundaries.iter().copied()) {
                 let (fixed_w, fixed_h) = definite_size(world, boundary);
-                visited += commit_boundary_chunk(
+                visited = visited.saturating_add(commit_boundary_chunk(
                     world,
                     &mut self.rects,
                     &mut self.cache,
@@ -1043,11 +1109,11 @@ impl LayoutEngine {
                     },
                     &chunk,
                     &[],
-                );
+                ));
             }
             return LayoutStats {
                 nodes_visited: visited,
-                boundaries_solved: boundaries.len() as u32,
+                boundaries_solved: u32::try_from(boundaries.len()).unwrap_or(u32::MAX),
                 taffy_us,
                 sync_us: 0,
             };
@@ -1313,15 +1379,17 @@ fn resolve_boundary_space(
     viewport: Vec2,
 ) -> (Vec2, Option<f32>, Option<f32>) {
     let (fixed_w, fixed_h) = definite_size(world, boundary);
+    let safe_vp_x = sanitize_viewport_axis(viewport.x);
+    let safe_vp_y = sanitize_viewport_axis(viewport.y);
     let fallback_w = if fallback.x.is_finite() && fallback.x > 0.0 {
         fallback.x
     } else {
-        viewport.x
+        safe_vp_x
     };
     let fallback_h = if fallback.y.is_finite() && fallback.y > 0.0 {
         fallback.y
     } else {
-        viewport.y
+        safe_vp_y
     };
     let space = Vec2::new(fixed_w.unwrap_or(fallback_w), fixed_h.unwrap_or(fallback_h));
     (space, fixed_w, fixed_h)
@@ -1351,14 +1419,14 @@ where
         return measure_leaf(input, style, Some(id), world);
     }
     let known_width = input.known_dimensions.width.or(input.parent_size.width);
-    let intrinsic = measure_fn(id, known_width, input.available_space);
+    let raw_intrinsic = measure_fn(id, known_width, input.available_space);
+    let intrinsic = Vec2::new(
+        sanitize_non_negative(raw_intrinsic.x),
+        sanitize_non_negative(raw_intrinsic.y),
+    );
     measured.push((id, intrinsic));
-    let width = input.known_dimensions.width.unwrap_or(intrinsic.x).max(0.0);
-    let height = input
-        .known_dimensions
-        .height
-        .unwrap_or(intrinsic.y)
-        .max(0.0);
+    let width = sanitize_non_negative(input.known_dimensions.width.unwrap_or(intrinsic.x));
+    let height = sanitize_non_negative(input.known_dimensions.height.unwrap_or(intrinsic.y));
     LayoutOutput::from_outer_size(taffy::Size { width, height })
 }
 
@@ -1379,6 +1447,9 @@ fn commit_boundary_chunk(
     chunk: &[(NodeId, Rect)],
     measured: &[(NodeId, Vec2)],
 ) -> u32 {
+    let Some(placement) = world.get(target.id).map(|node| node.rect) else {
+        return 0;
+    };
     for &(id, size) in measured {
         if let Some(node) = world.get_mut(id) {
             node.measure = Some(size);
@@ -1387,7 +1458,6 @@ fn commit_boundary_chunk(
             cached.measure = Some(size);
         }
     }
-    let placement = world.node(target.id).rect;
     changed.clear();
     for &(id, r) in chunk {
         rects.insert(id, r);
@@ -1405,7 +1475,7 @@ fn commit_boundary_chunk(
         }
     }
     world.apply_rects_from(rects, changed, target.id);
-    chunk.len() as u32
+    u32::try_from(chunk.len()).unwrap_or(u32::MAX)
 }
 
 /// 孤立子树求解的可复用暂存区，避免每次增量边界重排重复分配 `TaffyTree` 与中间容器。
@@ -1454,13 +1524,14 @@ impl IsolatedSolverScratch {
         self.created.clear();
         self.created.reserve(self.order.len());
         for &id in &self.order {
-            let t = self
-                .tree
-                .new_leaf_with_context(style_for(world, id), id)
-                .expect("leaf");
-            self.created.insert(id, t);
+            if let Ok(t) = self.tree.new_leaf_with_context(style_for(world, id), id) {
+                self.created.insert(id, t);
+            }
         }
         for &id in &self.order {
+            let Some(&parent_t) = self.created.get(&id) else {
+                continue;
+            };
             self.kids.clear();
             self.kids.extend(
                 world
@@ -1468,7 +1539,7 @@ impl IsolatedSolverScratch {
                     .filter_map(|c| self.created.get(&c).copied()),
             );
             if !self.kids.is_empty() {
-                let _ = self.tree.set_children(self.created[&id], &self.kids);
+                let _ = self.tree.set_children(parent_t, &self.kids);
             }
         }
         self.created.get(&root).copied()
@@ -1479,7 +1550,9 @@ impl IsolatedSolverScratch {
         self.out.clear();
         self.out.reserve(self.order.len());
         for &id in &self.order {
-            if let Ok(l) = self.tree.layout(self.created[&id]) {
+            if let Some(&t) = self.created.get(&id)
+                && let Ok(l) = self.tree.layout(t)
+            {
                 self.out.push((id, rect_of(l)));
             }
         }
@@ -3086,5 +3159,123 @@ mod tests {
         );
         assert_eq!(engine.rect(a).expect("a rect").origin.y, 0.0);
         assert_eq!(engine.rect(c).expect("c rect").origin.y, 40.0);
+    }
+
+    /// 非有限样式值、视口尺寸与测量回调输出均应被清洗，保证所有布局矩形有限且非负。
+    #[test]
+    fn non_finite_style_viewport_and_measure_outputs_produce_finite_rects() {
+        let mut w = UiWorld::new();
+        let root = w.root();
+        w.node_mut(root).desc.width = Dim::px(f32::NAN);
+        w.node_mut(root).desc.height = Dim::px(f32::INFINITY);
+        w.node_mut(root).desc.padding = Edges::all(f32::NAN);
+        w.node_mut(root).desc = w.node(root).desc.gap(f32::INFINITY);
+
+        let mut bad_child = RawNodeDesc::container();
+        bad_child.width = Dim::px(f32::NEG_INFINITY);
+        bad_child.height = Dim::percent(f32::NAN);
+        bad_child.flex_grow = f32::NAN;
+        bad_child.flex_shrink = f32::INFINITY;
+        bad_child.aspect_ratio = f32::NAN;
+        let child = w.insert(root, bad_child, loc());
+        let text = w.insert(root, RawNodeDesc::text(), loc());
+
+        let mut engine = LayoutEngine::new();
+        let bad_measure = |_id: NodeId, _w: Option<f32>, _avail: taffy::Size<AvailableSpace>| {
+            Vec2::new(f32::NAN, f32::INFINITY)
+        };
+        engine.solve_with_measurer(
+            &mut w,
+            root,
+            Vec2::new(f32::NAN, f32::INFINITY),
+            bad_measure,
+        );
+        engine.solve_with_measurer(&mut w, root, Vec2::new(400.0, 300.0), bad_measure);
+
+        for id in [root, child, text] {
+            let r = engine.rect(id).expect("finite rect");
+            assert!(r.origin.x.is_finite() && r.origin.y.is_finite());
+            assert!(r.size.x.is_finite() && r.size.y.is_finite());
+            assert!(r.size.x >= 0.0 && r.size.y >= 0.0);
+        }
+    }
+
+    /// `grid_placement` 在接近 `i16::MAX` 时必须饱和相加，不得触发整数溢出。
+    #[test]
+    fn grid_placement_saturates_near_i16_max_without_overflow() {
+        let clamped = grid_placement(i16::MAX, u8::MAX);
+        assert_eq!(
+            clamped.start,
+            taffy::GridPlacement::from_line_index(i16::MAX)
+        );
+        assert_eq!(clamped.end, taffy::GridPlacement::from_line_index(i16::MAX));
+
+        let auto_span = grid_placement(0, 3);
+        assert_eq!(auto_span.start, taffy::GridPlacement::Auto);
+        assert_eq!(auto_span.end, taffy::GridPlacement::from_span(3));
+    }
+
+    /// 含 `NaN` 维度或测量值的节点在连续求解时应命中样式缓存，避免每帧无意义重建。
+    #[test]
+    fn nan_dimension_and_measure_do_not_thrash_layout_cache() {
+        let viewport = Vec2::new(320.0, 240.0);
+        let mut w = UiWorld::new();
+        let root = w.root();
+        w.node_mut(root).desc.width = Dim::px(viewport.x);
+        w.node_mut(root).desc.height = Dim::px(viewport.y);
+
+        let mut desc = RawNodeDesc::container();
+        desc.width = Dim::px(f32::NAN);
+        desc.height = Dim::px(40.0);
+        assert!(
+            LayoutStyleKey::from_desc(&desc).matches_desc(&desc),
+            "bitwise style key must treat unchanged NaN as equal"
+        );
+        let _child = w.insert(root, desc, loc());
+        let text = w.insert(root, RawNodeDesc::text(), loc());
+        w.node_mut(text).measure = Some(Vec2::new(f32::NAN, 20.0));
+
+        let measure_calls = std::sync::atomic::AtomicUsize::new(0);
+        let measure = |_id: NodeId, _w: Option<f32>, _avail: taffy::Size<AvailableSpace>| {
+            measure_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Vec2::new(f32::NAN, 20.0)
+        };
+        let mut engine = LayoutEngine::new();
+        engine.solve_with_measurer(&mut w, root, viewport, &measure);
+        let calls_after_first = measure_calls.load(std::sync::atomic::Ordering::Relaxed);
+        engine.solve_with_measurer(&mut w, root, viewport, &measure);
+        assert_eq!(
+            measure_calls.load(std::sync::atomic::Ordering::Relaxed),
+            calls_after_first,
+            "unchanged NaN style/measure must hit cache without remeasuring"
+        );
+    }
+
+    /// 对已删除的失效 `NodeId` 调用子树或边界求解不得 panic，且不得破坏其余节点。
+    #[test]
+    fn stale_node_id_in_subtree_and_boundary_solves_does_not_panic() {
+        let viewport = Vec2::new(400.0, 300.0);
+        let mut w = UiWorld::new();
+        let root = w.root();
+        w.node_mut(root).desc.width = Dim::px(viewport.x);
+        w.node_mut(root).desc.height = Dim::px(viewport.y);
+
+        let keep = w.insert(root, RawNodeDesc::container().size(120.0, 50.0), loc());
+        let doomed = w.insert(
+            root,
+            RawNodeDesc::container()
+                .size(120.0, 50.0)
+                .flags(NodeFlags::CLIP),
+            loc(),
+        );
+
+        let mut engine = LayoutEngine::new();
+        engine.solve(&mut w, root, viewport);
+        let keep_before = engine.rect(keep).expect("keep rect");
+
+        w.remove(doomed);
+        engine.solve_subtree(&mut w, doomed, viewport);
+        engine.solve_boundaries(&mut w, &[doomed], viewport);
+        assert_eq!(engine.rect(keep), Some(keep_before));
     }
 }

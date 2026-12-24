@@ -178,11 +178,12 @@ impl Snapper {
     /// 使用指定配置构建求解器。
     #[must_use]
     pub fn new(config: SnapConfig) -> Self {
+        let initial_cap = config.max_candidates.min(1024);
         Self {
             config,
-            candidates: Vec::with_capacity(config.max_candidates),
-            edges_x: Vec::with_capacity(config.max_candidates * 3),
-            edges_y: Vec::with_capacity(config.max_candidates * 3),
+            candidates: Vec::with_capacity(initial_cap),
+            edges_x: Vec::with_capacity(initial_cap.saturating_mul(3)),
+            edges_y: Vec::with_capacity(initial_cap.saturating_mul(3)),
             result: SnapResult::default(),
             scratch: Vec::new(),
             retained: 0,
@@ -213,11 +214,32 @@ impl Snapper {
         viewport: Rect,
         zoom: f32,
     ) -> &SnapResult {
-        let padded = viewport.inflate(self.config.padding_px / zoom.max(1e-6));
+        if !moving.is_finite()
+            || !viewport.is_finite()
+            || !zoom.is_finite()
+            || zoom <= 0.0
+            || self.config.max_candidates == 0
+        {
+            self.candidates.clear();
+            self.retained = 0;
+            self.result.reset();
+            return &self.result;
+        }
+        let padding_px = if self.config.padding_px.is_finite() {
+            self.config.padding_px.max(0.0)
+        } else {
+            0.0
+        };
+        let pad_world = padding_px / zoom.max(1e-6);
+        let padded = if pad_world.is_finite() {
+            viewport.inflate(pad_world)
+        } else {
+            viewport
+        };
         self.candidates.clear();
         let candidates = &mut self.candidates;
         tree.for_each_intersecting(padded, |id, rect| {
-            if Some(id) != moving_id {
+            if Some(id) != moving_id && rect.is_finite() {
                 candidates.push(Candidate { rect, score: 0.0 });
             }
         });
@@ -227,11 +249,24 @@ impl Snapper {
 
     /// 针对显式候选列表执行求解（用于无头测试套件与单元测试）。
     pub fn snap(&mut self, moving: Rect, others: &[Rect], zoom: f32) -> &SnapResult {
+        if !moving.is_finite()
+            || !zoom.is_finite()
+            || zoom <= 0.0
+            || self.config.max_candidates == 0
+        {
+            self.candidates.clear();
+            self.retained = 0;
+            self.result.reset();
+            return &self.result;
+        }
         self.candidates.clear();
-        self.candidates.extend(others.iter().map(|rect| Candidate {
-            rect: *rect,
-            score: 0.0,
-        }));
+        self.candidates.extend(
+            others
+                .iter()
+                .copied()
+                .filter(Rect::is_finite)
+                .map(|rect| Candidate { rect, score: 0.0 }),
+        );
         self.rank(moving, zoom);
         self.solve(moving, zoom)
     }
@@ -254,18 +289,33 @@ impl Snapper {
     ///
     ///
     fn rank(&mut self, moving: Rect, zoom: f32) {
-        let centre = moving.center();
-        // 1 个世界单位等于 `zoom` 个屏幕像素。
-        let to_screen = zoom.max(1e-6);
-        for candidate in &mut self.candidates {
-            let delta = candidate.rect.center() - centre;
-            let distance = delta.length() * to_screen;
-            let area = candidate.rect.area().max(1.0) * to_screen * to_screen;
-            candidate.score = area / (distance + 16.0);
+        let cap = self.config.max_candidates;
+        if cap == 0 {
+            self.candidates.clear();
+            self.retained = 0;
+            return;
         }
-        self.candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
-        if self.candidates.len() > self.config.max_candidates {
-            self.candidates.truncate(self.config.max_candidates);
+        if self.candidates.len() > cap {
+            let centre = moving.center();
+            // 1 个世界单位等于 `zoom` 个屏幕像素。
+            let to_screen = zoom.max(1e-6);
+            for candidate in &mut self.candidates {
+                let delta = candidate.rect.center() - centre;
+                let distance = delta.length() * to_screen;
+                let area = candidate.rect.area().max(1.0) * to_screen * to_screen;
+                let raw = area / (distance + 16.0);
+                candidate.score = if raw.is_finite() {
+                    raw
+                } else if raw.is_sign_positive() {
+                    f32::MAX
+                } else {
+                    0.0
+                };
+            }
+            // 使用 O(N) 局部选择截取前 `cap` 个最显著候选，避免对全部候选执行 O(N log N) 全排序。
+            self.candidates
+                .select_nth_unstable_by(cap - 1, |a, b| b.score.total_cmp(&a.score));
+            self.candidates.truncate(cap);
         }
         self.retained = self.candidates.len();
     }
@@ -273,8 +323,21 @@ impl Snapper {
     fn solve(&mut self, moving: Rect, zoom: f32) -> &SnapResult {
         self.result.reset();
         let inv_zoom = 1.0 / zoom.max(1e-6);
-        let threshold = self.config.threshold_px * inv_zoom;
-        let min_gap = self.config.min_spacing_px * inv_zoom;
+        let threshold_px = if self.config.threshold_px.is_finite() {
+            self.config.threshold_px.max(0.0)
+        } else {
+            0.0
+        };
+        let min_spacing_px = if self.config.min_spacing_px.is_finite() {
+            self.config.min_spacing_px.max(0.0)
+        } else {
+            0.0
+        };
+        let threshold = threshold_px * inv_zoom;
+        let min_gap = min_spacing_px * inv_zoom;
+        if !threshold.is_finite() || threshold <= 0.0 || self.candidates.is_empty() {
+            return &self.result;
+        }
 
         self.edges_x.clear();
         self.edges_y.clear();
@@ -291,8 +354,10 @@ impl Snapper {
             });
             self.edges_y.push(Edge { coord: r.max().y });
         }
-        self.edges_x.sort_by(|a, b| a.coord.total_cmp(&b.coord));
-        self.edges_y.sort_by(|a, b| a.coord.total_cmp(&b.coord));
+        self.edges_x
+            .sort_unstable_by(|a, b| a.coord.total_cmp(&b.coord));
+        self.edges_y
+            .sort_unstable_by(|a, b| a.coord.total_cmp(&b.coord));
 
         let min = moving.min();
         let max = moving.max();
@@ -393,19 +458,20 @@ impl Snapper {
         let mut rects = core::mem::take(&mut self.scratch);
         rects.clear();
         rects.extend(self.candidates.iter().map(|c| c.rect));
-        rects.sort_by(|a, b| a.min().x.total_cmp(&b.min().x));
+        rects.sort_unstable_by(|a, b| a.min().x.total_cmp(&b.min().x));
         let mut best = aligned;
         for pair in rects.windows(2) {
             let (a, b) = (pair[0], pair[1]);
             let gap = b.min().x - a.max().x;
-            if gap < min_gap {
+            if !gap.is_finite() || gap < min_gap {
                 continue;
             }
             // 将移动矩形置于 `b` 之后或 `a` 之前，保持相同间距。
             let after = b.max().x + gap - moving.min().x;
             let before = a.min().x - gap - moving.max().x;
             for delta in [after, before] {
-                if delta.abs() <= threshold
+                if delta.is_finite()
+                    && delta.abs() <= threshold
                     && best.as_ref().is_none_or(|h| delta.abs() < h.delta.abs())
                 {
                     best = Some(Hit {
@@ -434,18 +500,19 @@ impl Snapper {
         let mut rects = core::mem::take(&mut self.scratch);
         rects.clear();
         rects.extend(self.candidates.iter().map(|c| c.rect));
-        rects.sort_by(|a, b| a.min().y.total_cmp(&b.min().y));
+        rects.sort_unstable_by(|a, b| a.min().y.total_cmp(&b.min().y));
         let mut best = aligned;
         for pair in rects.windows(2) {
             let (a, b) = (pair[0], pair[1]);
             let gap = b.min().y - a.max().y;
-            if gap < min_gap {
+            if !gap.is_finite() || gap < min_gap {
                 continue;
             }
             let after = b.max().y + gap - moving.min().y;
             let before = a.min().y - gap - moving.max().y;
             for delta in [after, before] {
-                if delta.abs() <= threshold
+                if delta.is_finite()
+                    && delta.abs() <= threshold
                     && best.as_ref().is_none_or(|h| delta.abs() < h.delta.abs())
                 {
                     best = Some(Hit {
@@ -692,5 +759,48 @@ mod tests {
         let r = s.snap(rect(1.0, 2.0, 3.0, 4.0), &[], 1.0);
         assert!(!r.is_snapped());
         assert!(r.guides.is_empty());
+    }
+
+    /// 极端 `max_candidates`、零上限以及非有限缩放/几何输入不得溢出、OOM 或产生非法吸附结果。
+    #[test]
+    fn extreme_config_and_non_finite_inputs_are_guarded() {
+        let mut huge_cap = Snapper::new(SnapConfig {
+            max_candidates: usize::MAX,
+            ..SnapConfig::default()
+        });
+        let others = [
+            rect(f32::NAN, 0.0, 20.0, 20.0),
+            rect(100.0, 100.0, 50.0, 50.0),
+            rect(0.0, 0.0, f32::INFINITY, 20.0),
+        ];
+        let r = huge_cap.snap(rect(102.0, 100.0, 20.0, 20.0), &others, 1.0);
+        assert!(r.snapped_x && r.snapped_y);
+        assert_eq!(huge_cap.retained_candidates(), 1);
+
+        // 非有限或非正缩放比与非有限移动矩形必须直接返回空结果。
+        assert!(
+            !huge_cap
+                .snap(rect(102.0, 100.0, 20.0, 20.0), &others, 0.0)
+                .is_snapped()
+        );
+        assert!(
+            !huge_cap
+                .snap(rect(102.0, 100.0, 20.0, 20.0), &others, f32::NAN)
+                .is_snapped()
+        );
+        assert!(
+            !huge_cap
+                .snap(rect(f32::NAN, 100.0, 20.0, 20.0), &others, 1.0)
+                .is_snapped()
+        );
+
+        // `max_candidates == 0` 应快速短路，不保留候选也不吸附。
+        let mut zero_cap = Snapper::new(SnapConfig {
+            max_candidates: 0,
+            ..SnapConfig::default()
+        });
+        let zr = zero_cap.snap(rect(102.0, 100.0, 20.0, 20.0), &others, 1.0);
+        assert!(!zr.is_snapped());
+        assert_eq!(zero_cap.retained_candidates(), 0);
     }
 }

@@ -123,11 +123,24 @@ impl Handle {
     /// by `rotation` radians around `bounds.center()`.
     #[must_use]
     pub fn obb_corners(bounds: Rect, rotation: f32) -> [Vec2; 4] {
+        let min = bounds.min();
+        let max = bounds.max();
+        let raw = [
+            Vec2::new(min.x, min.y),
+            Vec2::new(max.x, min.y),
+            Vec2::new(max.x, max.y),
+            Vec2::new(min.x, max.y),
+        ];
+        if rotation.abs() < 1e-6 || !rotation.is_finite() {
+            return raw;
+        }
+        let center = bounds.center();
+        let (sin, cos) = rotation.sin_cos();
         [
-            Self::NorthWest.position_rotated(bounds, rotation, 0.0),
-            Self::NorthEast.position_rotated(bounds, rotation, 0.0),
-            Self::SouthEast.position_rotated(bounds, rotation, 0.0),
-            Self::SouthWest.position_rotated(bounds, rotation, 0.0),
+            center + (raw[0] - center).rotate(cos, sin),
+            center + (raw[1] - center).rotate(cos, sin),
+            center + (raw[2] - center).rotate(cos, sin),
+            center + (raw[3] - center).rotate(cos, sin),
         ]
     }
 
@@ -146,11 +159,34 @@ impl Handle {
         radius: f32,
         rotate_offset: f32,
     ) -> Option<Self> {
+        if !bounds.is_finite()
+            || !rotation.is_finite()
+            || !point.is_finite()
+            || !radius.is_finite()
+            || !rotate_offset.is_finite()
+            || radius < 0.0
+        {
+            return None;
+        }
+        let radius_sq = radius * radius;
+        let center = bounds.center();
+        let rot = if rotation.abs() >= 1e-6 {
+            Some(rotation.sin_cos())
+        } else {
+            None
+        };
         let mut best: Option<(f32, Self)> = None;
         for handle in Self::ALL {
-            let delta = Self::position_rotated(handle, bounds, rotation, rotate_offset) - point;
-            let distance = delta.length_squared();
-            if distance <= radius * radius && best.is_none_or(|(d, _)| distance < d) {
+            let unrotated = handle.position(bounds, rotate_offset);
+            let pos = match rot {
+                Some((sin, cos)) => center + (unrotated - center).rotate(cos, sin),
+                None => unrotated,
+            };
+            let distance = (pos - point).length_squared();
+            if distance.is_finite()
+                && distance <= radius_sq
+                && best.is_none_or(|(d, _)| distance < d)
+            {
                 best = Some((distance, handle));
             }
         }
@@ -342,6 +378,9 @@ impl Marquee {
     /// 当拖拽距离大到足以构成框选而非点击时返回 true。
     #[must_use]
     pub fn is_active(&self, threshold: f32) -> bool {
+        if !self.origin.is_finite() || !self.current.is_finite() || !threshold.is_finite() {
+            return false;
+        }
         let r = self.rect();
         r.size.x.max(r.size.y) >= threshold
     }
@@ -468,7 +507,12 @@ impl Transform2 {
     #[must_use]
     pub fn apply_point(&self, point: Vec2) -> Vec2 {
         let local = point - self.anchor;
-        let rotated = local.rotate(self.rotation.cos(), self.rotation.sin());
+        let rotated = if self.rotation.is_finite() && self.rotation.abs() >= 1e-6 {
+            let (sin, cos) = self.rotation.sin_cos();
+            local.rotate(cos, sin)
+        } else {
+            local
+        };
         Vec2::new(
             self.anchor.x + rotated.x * self.scale.x + self.translate.x,
             self.anchor.y + rotated.y * self.scale.y + self.translate.y,
@@ -480,11 +524,27 @@ impl Transform2 {
     pub fn apply_rect(&self, rect: Rect) -> Rect {
         let min = rect.min();
         let max = rect.max();
+        let rot = if self.rotation.is_finite() && self.rotation.abs() >= 1e-6 {
+            Some(self.rotation.sin_cos())
+        } else {
+            None
+        };
+        let map_corner = |p: Vec2| {
+            let local = p - self.anchor;
+            let rotated = match rot {
+                Some((sin, cos)) => local.rotate(cos, sin),
+                None => local,
+            };
+            Vec2::new(
+                self.anchor.x + rotated.x * self.scale.x + self.translate.x,
+                self.anchor.y + rotated.y * self.scale.y + self.translate.y,
+            )
+        };
         let corners = [
-            self.apply_point(min),
-            self.apply_point(Vec2::new(max.x, min.y)),
-            self.apply_point(max),
-            self.apply_point(Vec2::new(min.x, max.y)),
+            map_corner(min),
+            map_corner(Vec2::new(max.x, min.y)),
+            map_corner(max),
+            map_corner(Vec2::new(min.x, max.y)),
         ];
         let mut out_min = corners[0];
         let mut out_max = corners[0];
@@ -586,6 +646,10 @@ impl HandleDrag {
     ///
     ///
     pub fn update(&mut self, pointer: Vec2, modifiers: Modifiers) -> Transform2 {
+        if !pointer.is_finite() || !self.start_pointer.is_finite() || !self.start_bounds.is_finite()
+        {
+            return Transform2::identity();
+        }
         if self.handle == Handle::Rotate {
             return self.rotate(pointer, modifiers);
         }
@@ -626,10 +690,16 @@ impl HandleDrag {
         // 零跨度轴（细线）保持其缩放：没有可缩放的长度，除以零会污染变换。
         //
         if start_vec.x.abs() > 1e-6 {
-            scale.x = now_vec.x / start_vec.x;
+            let ratio = now_vec.x / start_vec.x;
+            if ratio.is_finite() {
+                scale.x = ratio;
+            }
         }
         if start_vec.y.abs() > 1e-6 {
-            scale.y = now_vec.y / start_vec.y;
+            let ratio = now_vec.y / start_vec.y;
+            if ratio.is_finite() {
+                scale.y = ratio;
+            }
         }
 
         // 锁定单轴的控制柄不得将缩放泄漏到另一轴。
@@ -671,9 +741,15 @@ impl HandleDrag {
 
     fn rotate(&self, pointer: Vec2, modifiers: Modifiers) -> Transform2 {
         let centre = self.start_bounds.center();
+        if !centre.is_finite() {
+            return Transform2::identity();
+        }
         let start = (self.start_pointer - centre).normalized();
         let now = (pointer - centre).normalized();
         let mut angle = now.y.atan2(now.x) - start.y.atan2(start.x);
+        if !angle.is_finite() {
+            return Transform2::identity();
+        }
         // 折叠到 (-π, π] 区间。
         while angle > core::f32::consts::PI {
             angle -= core::f32::consts::TAU;
@@ -718,6 +794,9 @@ impl HandleDrag {
 
 #[inline]
 fn clamp_scale_with_flip(value: f32, floor: f32) -> f32 {
+    if !value.is_finite() {
+        return floor;
+    }
     if value < 0.0 {
         value.min(-floor)
     } else {
@@ -1173,5 +1252,36 @@ mod tests {
         for (handle, expected) in cases {
             assert_eq!(handle.to_rect_anchor(), expected);
         }
+    }
+
+    /// 非有限指针、非有限/负值命中半径与非有限框选均应安全返回而不产生 NaN 变换。
+    #[test]
+    fn non_finite_inputs_and_negative_radius_return_safely() {
+        let bounds = rect(10.0, 20.0, 100.0, 50.0);
+        assert!(Handle::hit_rotated(bounds, 0.3, Vec2::new(10.0, 20.0), -5.0, 20.0).is_none());
+        assert!(Handle::hit_rotated(bounds, 0.3, Vec2::new(10.0, 20.0), f32::NAN, 20.0).is_none());
+        assert!(Handle::hit_rotated(bounds, f32::NAN, Vec2::new(10.0, 20.0), 8.0, 20.0).is_none());
+        assert!(
+            Handle::hit_rotated(bounds, 0.0, Vec2::new(f32::INFINITY, 20.0), 8.0, 20.0).is_none()
+        );
+
+        let mut bad_marquee = Marquee::new(Vec2::new(f32::NAN, 0.0));
+        bad_marquee.drag_to(Vec2::new(50.0, 50.0));
+        assert!(!bad_marquee.is_active(4.0));
+        let mut good_marquee = Marquee::new(Vec2::ZERO);
+        good_marquee.drag_to(Vec2::new(50.0, 50.0));
+        assert!(!good_marquee.is_active(f32::NAN));
+
+        let mut resize = HandleDrag::new(Handle::SouthEast, bounds, Vec2::new(110.0, 70.0), 20.0);
+        assert_eq!(
+            resize.update(Vec2::new(f32::NAN, 70.0), Modifiers::NONE),
+            Transform2::identity()
+        );
+
+        let mut rotate = HandleDrag::new(Handle::Rotate, bounds, Vec2::new(60.0, 0.0), 20.0);
+        assert_eq!(
+            rotate.update(Vec2::new(60.0, f32::INFINITY), Modifiers::NONE),
+            Transform2::identity()
+        );
     }
 }
