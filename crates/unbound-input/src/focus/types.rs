@@ -660,11 +660,57 @@ impl TextInputMode {
     }
 }
 
-/// 焦点变更原因（5 态，已移除旧 `TextEntry`）。
+/// 输入来源类型（键鼠 / 手柄 / 触控），供 UI 焦点环显示策略与提示图标切换使用。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum InputSourceKind {
+    /// 键盘输入（默认显示焦点环并展示键盘按键提示）。
+    #[default]
+    Keyboard,
+    /// 鼠标或触控板指针输入（默认隐藏焦点环并展示键鼠提示）。
+    Mouse,
+    /// 游戏手柄输入（显示焦点环并切换手柄按键提示图标）。
+    Gamepad,
+    /// 触控屏直接点击输入（默认隐藏焦点环）。
+    Touch,
+}
+
+impl InputSourceKind {
+    /// 在 [`FocusVisualPolicy::Auto`] 策略下，该输入来源是否应显露焦点环。
+    #[must_use]
+    pub const fn shows_focus_ring(self) -> bool {
+        matches!(self, Self::Keyboard | Self::Gamepad)
+    }
+
+    /// 是否为游戏手柄来源。
+    #[must_use]
+    pub const fn is_gamepad(self) -> bool {
+        matches!(self, Self::Gamepad)
+    }
+
+    /// 是否为指针/触控类直接指向来源。
+    #[must_use]
+    pub const fn is_pointer(self) -> bool {
+        matches!(self, Self::Mouse | Self::Touch)
+    }
+
+    /// 映射为对应的 [`FocusCause`]。
+    #[must_use]
+    pub const fn to_focus_cause(self) -> FocusCause {
+        match self {
+            Self::Keyboard => FocusCause::Keyboard,
+            Self::Gamepad => FocusCause::Gamepad,
+            Self::Mouse | Self::Touch => FocusCause::Pointer,
+        }
+    }
+}
+
+/// 焦点变更原因（6 态，含手柄纯语义导航）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FocusCause {
     /// 键盘导航触发（`Tab` / `F6` / 漫游方向键等），显露焦点环。
     Keyboard,
+    /// 游戏手柄导航触发（十字键 / 左摇杆 / 肩键等），显露焦点环并标记手柄来源。
+    Gamepad,
     /// 指针点击触发，默认不显露焦点环。
     Pointer,
     /// 程序代码显式请求聚焦，默认不显露焦点环。
@@ -732,6 +778,46 @@ pub struct FocusTrapEntry {
     pub level: FocusTrapLevel,
 }
 
+/// 作用域级焦点陷阱声明（用于 Modal / Popup 嵌套压栈与初始焦点捕获）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FocusTrap {
+    /// 受约束的浮层或模态容器作用域标识。
+    pub scope: ScopeId,
+    /// 陷阱级别（模态截断或轻关闭）。
+    pub level: FocusTrapLevel,
+    /// 压栈时优先聚焦的初始目标节点（为空或失效时按作用域记忆或首个可聚焦节点回退）。
+    pub initial_focus: Option<FocusId>,
+}
+
+impl FocusTrap {
+    /// 构造模态作用域焦点陷阱。
+    #[must_use]
+    pub const fn modal(scope: ScopeId) -> Self {
+        Self {
+            scope,
+            level: FocusTrapLevel::Modal,
+            initial_focus: None,
+        }
+    }
+
+    /// 构造轻关闭浮层（Menu / Popup）作用域焦点陷阱。
+    #[must_use]
+    pub const fn light_dismiss(scope: ScopeId) -> Self {
+        Self {
+            scope,
+            level: FocusTrapLevel::LightDismiss,
+            initial_focus: None,
+        }
+    }
+
+    /// 指定压栈时优先捕获的初始焦点节点。
+    #[must_use]
+    pub const fn with_initial_focus(mut self, target: FocusId) -> Self {
+        self.initial_focus = Some(target);
+        self
+    }
+}
+
 /// 浮层关闭后的焦点恢复栈条目。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ReturnFocusEntry {
@@ -743,6 +829,37 @@ pub struct ReturnFocusEntry {
     pub fallback_scope: Option<ScopeId>,
     /// 浮层打开前的 `visual_active` 状态。
     pub prior_visual_active: bool,
+}
+
+/// 焦点记忆恢复路径与落点分类。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ReturnFocusOutcome {
+    /// 精确恢复至压栈前聚焦的原目标节点。
+    Exact(FocusId),
+    /// 原目标节点已销毁，按确定性回退链恢复至最近有效祖先作用域内的可用焦点。
+    NearestAncestor {
+        /// 命中的最近有效祖先作用域。
+        scope: ScopeId,
+        /// 恢复聚焦的目标节点。
+        target: FocusId,
+    },
+    /// 原目标与捕获祖先链均失效，回退至当前有效根（外层模态或根作用域）的默认焦点。
+    DefaultFallback(FocusId),
+    /// 跳过焦点恢复（例如轻关闭点击了外部其他可聚焦控件）。
+    Skipped,
+    /// 当前有效范围内无任何可用焦点，已合法清焦。
+    Cleared,
+}
+
+/// 退栈焦点记忆恢复执行报告（携带恢复路径分类与可选 [`FocusChanged`] 事件）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReturnFocus {
+    /// 已退栈的浮层作用域标识。
+    pub overlay_scope: ScopeId,
+    /// 恢复路径与落点分类。
+    pub outcome: ReturnFocusOutcome,
+    /// 若逻辑焦点发生变化，携带完整 [`FocusChanged`] 事件。
+    pub changed: Option<FocusChanged>,
 }
 
 /// `F6` / `Shift+F6` 地标区域导航的处理结果。

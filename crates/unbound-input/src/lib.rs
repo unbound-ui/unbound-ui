@@ -50,12 +50,15 @@ pub use exploded::{
 pub use focus::{
     ActivationPolicy, DEFAULT_LAST_FOCUSED_CAPACITY, DefaultActionPolicy,
     DirectionalNavigationMode, EscapePolicy, F6Result, FocusCause, FocusChanged, FocusConfig,
-    FocusDirection, FocusId, FocusKey, FocusManager, FocusNode, FocusScope, FocusTrapEntry,
-    FocusTrapLevel, FocusTree, FocusVisualPolicy, FocusVisualState, KeyCapturePolicy, NavAction,
-    NavOutcome, NavState, NavTopology, ReturnFocusEntry, RovingActivation, RovingKey,
-    RovingOrientation, RovingPolicy, ScopeId, TabNavigationMode, TextInputMode, TreeNavContext,
-    TreeNavOp, VirtualCollectionKind, derive_focus_id, derive_item_id, derive_scope_id, step_nav,
-    step_nav_with_custom,
+    FocusDirection, FocusId, FocusKey, FocusManager, FocusNode, FocusScope, FocusTrap,
+    FocusTrapEntry, FocusTrapLevel, FocusTree, FocusVisualPolicy, FocusVisualState,
+    InputSourceKind, KeyCapturePolicy, NavAction, NavOutcome, NavState, NavTopology, ReturnFocus,
+    ReturnFocusEntry, ReturnFocusOutcome, RovingActivation, RovingKey, RovingOrientation,
+    RovingPolicy, SCROLL_AXIS_SCALE, ScopeId, ScrollAxis, Spatial2D, Spatial2DConfig,
+    SpatialNeighbors, SpatialNode, TabNavigationMode, TextInputMode, TreeNavContext, TreeNavOp,
+    VirtualCollectionKind, derive_focus_id, derive_item_id, derive_scope_id,
+    find_spatial_2d_candidate, find_spatial_2d_candidate_by_vector, find_xy_focus_candidate,
+    step_nav, step_nav_spatial_2d, step_nav_with_custom,
 };
 pub use hit::{
     ClipRect, DEBUG_LAYER, HitLayer, HitPolicyFlags, HitRegion, ResizeEdge, Shape, UI_LAYER, pick,

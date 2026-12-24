@@ -9,7 +9,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::types::{KeyCapturePolicy, RovingActivation, RovingOrientation, RovingPolicy};
+use super::spatial::{Spatial2D, SpatialNode};
+use super::types::{
+    FocusDirection, KeyCapturePolicy, RovingActivation, RovingOrientation, RovingPolicy,
+};
 
 /// 虚拟化集合导航形态。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -59,6 +62,8 @@ pub enum NavTopology {
     },
     /// 自定义几何导航（不规则变高网格、分组头等，通过 [`step_nav_with_custom`] 传入回调计算）。
     CustomGeometry,
+    /// 2D 空间焦点寻路（基于布局矩形中心、方向角度锥与重叠边界评分，通过 [`step_nav_spatial_2d`] 或自定义回调执行）。
+    Spatial2D,
 }
 
 impl From<RovingPolicy> for NavTopology {
@@ -73,7 +78,113 @@ impl From<RovingPolicy> for NavTopology {
     }
 }
 
-/// 统一导航输入动作。
+/// 连续滚动轴定点数缩放因子（`1.0` 对应 `1000` 毫单位，保障跨平台确定性与可哈希）。
+pub const SCROLL_AXIS_SCALE: f32 = 1000.0;
+
+/// 二维 / 一维连续滚动轴纯语义载荷（毫单位定点存储，拒绝 `NaN`/`Inf`）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ScrollAxis {
+    /// 水平滚动轴（毫单位；正值向右，负值向左）。
+    pub x_milli: i32,
+    /// 垂直滚动轴（毫单位；正值向下，负值向上）。
+    pub y_milli: i32,
+}
+
+impl ScrollAxis {
+    /// 零滚动轴常量。
+    pub const ZERO: Self = Self {
+        x_milli: 0,
+        y_milli: 0,
+    };
+
+    /// 直接以毫单位构造二维滚动轴。
+    #[must_use]
+    pub const fn new(x_milli: i32, y_milli: i32) -> Self {
+        Self { x_milli, y_milli }
+    }
+
+    /// 从浮点二维滚动分量构造（非有限值自动归零，并饱和截断至 `i32` 范围）。
+    #[must_use]
+    pub fn from_f32(x: f32, y: f32) -> Self {
+        Self {
+            x_milli: quantize_scroll_axis(x),
+            y_milli: quantize_scroll_axis(y),
+        }
+    }
+
+    /// 构造一维垂直滚动轴（`x = 0`）。
+    #[must_use]
+    pub fn vertical(y: f32) -> Self {
+        Self::from_f32(0.0, y)
+    }
+
+    /// 构造一维水平滚动轴（`y = 0`）。
+    #[must_use]
+    pub fn horizontal(x: f32) -> Self {
+        Self::from_f32(x, 0.0)
+    }
+
+    /// 从归一化摇杆输入 `[-1.0, 1.0]` 与死区阈值构造纯语义滚动轴（无硬件依赖）。
+    #[must_use]
+    pub fn from_normalized_stick(x: f32, y: f32, deadzone: f32) -> Self {
+        let sx = if x.is_finite() {
+            x.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        let sy = if y.is_finite() {
+            y.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        let dz = if deadzone.is_finite() {
+            deadzone.clamp(0.0, 0.99)
+        } else {
+            0.0
+        };
+        let mag = sx.hypot(sy);
+        if mag <= dz || mag <= 1e-6 {
+            return Self::ZERO;
+        }
+        let rescaled = ((mag - dz) / (1.0 - dz)).clamp(0.0, 1.0);
+        let scale = rescaled / mag;
+        Self::from_f32(sx * scale, sy * scale)
+    }
+
+    /// 返回水平滚动浮点值。
+    #[must_use]
+    pub fn x(self) -> f32 {
+        self.x_milli as f32 / SCROLL_AXIS_SCALE
+    }
+
+    /// 返回垂直滚动浮点值。
+    #[must_use]
+    pub fn y(self) -> f32 {
+        self.y_milli as f32 / SCROLL_AXIS_SCALE
+    }
+
+    /// 判断两个轴分量是否均为零。
+    #[must_use]
+    pub const fn is_zero(self) -> bool {
+        self.x_milli == 0 && self.y_milli == 0
+    }
+}
+
+/// 将单轴浮点滚动值确定性量化为毫单位 `i32`。
+#[inline]
+fn quantize_scroll_axis(v: f32) -> i32 {
+    if !v.is_finite() || v == 0.0 {
+        return 0;
+    }
+    let scaled = (v * SCROLL_AXIS_SCALE).round();
+    if !scaled.is_finite() {
+        return 0;
+    }
+    let clamped = scaled.clamp(-2_000_000_000.0, 2_000_000_000.0);
+    clamped as i32
+}
+
+/// 统一导航输入动作（纯语义，覆盖键鼠与游戏手柄）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum NavAction {
     /// 向左移动。
@@ -92,12 +203,55 @@ pub enum NavAction {
     PageUp,
     /// 向下翻页。
     PageDown,
-    /// 显式确认/激活当前焦点项（`Enter`/`Space`）。
+    /// 显式确认/激活当前焦点项（`Enter`/`Space`/手柄 A）。
     Confirm,
+    /// 语义取消/返回上级（`Escape`/手柄 B）。
+    Cancel,
+    /// 语义切换至上一页签/分组（`Ctrl+Shift+Tab`/手柄 LB）。
+    TabPrev,
+    /// 语义切换至下一页签/分组（`Ctrl+Tab`/手柄 RB）。
+    TabNext,
+    /// 二维/一维连续滚动轴（手柄右摇杆/滚轮）。
+    ScrollAxis(ScrollAxis),
     /// 展开当前节点（树形拓扑）。
     Expand,
     /// 折叠当前节点（树形拓扑）。
     Collapse,
+}
+
+impl NavAction {
+    /// 判断是否为取消/返回语义动作。
+    #[must_use]
+    pub const fn is_cancel(self) -> bool {
+        matches!(self, Self::Cancel)
+    }
+
+    /// 判断是否为页签切换语义动作（`TabPrev` / `TabNext`）。
+    #[must_use]
+    pub const fn is_tab_switch(self) -> bool {
+        matches!(self, Self::TabPrev | Self::TabNext)
+    }
+
+    /// 提取连续滚动轴载荷（若当前动作是 [`Self::ScrollAxis`]）。
+    #[must_use]
+    pub const fn scroll_axis(self) -> Option<ScrollAxis> {
+        match self {
+            Self::ScrollAxis(axis) => Some(axis),
+            _ => None,
+        }
+    }
+
+    /// 将四向移动动作映射为 [`FocusDirection`]。
+    #[must_use]
+    pub const fn as_focus_direction(self) -> Option<FocusDirection> {
+        match self {
+            Self::Up => Some(FocusDirection::Up),
+            Self::Down => Some(FocusDirection::Down),
+            Self::Left => Some(FocusDirection::Left),
+            Self::Right => Some(FocusDirection::Right),
+            _ => None,
+        }
+    }
 }
 
 /// 导航前容器状态快照。
@@ -148,6 +302,10 @@ pub struct NavOutcome {
     pub moved: bool,
     /// 是否触发显式激活（仅 `NavAction::Confirm` 且焦点有效时为 `true`）。
     pub activated: bool,
+    /// 是否触发语义取消/返回（仅 `NavAction::Cancel` 时为 `true`）。
+    pub cancelled: bool,
+    /// 连续滚动轴输出（仅非零 `NavAction::ScrollAxis` 时为 `Some`）。
+    pub scroll_axis: Option<ScrollAxis>,
     /// 建议容器滚入视口的目标索引。
     pub scroll_to: Option<usize>,
     /// 树形拓扑产生的附加结构操作。
@@ -179,12 +337,48 @@ pub fn step_nav_with_custom<F>(
 where
     F: FnOnce(NavState, NavAction) -> Option<usize>,
 {
+    // 语义取消与连续滚动轴不依赖条目数量，即使空集合也透传语义结果。
+    if action == NavAction::Cancel {
+        return NavOutcome {
+            focused_index: if state.count == 0 {
+                None
+            } else {
+                state.focused_index.map(|i| i.min(state.count - 1))
+            },
+            selected_index: state.selected_index,
+            moved: false,
+            activated: false,
+            cancelled: true,
+            scroll_axis: None,
+            scroll_to: None,
+            tree_op: None,
+        };
+    }
+    if let NavAction::ScrollAxis(axis) = action {
+        return NavOutcome {
+            focused_index: if state.count == 0 {
+                None
+            } else {
+                state.focused_index.map(|i| i.min(state.count - 1))
+            },
+            selected_index: state.selected_index,
+            moved: false,
+            activated: false,
+            cancelled: false,
+            scroll_axis: (!axis.is_zero()).then_some(axis),
+            scroll_to: None,
+            tree_op: None,
+        };
+    }
+
     if state.count == 0 {
         return NavOutcome {
             focused_index: None,
             selected_index: state.selected_index,
             moved: false,
             activated: false,
+            cancelled: false,
+            scroll_axis: None,
             scroll_to: None,
             tree_op: None,
         };
@@ -200,6 +394,8 @@ where
                 selected_index: Some(idx),
                 moved: false,
                 activated: true,
+                cancelled: false,
+                scroll_axis: None,
                 scroll_to: Some(idx),
                 tree_op: None,
             };
@@ -256,7 +452,7 @@ where
         NavTopology::ExclusiveView { .. } => {
             return unchanged_outcome(state);
         }
-        NavTopology::CustomGeometry => {
+        NavTopology::CustomGeometry | NavTopology::Spatial2D => {
             let clamped_state = NavState {
                 focused_index: clamped_focus,
                 ..state
@@ -280,9 +476,58 @@ where
         selected_index,
         moved,
         activated: false,
+        cancelled: false,
+        scroll_axis: None,
         scroll_to,
         tree_op,
     }
+}
+
+/// 基于 [`Spatial2D`] 对有序节点切片执行一次无副作用 2D 空间导航转移。
+///
+/// 适用于使用 [`NavTopology::Spatial2D`] 的非网格菜单/HUD 容器，直接按切片索引驱动
+/// [`NavState`] / [`NavOutcome`] 状态转移。
+#[must_use]
+pub fn step_nav_spatial_2d(
+    state: NavState,
+    action: NavAction,
+    activation: RovingActivation,
+    nodes: &[SpatialNode],
+    spatial: Spatial2D,
+) -> NavOutcome {
+    let effective_state = NavState {
+        count: state.count.min(nodes.len()),
+        ..state
+    };
+    let active_nodes = &nodes[..effective_state.count];
+    step_nav_with_custom(
+        NavTopology::Spatial2D,
+        effective_state,
+        action,
+        activation,
+        None,
+        |clamped, act| match act {
+            NavAction::Home => Some(0),
+            NavAction::End => Some(active_nodes.len().saturating_sub(1)),
+            NavAction::TabPrev => clamped
+                .focused_index
+                .map(|i| step_prev(i, active_nodes.len(), true))
+                .or(Some(active_nodes.len().saturating_sub(1))),
+            NavAction::TabNext => clamped
+                .focused_index
+                .map(|i| step_next(i, active_nodes.len(), true))
+                .or(Some(0)),
+            _ => {
+                let dir = act.as_focus_direction()?;
+                let Some(cur_idx) = clamped.focused_index else {
+                    return Some(initial_index_for_action(active_nodes.len(), act));
+                };
+                let origin = active_nodes.get(cur_idx)?;
+                let target_id = spatial.find_next(origin, dir, active_nodes)?;
+                active_nodes.iter().position(|n| n.id == target_id)
+            }
+        },
+    )
 }
 
 /// 构造未发生转移的默认结果。
@@ -292,6 +537,8 @@ const fn unchanged_outcome(state: NavState) -> NavOutcome {
         selected_index: state.selected_index,
         moved: false,
         activated: false,
+        cancelled: false,
+        scroll_axis: None,
         scroll_to: None,
         tree_op: None,
     }
@@ -318,12 +565,19 @@ const fn step_next(current: usize, count: usize, wrap: bool) -> usize {
 /// 无当前焦点时根据移动方向确定初始落点。
 const fn initial_index_for_action(count: usize, action: NavAction) -> usize {
     match action {
-        NavAction::End | NavAction::Up | NavAction::Left | NavAction::PageUp => count - 1,
+        NavAction::End
+        | NavAction::Up
+        | NavAction::Left
+        | NavAction::PageUp
+        | NavAction::TabPrev => count - 1,
         NavAction::Home
         | NavAction::Down
         | NavAction::Right
         | NavAction::PageDown
         | NavAction::Confirm
+        | NavAction::Cancel
+        | NavAction::TabNext
+        | NavAction::ScrollAxis(_)
         | NavAction::Expand
         | NavAction::Collapse => 0,
     }
@@ -341,10 +595,12 @@ fn step_linear(
     let forward = match (orientation, action) {
         (RovingOrientation::Horizontal, NavAction::Right)
         | (RovingOrientation::Vertical, NavAction::Down)
-        | (RovingOrientation::Both, NavAction::Right | NavAction::Down) => Some(true),
+        | (RovingOrientation::Both, NavAction::Right | NavAction::Down)
+        | (_, NavAction::TabNext) => Some(true),
         (RovingOrientation::Horizontal, NavAction::Left)
         | (RovingOrientation::Vertical, NavAction::Up)
-        | (RovingOrientation::Both, NavAction::Left | NavAction::Up) => Some(false),
+        | (RovingOrientation::Both, NavAction::Left | NavAction::Up)
+        | (_, NavAction::TabPrev) => Some(false),
         _ => None,
     };
 
@@ -391,15 +647,17 @@ fn step_grid(
                 | NavAction::Home
                 | NavAction::End
                 | NavAction::PageUp
-                | NavAction::PageDown => Some(initial_index_for_action(count, action)),
+                | NavAction::PageDown
+                | NavAction::TabPrev
+                | NavAction::TabNext => Some(initial_index_for_action(count, action)),
                 _ => None,
             };
         }
     };
 
     match action {
-        NavAction::Left => Some(step_prev(idx, count, wrap)),
-        NavAction::Right => Some(step_next(idx, count, wrap)),
+        NavAction::Left | NavAction::TabPrev => Some(step_prev(idx, count, wrap)),
+        NavAction::Right | NavAction::TabNext => Some(step_next(idx, count, wrap)),
         NavAction::Up => {
             if idx >= cols {
                 Some(idx - cols)
@@ -515,6 +773,10 @@ fn step_tree(
                 _ => (Some(idx), None),
             }
         }
-        NavAction::Confirm => (current, None),
+        NavAction::Confirm
+        | NavAction::Cancel
+        | NavAction::TabPrev
+        | NavAction::TabNext
+        | NavAction::ScrollAxis(_) => (current, None),
     }
 }
