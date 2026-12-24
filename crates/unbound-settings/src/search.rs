@@ -6,7 +6,9 @@
 //! 并实时跟随全局拼音配置（[`unbound_text::pinyin::global_pinyin_epoch`]）变更，
 //! 按相关度得分降序、再按模块注册顺序稳定返回命中结果。
 
-use std::collections::BTreeSet;
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashSet};
+use std::sync::OnceLock;
 
 use unbound_app::i18n::Locale;
 use unbound_app::prompt_decisions::{PROMPT_ID_WINDOW_CLOSE, PromptDescriptor};
@@ -21,8 +23,123 @@ use super::i18n::LocalizedText;
 use super::install_artifacts::InstallArtifactDescriptor;
 use super::module::{
     BuiltinSettingsModule, SettingsItemMeta, SettingsModuleId, SettingsModuleKind,
-    SettingsRegistry, builtin_module_descriptor,
+    SettingsRegistry, builtin_module_descriptor_ref,
 };
+
+/// Maximum number of Unicode scalar values retained from a raw search query.
+pub const MAX_SEARCH_QUERY_CHARS: usize = 128;
+
+/// Maximum number of whitespace-separated tokens evaluated per search query.
+pub const MAX_SEARCH_QUERY_TOKENS: usize = 16;
+
+fn builtin_schema_defaults() -> &'static SettingSchemaRegistry {
+    static DEFAULTS: OnceLock<SettingSchemaRegistry> = OnceLock::new();
+    DEFAULTS.get_or_init(SettingSchemaRegistry::with_builtin_defaults)
+}
+
+/// Sanitizes abnormal search input: strips control characters, caps char count and token count
+/// without byte-slicing `&str`, and returns `Cow::Borrowed` on the common clean fast path.
+fn sanitize_search_query(query: &str) -> Cow<'_, str> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Cow::Borrowed("");
+    }
+    let has_control = trimmed.chars().any(char::is_control);
+    let char_count = trimmed.chars().count();
+    let token_count = trimmed.split_whitespace().count();
+    if !has_control
+        && char_count <= MAX_SEARCH_QUERY_CHARS
+        && token_count <= MAX_SEARCH_QUERY_TOKENS
+    {
+        return Cow::Borrowed(trimmed);
+    }
+
+    let mut out = String::with_capacity(trimmed.len().min(MAX_SEARCH_QUERY_CHARS * 4));
+    let mut emitted_chars = 0usize;
+    let mut emitted_tokens = 0usize;
+    let mut in_token = false;
+
+    for ch in trimmed.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            in_token = false;
+            continue;
+        }
+        if !in_token {
+            if emitted_tokens >= MAX_SEARCH_QUERY_TOKENS {
+                break;
+            }
+            if emitted_tokens > 0 {
+                if emitted_chars + 1 >= MAX_SEARCH_QUERY_CHARS {
+                    break;
+                }
+                out.push(' ');
+                emitted_chars += 1;
+            }
+            emitted_tokens += 1;
+            in_token = true;
+        }
+        if emitted_chars >= MAX_SEARCH_QUERY_CHARS {
+            break;
+        }
+        out.push(ch);
+        emitted_chars += 1;
+    }
+
+    if out.is_empty() {
+        Cow::Borrowed("")
+    } else {
+        Cow::Owned(out)
+    }
+}
+
+/// Zero-allocation ASCII fast-path substring check against a pre-lowercased needle.
+fn contains_ascii_case_insensitive(haystack: &str, needle_lower_ascii: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle_lower_ascii.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    if n.len() > h.len() {
+        return false;
+    }
+    h.windows(n.len())
+        .any(|window| window.eq_ignore_ascii_case(n))
+}
+
+fn starts_with_ascii_case_insensitive(haystack: &str, needle_lower_ascii: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle_lower_ascii.as_bytes();
+    h.len() >= n.len() && h[..n.len()].eq_ignore_ascii_case(n)
+}
+
+fn compute_title_bonus<'a>(
+    candidates: impl IntoIterator<Item = &'a str>,
+    full_query_lower: &str,
+) -> u32 {
+    let query_is_ascii = full_query_lower.is_ascii();
+    let mut best_title_bonus = 0u32;
+    for candidate in candidates {
+        if query_is_ascii && candidate.is_ascii() {
+            if candidate.eq_ignore_ascii_case(full_query_lower) {
+                return BONUS_FULL_QUERY_TITLE_EXACT;
+            } else if starts_with_ascii_case_insensitive(candidate, full_query_lower) {
+                best_title_bonus = best_title_bonus.max(BONUS_FULL_QUERY_TITLE_PREFIX);
+            } else if contains_ascii_case_insensitive(candidate, full_query_lower) {
+                best_title_bonus = best_title_bonus.max(BONUS_FULL_QUERY_TITLE_CONTAINS);
+            }
+        } else {
+            let lower = candidate.to_lowercase();
+            if lower == full_query_lower {
+                return BONUS_FULL_QUERY_TITLE_EXACT;
+            } else if lower.starts_with(full_query_lower) {
+                best_title_bonus = best_title_bonus.max(BONUS_FULL_QUERY_TITLE_PREFIX);
+            } else if lower.contains(full_query_lower) {
+                best_title_bonus = best_title_bonus.max(BONUS_FULL_QUERY_TITLE_CONTAINS);
+            }
+        }
+    }
+    best_title_bonus
+}
 
 /// 标题字段权重（当前界面语种）。
 const WEIGHT_TITLE_PRIMARY: u32 = 120;
@@ -313,14 +430,18 @@ impl SettingsSearchIndex {
         if max_results == 0 {
             return Vec::new();
         }
-        let trimmed = query.trim();
+        let sanitized = sanitize_search_query(query);
+        let trimmed = sanitized.as_ref();
         if trimmed.is_empty() {
             return Vec::new();
         }
+        let full_query_lower = trimmed.to_lowercase();
         let matcher = PinyinMatcher::new(pinyin_config);
         let mut scored: Vec<(usize, SettingsSearchHit)> = Vec::new();
         for (idx, def) in schema.iter().enumerate() {
-            if let Some(hit) = score_definition(def, None, locale, trimmed, &matcher) {
+            if let Some(hit) =
+                score_definition(def, None, locale, trimmed, &full_query_lower, &matcher)
+            {
                 scored.push((idx, hit));
             }
         }
@@ -343,7 +464,8 @@ impl SettingsSearchIndex {
         if !registry.search_enabled() || max_results == 0 {
             return Vec::new();
         }
-        let trimmed = query.trim();
+        let sanitized = sanitize_search_query(query);
+        let trimmed = sanitized.as_ref();
         if trimmed.is_empty() {
             return Vec::new();
         }
@@ -384,7 +506,7 @@ impl SettingsSearchIndex {
                     {
                         continue;
                     }
-                    let builtin_desc = builtin_module_descriptor(builtin);
+                    let builtin_desc = builtin_module_descriptor_ref(builtin);
                     let default_subpage = if builtin_pos >= 1 {
                         Some(crate::module::composite_builtin_subpage_id(builtin))
                     } else {
@@ -459,7 +581,8 @@ impl SettingsSearchIndex {
             {
                 let extra_mod_title = matches!(module.kind, SettingsModuleKind::Composite { .. })
                     .then(|| {
-                        builtin_module_descriptor(BuiltinSettingsModule::PromptsAndBehavior).title
+                        &builtin_module_descriptor_ref(BuiltinSettingsModule::PromptsAndBehavior)
+                            .title
                     });
                 for desc in registry.prompt_decisions().descriptors() {
                     if desc.prompt_id == PROMPT_ID_WINDOW_CLOSE {
@@ -468,9 +591,7 @@ impl SettingsSearchIndex {
                     let item_idx = next_item_idx;
                     next_item_idx += 1;
                     let meta = prompt_descriptor_to_item_meta(desc, module.id.clone());
-                    if let Some(score) =
-                        score_item(&meta, &module.title, extra_mod_title.as_ref(), &ctx)
-                    {
+                    if let Some(score) = score_item(&meta, &module.title, extra_mod_title, &ctx) {
                         scored.push((module_idx, item_idx, {
                             let (section_id, surface) = resolve_hit_surface(
                                 store,
@@ -502,14 +623,14 @@ impl SettingsSearchIndex {
                 && active_state.install_artifacts.is_available()
             {
                 let extra_mod_title = matches!(module.kind, SettingsModuleKind::Composite { .. })
-                    .then(|| builtin_module_descriptor(BuiltinSettingsModule::Installation).title);
+                    .then(|| {
+                        &builtin_module_descriptor_ref(BuiltinSettingsModule::Installation).title
+                    });
                 for artifact in &active_state.install_artifacts.artifacts {
                     let item_idx = next_item_idx;
                     next_item_idx += 1;
                     let meta = install_artifact_to_item_meta(artifact, module.id.clone());
-                    if let Some(score) =
-                        score_item(&meta, &module.title, extra_mod_title.as_ref(), &ctx)
-                    {
+                    if let Some(score) = score_item(&meta, &module.title, extra_mod_title, &ctx) {
                         scored.push((module_idx, item_idx, {
                             let (section_id, surface) = resolve_hit_surface(
                                 store,
@@ -535,15 +656,16 @@ impl SettingsSearchIndex {
         }
 
         if let Some(active_store) = store {
-            let existing_ids: BTreeSet<String> =
-                scored.iter().map(|(_, _, h)| h.item_id.clone()).collect();
+            let existing_ids: HashSet<&str> =
+                scored.iter().map(|(_, _, h)| h.item_id.as_str()).collect();
             let matcher = ctx
                 .core_pinyin_matcher
                 .unwrap_or_else(|| PinyinMatcher::new(pinyin_config_from_store(active_store)));
-            let builtin_defaults = SettingSchemaRegistry::with_builtin_defaults();
+            let builtin_defaults = builtin_schema_defaults();
             let base_module_idx = registry.modules().len();
+            let mut extra_hits: Vec<(usize, usize, SettingsSearchHit)> = Vec::new();
             for (def_idx, def) in active_store.schema().iter().enumerate() {
-                if existing_ids.contains(&def.id) {
+                if existing_ids.contains(def.id.as_str()) {
                     continue;
                 }
                 if let SettingSurface::SettingsPage { module_id, .. } = &def.surface {
@@ -568,20 +690,28 @@ impl SettingsSearchIndex {
                     if !module_visible {
                         continue;
                     }
-                    // 框架内置默认 Schema 定义已在上方通过 `builtin_module_descriptor` 索引，避免重复命中；
+                    // 框架内置默认 Schema 定义已在上方通过 `builtin_module_descriptor_ref` 索引，避免重复命中；
                     // 宿主通过 `register_definition` 附加到内置页面的自定义项照常参与全局检索。
                     if let Some(b) = builtin
-                        && !builtin_module_descriptor(b).items.is_empty()
+                        && !builtin_module_descriptor_ref(b).items.is_empty()
                         && builtin_defaults.get(&def.id).is_some()
                     {
                         continue;
                     }
                 }
-                if let Some(hit) = score_definition(def, Some(registry), locale, trimmed, &matcher)
-                {
-                    scored.push((base_module_idx, def_idx, hit));
+                if let Some(hit) = score_definition(
+                    def,
+                    Some(registry),
+                    locale,
+                    trimmed,
+                    ctx.full_query_lower.as_str(),
+                    &matcher,
+                ) {
+                    extra_hits.push((base_module_idx, def_idx, hit));
                 }
             }
+            drop(existing_ids);
+            scored.extend(extra_hits);
         }
 
         scored.sort_by(|a, b| {
@@ -720,19 +850,8 @@ fn score_item(
     let mut total_score = base_score;
 
     // 整句短语直接命中任一已注册语种标题时给予额外排序加权，确保精确标题短语稳定排在多词分散命中之上。
-    let full = ctx.full_query_lower.as_str();
-    let mut best_title_bonus = 0u32;
-    for candidate in item.title.all_texts() {
-        let lower = candidate.to_lowercase();
-        if lower == full {
-            best_title_bonus = BONUS_FULL_QUERY_TITLE_EXACT;
-            break;
-        } else if lower.starts_with(full) {
-            best_title_bonus = best_title_bonus.max(BONUS_FULL_QUERY_TITLE_PREFIX);
-        } else if lower.contains(full) {
-            best_title_bonus = best_title_bonus.max(BONUS_FULL_QUERY_TITLE_CONTAINS);
-        }
-    }
+    let best_title_bonus =
+        compute_title_bonus(item.title.all_texts(), ctx.full_query_lower.as_str());
     total_score = total_score.saturating_add(best_title_bonus);
 
     Some(total_score)
@@ -768,12 +887,10 @@ fn score_fields_with_core_pinyin(
     query: &str,
     matcher: &PinyinMatcher,
 ) -> Option<u32> {
-    let tokens: Vec<&str> = query.split_whitespace().collect();
-    if tokens.is_empty() {
-        return None;
-    }
+    let mut has_token = false;
     let mut sum = 0u32;
-    for token in tokens {
+    for token in query.split_whitespace().take(MAX_SEARCH_QUERY_TOKENS) {
+        has_token = true;
         let mut best_token_score = 0u32;
         for field in fields {
             if let Some(res) = matcher.match_text(field.text, token) {
@@ -786,7 +903,7 @@ fn score_fields_with_core_pinyin(
         }
         sum = sum.saturating_add(best_token_score);
     }
-    Some(sum)
+    has_token.then_some(sum)
 }
 
 /// 使用 `unbound-settings-core::pinyin::PinyinMatcher` 检索单条声明式 [`SettingDefinition`]。
@@ -795,43 +912,26 @@ fn score_definition(
     registry: Option<&SettingsRegistry>,
     locale: Locale,
     query: &str,
+    full_query_lower: &str,
     matcher: &PinyinMatcher,
 ) -> Option<SettingsSearchHit> {
     let bcp47 = locale_to_bcp47(locale);
     let title_primary = def.title.resolve_tag(bcp47);
     let desc_primary = def.description.resolve_tag(bcp47);
 
-    let (module_id, subpage_id, section_id, module_title) = match &def.surface {
-        SettingSurface::SettingsPage {
-            module_id,
-            section_id,
-            subpage_id,
-        } => {
-            let resolved_mod_id = resolve_module_id_from_str(module_id);
-            let mod_title = registry
-                .and_then(|reg| reg.find_module(&resolved_mod_id))
-                .map(|m| m.title_for(locale).to_owned())
-                .unwrap_or_else(|| module_id.clone());
-            (
-                resolved_mod_id,
-                subpage_id.clone(),
-                section_id.clone(),
-                mod_title,
-            )
-        }
+    // Borrow module title during scoring; defer all owned clones until after a match succeeds.
+    let module_title_str: &str = match &def.surface {
+        SettingSurface::SettingsPage { module_id, .. } => registry
+            .and_then(|reg| reg.modules().iter().find(|m| m.id.id_str() == module_id))
+            .map(|m| m.title_for(locale))
+            .unwrap_or(module_id.as_str()),
         SettingSurface::ExternalPopup { surface_id, label } => {
             let popup_title = label.resolve_tag(bcp47);
-            let display_title = if popup_title.is_empty() {
-                surface_id.clone()
+            if popup_title.is_empty() {
+                surface_id.as_str()
             } else {
-                popup_title.to_owned()
-            };
-            (
-                SettingsModuleId::Custom(surface_id.clone()),
-                None,
-                None,
-                display_title,
-            )
+                popup_title
+            }
         }
     };
 
@@ -848,13 +948,13 @@ fn score_definition(
         }
     }
     fields.push(SearchField::new(
-        module_title.as_str(),
+        module_title_str,
         WEIGHT_MODULE_TITLE_PRIMARY,
     ));
     if let SettingSurface::ExternalPopup { surface_id, label } = &def.surface {
         fields.push(SearchField::new(surface_id.as_str(), WEIGHT_KEYWORD));
         for alt in label.all_texts() {
-            if alt != module_title.as_str() {
+            if alt != module_title_str {
                 fields.push(SearchField::new(alt, WEIGHT_MODULE_TITLE_ALT));
             }
         }
@@ -868,20 +968,23 @@ fn score_definition(
     }
 
     let mut total_score = score_fields_with_core_pinyin(&fields, query, matcher)?;
-    let full = query.to_lowercase();
-    let mut best_title_bonus = 0u32;
-    for candidate in def.title.all_texts() {
-        let lower = candidate.to_lowercase();
-        if lower == full {
-            best_title_bonus = BONUS_FULL_QUERY_TITLE_EXACT;
-            break;
-        } else if lower.starts_with(&full) {
-            best_title_bonus = best_title_bonus.max(BONUS_FULL_QUERY_TITLE_PREFIX);
-        } else if lower.contains(&full) {
-            best_title_bonus = best_title_bonus.max(BONUS_FULL_QUERY_TITLE_CONTAINS);
-        }
-    }
+    let best_title_bonus = compute_title_bonus(def.title.all_texts(), full_query_lower);
     total_score = total_score.saturating_add(best_title_bonus);
+
+    let (module_id, subpage_id, section_id) = match &def.surface {
+        SettingSurface::SettingsPage {
+            module_id,
+            section_id,
+            subpage_id,
+        } => (
+            resolve_module_id_from_str(module_id),
+            subpage_id.clone(),
+            section_id.clone(),
+        ),
+        SettingSurface::ExternalPopup { surface_id, .. } => {
+            (SettingsModuleId::Custom(surface_id.clone()), None, None)
+        }
+    };
 
     Some(SettingsSearchHit {
         module_id,
@@ -891,7 +994,7 @@ fn score_definition(
         item_id: def.id.clone(),
         title: title_primary.to_owned(),
         description: desc_primary.to_owned(),
-        module_title,
+        module_title: module_title_str.to_owned(),
         score: total_score,
     })
 }
@@ -1105,5 +1208,196 @@ mod tests {
         assert!(SettingsSearchIndex::search(&registry, "zhuti", Locale::ZhCn, 0).is_empty());
         registry.set_search_enabled(false);
         assert!(SettingsSearchIndex::search(&registry, "zhuti", Locale::ZhCn, 10).is_empty());
+    }
+
+    #[test]
+    fn wave22_abnormal_search_queries_sanitized_safely() {
+        use super::{MAX_SEARCH_QUERY_CHARS, MAX_SEARCH_QUERY_TOKENS, sanitize_search_query};
+        use unbound_settings_core::SettingsStore;
+
+        let registry = SettingsRegistry::with_default_modules();
+        let store = SettingsStore::new();
+
+        // Control-only query produces no hits and does not panic.
+        assert!(
+            SettingsSearchIndex::search_with_store(
+                &registry,
+                &store,
+                None,
+                "\0\x07\x1b\r\n\t",
+                Locale::EnUs,
+                10,
+            )
+            .is_empty()
+        );
+
+        // Embedded control characters are stripped while keeping valid search terms intact.
+        let cleaned = sanitize_search_query("theme\0\x1b");
+        assert_eq!(cleaned.as_ref(), "theme");
+        let hits = SettingsSearchIndex::search_with_store(
+            &registry,
+            &store,
+            None,
+            "theme\0\x1b",
+            Locale::EnUs,
+            10,
+        );
+        assert!(hits.iter().any(|h| h.item_id == "appearance.theme"));
+
+        // Oversized multi-byte UTF-8 input is truncated cleanly on char boundaries.
+        let long_utf8 = "a\u{1F600}".repeat(MAX_SEARCH_QUERY_CHARS + 50);
+        let truncated = sanitize_search_query(&long_utf8);
+        assert!(truncated.chars().count() <= MAX_SEARCH_QUERY_CHARS);
+        let _ = SettingsSearchIndex::search_with_store(
+            &registry,
+            &store,
+            None,
+            &long_utf8,
+            Locale::EnUs,
+            10,
+        );
+
+        // Excessive whitespace-separated tokens are capped to MAX_SEARCH_QUERY_TOKENS.
+        let many_tokens = vec!["theme"; MAX_SEARCH_QUERY_TOKENS * 4].join(" ");
+        let capped = sanitize_search_query(&many_tokens);
+        assert!(capped.split_whitespace().count() <= MAX_SEARCH_QUERY_TOKENS);
+        assert!(capped.chars().count() <= MAX_SEARCH_QUERY_CHARS);
+        let _ = SettingsSearchIndex::search_with_store(
+            &registry,
+            &store,
+            None,
+            &many_tokens,
+            Locale::EnUs,
+            10,
+        );
+    }
+
+    #[test]
+    fn wave22_non_finite_and_out_of_range_numeric_inputs_hardened() {
+        use crate::event::{SettingsEvent, SettingsViewState, apply_event};
+        use crate::state::{
+            store_font_settings, store_motion_settings, store_set_font_settings,
+            store_set_motion_settings,
+        };
+        use unbound_settings_core::SettingsStore;
+        use unbound_theme::{FontSettings, MotionSettings};
+
+        let mut store = SettingsStore::new();
+        let mut view_state = SettingsViewState::default();
+
+        // Font scale: NaN / Inf / out-of-range must sanitize cleanly.
+        for (bad_scale, expected) in [
+            (f32::NAN, 1.0),
+            (f32::INFINITY, 1.0),
+            (f32::NEG_INFINITY, 1.0),
+            (0.01, unbound_theme::MIN_FONT_SCALE),
+            (99.0, unbound_theme::MAX_FONT_SCALE),
+        ] {
+            let font = FontSettings {
+                font_scale: bad_scale,
+                ..FontSettings::default()
+            };
+            store_set_font_settings(&mut store, &font);
+            let loaded = store_font_settings(&store);
+            assert!(loaded.font_scale.is_finite());
+            assert!((loaded.font_scale - expected).abs() < 1e-6);
+        }
+
+        // Motion animation_speed: NaN / Inf / out-of-range must sanitize cleanly.
+        for (bad_speed, expected) in [
+            (f32::NAN, 1.0),
+            (f32::INFINITY, 1.0),
+            (f32::NEG_INFINITY, 1.0),
+            (0.0, 0.25),
+            (99.0, unbound_theme::MAX_ANIMATION_SPEED),
+        ] {
+            let motion = MotionSettings {
+                animation_speed: bad_speed,
+                ..MotionSettings::default()
+            };
+            store_set_motion_settings(&mut store, &motion);
+            let loaded = store_motion_settings(&store);
+            assert!(loaded.animation_speed.is_finite());
+            assert!((loaded.animation_speed - expected).abs() < 1e-6);
+        }
+
+        // InputAndSearchChanged wheel_scroll_multiplier: NaN / Inf / out-of-range.
+        for (bad_mult, expected) in [
+            (f32::NAN, 1.0),
+            (f32::INFINITY, 1.0),
+            (f32::NEG_INFINITY, 1.0),
+            (-2.0, 0.25),
+            (100.0, 5.0),
+        ] {
+            let mut section = store.builtin().input_and_search.clone();
+            section.wheel_scroll_multiplier = bad_mult;
+            apply_event(
+                &mut store,
+                &mut view_state,
+                &SettingsEvent::InputAndSearchChanged(section),
+            );
+            let actual = store.builtin().input_and_search.wheel_scroll_multiplier;
+            assert!(actual.is_finite());
+            assert!((actual - expected).abs() < 1e-6);
+        }
+
+        // tick_focus_pulse must ignore NaN / negative / Inf dt without clearing highlight.
+        view_state.highlighted_item_id = Some("appearance.theme".to_owned());
+        view_state.arm_focus_pulse("appearance.theme");
+        for bad_dt in [f32::NAN, -0.5, f32::NEG_INFINITY, f32::INFINITY] {
+            let _ = view_state.tick_focus_pulse(bad_dt);
+            assert_eq!(
+                view_state.highlighted_item_id.as_deref(),
+                Some("appearance.theme")
+            );
+        }
+    }
+
+    #[test]
+    fn wave22_concurrent_search_and_cached_descriptors_consistency() {
+        use std::sync::Arc;
+        use std::thread;
+        use unbound_settings_core::SettingsStore;
+
+        let registry = Arc::new(SettingsRegistry::with_default_modules());
+        let store = Arc::new(SettingsStore::new());
+        let expected: Vec<String> = SettingsSearchIndex::search_with_store(
+            &registry,
+            &store,
+            None,
+            "theme",
+            Locale::EnUs,
+            10,
+        )
+        .into_iter()
+        .map(|h| h.item_id)
+        .collect();
+        assert!(!expected.is_empty());
+
+        let mut handles = Vec::new();
+        for _ in 0..6 {
+            let reg = Arc::clone(&registry);
+            let st = Arc::clone(&store);
+            let exp = expected.clone();
+            handles.push(thread::spawn(move || {
+                for _ in 0..8 {
+                    let ids: Vec<String> = SettingsSearchIndex::search_with_store(
+                        &reg,
+                        &st,
+                        None,
+                        "theme",
+                        Locale::EnUs,
+                        10,
+                    )
+                    .into_iter()
+                    .map(|h| h.item_id)
+                    .collect();
+                    assert_eq!(ids, exp);
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("worker thread must not panic");
+        }
     }
 }

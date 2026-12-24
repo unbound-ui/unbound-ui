@@ -44,6 +44,8 @@ pub(super) fn render_content_pane(
     view_state: &SettingsViewState,
     registry: &SettingsRegistry,
     strings: &SettingsStrings,
+    projection: &crate::module::SidebarProjection,
+    full_page_search_hits: Option<&[SettingsSearchHit]>,
     hooks: &mut dyn SettingsRenderHooks,
 ) {
     let page_pad_x =
@@ -84,15 +86,7 @@ pub(super) fn render_content_pane(
 
     let active_page_id =
         settings_route_page_id(&view_state.active_module, &view_state.subpage_stack);
-    let projection = registry.project_sidebar_with_overlay_for_state(
-        config.locale,
-        view_state,
-        view_state.sidebar_reorder.cached_main_overlay.as_ref(),
-        view_state.sidebar_reorder.cached_footer_overlay.as_ref(),
-        config
-            .resolved_strings()
-            .sidebar_reorder_default_group_title,
-    );
+
     let mut transition_pages: Vec<ContentPageSpec> = projection
         .flatten_main_items()
         .into_iter()
@@ -160,7 +154,16 @@ pub(super) fn render_content_pane(
 
             if full_page_search_active {
                 render_full_page_search_results(
-                    pane, root_key, page_pad_x, config, store, view_state, registry, strings, hooks,
+                    pane,
+                    root_key,
+                    page_pad_x,
+                    config,
+                    store,
+                    view_state,
+                    registry,
+                    strings,
+                    full_page_search_hits,
+                    hooks,
                 );
                 return;
             }
@@ -600,16 +603,24 @@ fn render_full_page_search_results(
     view_state: &SettingsViewState,
     registry: &SettingsRegistry,
     strings: &SettingsStrings,
+    precomputed_hits: Option<&[SettingsSearchHit]>,
     hooks: &mut dyn SettingsRenderHooks,
 ) {
-    let hits = SettingsSearchIndex::search_with_store(
-        registry,
-        store,
-        Some(view_state),
-        &view_state.search_query,
-        config.locale,
-        usize::MAX,
-    );
+    let owned_hits;
+    let hits: &[SettingsSearchHit] = match precomputed_hits {
+        Some(cached) => cached,
+        None => {
+            owned_hits = SettingsSearchIndex::search_with_store(
+                registry,
+                store,
+                Some(view_state),
+                &view_state.search_query,
+                config.locale,
+                usize::MAX,
+            );
+            &owned_hits
+        }
+    };
     let (search_scroll_id, search_scroll_persistence) =
         config.resolve_search_results_scroll_target(&view_state.search_query);
 

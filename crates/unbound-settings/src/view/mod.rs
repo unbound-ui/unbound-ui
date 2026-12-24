@@ -652,7 +652,7 @@ impl<'a> SettingsViewConfig<'a> {
     /// 持久化策略显式声明为 `ScrollPersistence::Ephemeral`（关闭 Tab 或重启后自动重置）。
     #[must_use]
     pub fn resolve_content_scroll_target(&self, route_id: u64) -> (u64, ScrollPersistence) {
-        let base = const_fnv1a_hash(&self.prefixed_scroll_key(CONTENT_SCROLL_PERSIST_KEY), 0, 0);
+        let base = self.hash_prefixed_scroll_key(CONTENT_SCROLL_PERSIST_KEY);
         (mix_key(base, route_id), ScrollPersistence::Ephemeral)
     }
 
@@ -665,13 +665,19 @@ impl<'a> SettingsViewConfig<'a> {
         &self,
         search_query: &str,
     ) -> (u64, ScrollPersistence) {
-        let base = const_fnv1a_hash(
-            &self.prefixed_scroll_key(FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY),
-            0,
-            0,
-        );
+        let base = self.hash_prefixed_scroll_key(FULL_PAGE_SEARCH_SCROLL_PERSIST_KEY);
         let query_hash = const_fnv1a_hash(search_query.trim(), 0, 0);
         (mix_key(base, query_hash), ScrollPersistence::Ephemeral)
+    }
+
+    /// 计算带可选命名空间前缀的滚动键 FNV-1a 哈希，无前缀时零堆分配直接哈希常量键。
+    fn hash_prefixed_scroll_key(&self, base_key: &str) -> u64 {
+        match self.scroll_persist_prefix.map(str::trim) {
+            Some(prefix) if !prefix.is_empty() => {
+                const_fnv1a_hash(&format!("{prefix}.{base_key}"), 0, 0)
+            }
+            _ => const_fnv1a_hash(base_key, 0, 0),
+        }
     }
 
     /// 解析带可选命名空间前缀的滚动持久化键名。
@@ -836,14 +842,15 @@ pub fn render_settings_view(
     if view.overlays().is_dismissed(SETTINGS_NAV_DRAWER_SCRIM_KEY) {
         view_state.nav_drawer_open = false;
     }
+    let sidebar_projection = registry.project_sidebar_with_overlay_for_state(
+        config.locale,
+        view_state,
+        view_state.sidebar_reorder.cached_main_overlay.as_ref(),
+        view_state.sidebar_reorder.cached_footer_overlay.as_ref(),
+        strings.sidebar_reorder_default_group_title,
+    );
     if config.allow_sidebar_reorder || config.allow_mirror_rule_reorder {
-        let proj = registry.project_sidebar_with_overlay_for_state(
-            config.locale,
-            view_state,
-            view_state.sidebar_reorder.cached_main_overlay.as_ref(),
-            view_state.sidebar_reorder.cached_footer_overlay.as_ref(),
-            strings.sidebar_reorder_default_group_title,
-        );
+        let proj = &sidebar_projection;
         view_state.sidebar_reorder.last_item_rects.clear();
         for entry in &proj.entries {
             match entry {
@@ -892,6 +899,23 @@ pub fn render_settings_view(
         }
     }
 
+    let full_page_search_hits = if config.search_result_mode
+        == SettingsSearchResultMode::DropdownAndFullPage
+        && registry.search_enabled()
+        && !view_state.search_query.trim().is_empty()
+    {
+        Some(SettingsSearchIndex::search_with_store(
+            registry,
+            store,
+            Some(view_state),
+            &view_state.search_query,
+            config.locale,
+            usize::MAX,
+        ))
+    } else {
+        None
+    };
+
     let root_node = if config.show_sidebar {
         let drawer_open = view_state.nav_drawer_open;
         let view_state_ref: &SettingsViewState = view_state;
@@ -912,11 +936,12 @@ pub fn render_settings_view(
                     sb,
                     key,
                     config,
-                    store,
                     view_state_ref,
                     registry,
                     &strings,
                     &module_badges,
+                    &sidebar_projection,
+                    full_page_search_hits.as_deref(),
                 );
             },
             |content| {
@@ -928,6 +953,8 @@ pub fn render_settings_view(
                     view_state_ref,
                     registry,
                     &strings,
+                    &sidebar_projection,
+                    full_page_search_hits.as_deref(),
                     hooks,
                 );
             },
@@ -951,6 +978,8 @@ pub fn render_settings_view(
                 view_state_ref,
                 registry,
                 &strings,
+                &sidebar_projection,
+                full_page_search_hits.as_deref(),
                 hooks,
             );
         })
@@ -1362,11 +1391,12 @@ fn render_sidebar(
     root: &mut ViewBuilder<'_>,
     root_key: u64,
     config: &SettingsViewConfig<'_>,
-    store: &SettingsStore,
     view_state: &SettingsViewState,
     registry: &SettingsRegistry,
     strings: &SettingsStrings,
     module_badges: &[Option<SettingsBadge>],
+    projection: &crate::module::SidebarProjection,
+    full_page_search_hits: Option<&[crate::search::SettingsSearchHit]>,
 ) {
     let sidebar_key = mix_key(root_key, 0x51de_ba20);
     let sidebar_pad_x = typography::geometry::SETTINGS_SIDEBAR_PADDING_X;
@@ -1381,14 +1411,6 @@ fn render_sidebar(
     }
     sidebar_desc.flex_shrink = 0.0;
     sidebar_desc.min_height = Dim::px(0.0);
-
-    let projection = registry.project_sidebar_with_overlay_for_state(
-        config.locale,
-        view_state,
-        view_state.sidebar_reorder.cached_main_overlay.as_ref(),
-        view_state.sidebar_reorder.cached_footer_overlay.as_ref(),
-        strings.sidebar_reorder_default_group_title,
-    );
 
     let (nav_scroll_id, nav_scroll_persistence) = config.resolve_scroll_target(
         view_state.nav_scroll.id,
@@ -1407,25 +1429,7 @@ fn render_sidebar(
         sb.landmark_scope(ScopeId::from_raw(mix_key(sidebar_key, 0x10f6)), |sb| {
             sb.container(mix_key(sidebar_key, 0x10), header_desc, |header| {
                 let title = config.title_override.unwrap_or(strings.settings_title);
-                let has_query =
-                    registry.search_enabled() && !view_state.search_query.trim().is_empty();
-                let full_page_hit_count = if has_query
-                    && config.search_result_mode == SettingsSearchResultMode::DropdownAndFullPage
-                {
-                    Some(
-                        SettingsSearchIndex::search_with_store(
-                            registry,
-                            store,
-                            Some(view_state),
-                            &view_state.search_query,
-                            config.locale,
-                            usize::MAX,
-                        )
-                        .len(),
-                    )
-                } else {
-                    None
-                };
+                let full_page_hit_count = full_page_search_hits.map(<[_]>::len);
 
                 let mut title_row_desc = RawNodeDesc::container()
                     .row()

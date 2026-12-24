@@ -8,7 +8,9 @@ use std::collections::HashSet;
 use crate::error::WorkspaceError;
 use crate::events::WorkspaceLifecycleEvent;
 use crate::id::{ContentId, IdGenerator, NodeId};
-use crate::tree::{LayoutNode, find_nearest_surviving_group, normalize_tree, validate_tree};
+use crate::tree::{
+    LayoutNode, find_nearest_surviving_group, normalize_tree, validate_tree_and_collect_contents,
+};
 use crate::undo::{TopologyChangeKind, TopologySnapshot};
 use crate::workspace::Workspace;
 
@@ -97,8 +99,6 @@ impl<'a> WorkspaceTransaction<'a> {
     /// 依次执行自底向上归一化、全局不变量校验、孤儿内容检测与原子提交；
     /// 任一步失败均直接返回 `Err(WorkspaceError)`，不对原工作区产生任何副作用。
     pub fn commit(mut self) -> Result<TransactionCommit, WorkspaceError> {
-        let old_content_ids = self.workspace.root.collect_content_ids();
-
         // 步骤 3：Normalize（清理空组、坍缩单子分屏、展平同向子分屏、重归一化权重）。
         let normalized_root = normalize_tree(self.draft_root, &self.workspace.policy)
             .ok_or(WorkspaceError::EmptyRoot)?;
@@ -119,20 +119,20 @@ impl<'a> WorkspaceTransaction<'a> {
                 .filter(|&zid| normalized_root.find_group(zid).is_some())
         };
 
-        // 步骤 4：Validate（全局 ID 唯一性、权重合法性与和为 1.0、固定区顺序、嵌套深度）。
-        validate_tree(&normalized_root, &self.workspace.policy)?;
+        // 步骤 4：Validate（全局 ID 唯一性、权重合法性与和为 1.0、固定区顺序、嵌套深度），
+        // 并直接复用校验阶段构建的 `new_content_set`，避免重复遍历布局树。
+        let new_content_set =
+            validate_tree_and_collect_contents(&normalized_root, &self.workspace.policy)?;
 
         // 检测未在 Closed / DetachedForTransfer 中显式声明却在归一化后消失的孤儿内容。
-        let new_content_set: HashSet<ContentId> =
-            normalized_root.collect_content_ids().into_iter().collect();
-        let mut accounted_removed: HashSet<ContentId> = HashSet::new();
+        // 仅当存在关闭/摘离事件时按需构建 `accounted_removed`，并直接流式遍历旧树。
+        let mut accounted_removed: Option<HashSet<ContentId>> = None;
         for event in &self.events {
             match event {
                 WorkspaceLifecycleEvent::Closed { content_ids, .. }
                 | WorkspaceLifecycleEvent::DetachedForTransfer { content_ids, .. } => {
-                    for &cid in content_ids {
-                        accounted_removed.insert(cid);
-                    }
+                    let set = accounted_removed.get_or_insert_with(HashSet::new);
+                    set.extend(content_ids.iter().copied());
                 }
                 WorkspaceLifecycleEvent::MovedWithinWindow { .. }
                 | WorkspaceLifecycleEvent::AttachedFromTransfer { .. }
@@ -140,10 +140,15 @@ impl<'a> WorkspaceTransaction<'a> {
                 | WorkspaceLifecycleEvent::PrunedOrphans { .. } => {}
             }
         }
-        let orphans: Vec<ContentId> = old_content_ids
-            .into_iter()
-            .filter(|cid| !new_content_set.contains(cid) && !accounted_removed.contains(cid))
-            .collect();
+        let mut orphans = Vec::new();
+        self.workspace.root.for_each_content_id(&mut |cid| {
+            let accounted = accounted_removed
+                .as_ref()
+                .is_some_and(|set| set.contains(&cid));
+            if !new_content_set.contains(&cid) && !accounted {
+                orphans.push(cid);
+            }
+        });
         if !orphans.is_empty() {
             self.events.push(WorkspaceLifecycleEvent::PrunedOrphans {
                 content_ids: orphans,
@@ -151,14 +156,15 @@ impl<'a> WorkspaceTransaction<'a> {
         }
 
         // 步骤 5：Commit（全部校验通过后才写入主状态与拓扑撤销栈）。
+        // 通过 `std::mem::replace` 移动旧根进撤销快照，消除一次整树深拷贝。
+        let previous_root = std::mem::replace(&mut self.workspace.root, normalized_root);
         if let Some(kind) = self.topology_change {
             self.workspace.undo_stack.push(TopologySnapshot {
-                root: self.workspace.root.clone(),
+                root: previous_root,
                 focused_group_id: self.workspace.focused_group_id,
                 kind,
             });
         }
-        self.workspace.root = normalized_root;
         self.workspace.ids = self.draft_ids;
         self.workspace.focused_group_id = new_focused_group_id;
         self.workspace.zoomed_group_id = new_zoomed_group_id;

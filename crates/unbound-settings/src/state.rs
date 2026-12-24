@@ -3056,18 +3056,35 @@ pub fn store_font_settings(store: &SettingsStore) -> FontSettings {
         } else {
             Some(d.mono_font.clone())
         },
-        font_scale: d.font_scale,
+        font_scale: sanitize_font_scale(d.font_scale),
     }
 }
 
 /// 将 [`FontSettings`] 写入 [`SettingsStore`]。
 pub fn store_set_font_settings(store: &mut SettingsStore, font: &FontSettings) {
+    let clamped_scale = font.clamped_scale();
     let _ = store.update_builtin(BuiltinModuleId::Display, |b| {
         b.display.ui_font = font.ui_font_family.clone().unwrap_or_default();
         b.display.cjk_font = font.cjk_font_family.clone().unwrap_or_default();
         b.display.mono_font = font.mono_font_family.clone().unwrap_or_default();
-        b.display.font_scale = font.font_scale;
+        b.display.font_scale = clamped_scale;
     });
+}
+
+fn sanitize_font_scale(scale: f32) -> f32 {
+    if scale.is_finite() {
+        scale.clamp(unbound_theme::MIN_FONT_SCALE, unbound_theme::MAX_FONT_SCALE)
+    } else {
+        1.0
+    }
+}
+
+fn sanitize_animation_speed(speed: f32) -> f32 {
+    if speed.is_finite() {
+        speed.clamp(0.25, unbound_theme::MAX_ANIMATION_SPEED)
+    } else {
+        1.0
+    }
 }
 
 /// 读取 [`SettingsStore`] 中的日期与时间格式配置（[`DateTimeFormatSettings`]）。
@@ -3166,7 +3183,7 @@ pub fn store_motion_settings(store: &SettingsStore) -> MotionSettings {
     };
     MotionSettings {
         enabled: app.animations_enabled,
-        animation_speed: app.animation_speed,
+        animation_speed: sanitize_animation_speed(app.animation_speed),
         reduced_motion,
         categories,
     }
@@ -3179,9 +3196,10 @@ pub fn store_set_motion_settings(store: &mut SettingsStore, motion: &MotionSetti
         ReducedMotionMode::AlwaysOn => ReducedMotionPolicy::Reduce,
         ReducedMotionMode::AlwaysOff => ReducedMotionPolicy::Full,
     };
+    let safe_speed = sanitize_animation_speed(motion.animation_speed);
     let _ = store.update_builtin(BuiltinModuleId::Appearance, |b| {
         b.appearance.animations_enabled = motion.enabled;
-        b.appearance.animation_speed = motion.animation_speed;
+        b.appearance.animation_speed = safe_speed;
         b.appearance.reduced_motion = reduced_motion;
         b.appearance.anim_movement = motion.categories.movement.enabled;
         b.appearance.anim_surface_fade = motion.categories.surface_fade.enabled;

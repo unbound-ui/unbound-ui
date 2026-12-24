@@ -1508,3 +1508,182 @@ fn dock_session_os_topmost_hint_short_circuits_external_and_locks_app_window() {
     );
     assert_eq!(occluded.hit.candidate, DockCandidate::TearOut);
 }
+
+#[test]
+fn wave22_non_finite_split_weights_and_ratios_hardening() {
+    let mut ws = Workspace::new(
+        WindowId::new(1),
+        true,
+        ContentId::new(1),
+        WorkspacePolicy::default(),
+    );
+    let root_gid = ws.focused_group_id();
+    let (_, _, _) = ws
+        .split_group(root_gid, SplitDirection::Right, ContentId::new(2))
+        .expect("split right");
+    let split_id = ws.root().id();
+
+    // Non-finite delta must be rejected cleanly without panicking or mutating weights.
+    for bad_delta in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let err = ws.commit_split_weights(split_id, 0, bad_delta);
+        assert!(err.is_err(), "expected error for delta={bad_delta}");
+    }
+
+    // Overflowing divider_index (usize::MAX) must return IndexOutOfBounds rather than panicking.
+    let err = ws.commit_split_weights(split_id, usize::MAX, 0.1);
+    assert!(matches!(err, Err(WorkspaceError::IndexOutOfBounds { .. })));
+
+    // Policy with NaN min/max split ratio must not panic inside f64::clamp.
+    let bad_policy = WorkspacePolicy {
+        min_split_ratio: f64::NAN,
+        max_split_ratio: f64::NAN,
+        ..WorkspacePolicy::default()
+    };
+    let mut ws_nan_policy = Workspace::new(WindowId::new(2), true, ContentId::new(1), bad_policy);
+    let g2 = ws_nan_policy.focused_group_id();
+    let (_, _, _) = ws_nan_policy
+        .split_group(g2, SplitDirection::Right, ContentId::new(2))
+        .expect("split right");
+    let split_id_2 = ws_nan_policy.root().id();
+    ws_nan_policy
+        .commit_split_weights(split_id_2, 0, 0.25)
+        .expect("fallback safe ratio clamps should succeed");
+
+    // normalize_tree and collect_group_bounds must recover safely from NaN/Inf/subnormal weights.
+    let bad_split = LayoutNode::Split(SplitNode {
+        id: NodeId::new(10),
+        orientation: SplitOrientation::Horizontal,
+        children: vec![
+            LayoutNode::TabGroup(TabGroupNode::new(
+                NodeId::new(11),
+                vec![TabSlot::page(SlotId::new(11), ContentId::new(11))],
+            )),
+            LayoutNode::TabGroup(TabGroupNode::new(
+                NodeId::new(12),
+                vec![TabSlot::page(SlotId::new(12), ContentId::new(12))],
+            )),
+        ],
+        weights: vec![f64::NAN, f64::INFINITY],
+    });
+    let bounds = bad_split.top_level_group_bounds();
+    assert_eq!(bounds.len(), 2);
+    for (_, rect) in &bounds {
+        assert!(rect.x.is_finite() && rect.y.is_finite());
+        assert!(rect.w.is_finite() && rect.h.is_finite());
+        assert!(rect.w > 0.0 && rect.h > 0.0);
+    }
+
+    let normalized = normalize_tree(bad_split, &WorkspacePolicy::default()).expect("normalized");
+    validate_tree(&normalized, &WorkspacePolicy::default()).expect("valid normalized split");
+
+    // Subnormal weights that would underflow on division must normalize cleanly.
+    let subnormal_split = LayoutNode::Split(SplitNode {
+        id: NodeId::new(20),
+        orientation: SplitOrientation::Vertical,
+        children: vec![
+            LayoutNode::TabGroup(TabGroupNode::new(
+                NodeId::new(21),
+                vec![TabSlot::page(SlotId::new(21), ContentId::new(21))],
+            )),
+            LayoutNode::TabGroup(TabGroupNode::new(
+                NodeId::new(22),
+                vec![TabSlot::page(SlotId::new(22), ContentId::new(22))],
+            )),
+        ],
+        weights: vec![f64::MIN_POSITIVE * 1e-10, f64::MIN_POSITIVE * 1e-10],
+    });
+    let normalized_sub =
+        normalize_tree(subnormal_split, &WorkspacePolicy::default()).expect("normalized subnormal");
+    validate_tree(&normalized_sub, &WorkspacePolicy::default()).expect("valid subnormal split");
+}
+
+#[test]
+fn wave22_structural_depth_cap_protects_validate_normalize_bounds_and_prune() {
+    use crate::persistence::prune_layout_slots;
+    use crate::tree::MAX_LAYOUT_TREE_DEPTH;
+
+    // Build an alternating Split chain deeper than MAX_LAYOUT_TREE_DEPTH so it cannot flatten.
+    let mut next_id = 1u64;
+    let mut node = LayoutNode::TabGroup(TabGroupNode::new(
+        NodeId::new(next_id),
+        vec![TabSlot::page(SlotId::new(next_id), ContentId::new(next_id))],
+    ));
+    for level in 0..(MAX_LAYOUT_TREE_DEPTH + 4) {
+        next_id += 1;
+        let sibling = LayoutNode::TabGroup(TabGroupNode::new(
+            NodeId::new(next_id),
+            vec![TabSlot::page(SlotId::new(next_id), ContentId::new(next_id))],
+        ));
+        next_id += 1;
+        let orientation = if level % 2 == 0 {
+            SplitOrientation::Horizontal
+        } else {
+            SplitOrientation::Vertical
+        };
+        node = LayoutNode::Split(SplitNode {
+            id: NodeId::new(next_id),
+            orientation,
+            children: vec![node, sibling],
+            weights: vec![0.5, 0.5],
+        });
+    }
+
+    // validate_tree rejects trees exceeding MAX_LAYOUT_TREE_DEPTH without stack overflow.
+    let validation = validate_tree(&node, &WorkspacePolicy::default());
+    assert!(matches!(
+        validation,
+        Err(WorkspaceError::MaxNestingDepthExceeded { .. })
+    ));
+
+    // collect_group_bounds terminates safely within the depth guard and emits only finite rects.
+    let bounds = node.top_level_group_bounds();
+    assert!(!bounds.is_empty());
+    assert!(
+        bounds
+            .iter()
+            .all(|(_, r)| r.w.is_finite() && r.h.is_finite())
+    );
+
+    // normalize_tree and prune_layout_slots terminate safely without stack overflow.
+    let _ = normalize_tree(node.clone(), &WorkspacePolicy::default());
+    let _ = prune_layout_slots(node, &mut |_| false);
+}
+
+#[test]
+fn wave22_zero_clone_empty_window_check_and_color_group_compaction() {
+    let mut ws = Workspace::new(
+        WindowId::new(1),
+        true,
+        ContentId::new(10),
+        WorkspacePolicy::default(),
+    );
+    let gid = ws.focused_group_id();
+    let s1 = ws.root().find_group(gid).unwrap().slots[0].id;
+    let s2 = ws.add_tab(gid, ContentId::new(20), false).unwrap();
+    let s3 = ws.add_tab(gid, ContentId::new(30), false).unwrap();
+    let s4 = ws.add_tab(gid, ContentId::new(40), false).unwrap();
+
+    // Form a color group on s2 and s4 (non-contiguous initially) and verify compaction.
+    let cg = ws
+        .create_color_group(gid, &[s2, s4], "Group", crate::TabGroupColor::Blue)
+        .expect("create color group");
+    let group = ws.root().find_group(gid).unwrap();
+    let cg_positions: Vec<usize> = group
+        .slots
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| (s.color_group_id == Some(cg)).then_some(i))
+        .collect();
+    assert_eq!(cg_positions.len(), 2);
+    assert_eq!(cg_positions[1], cg_positions[0] + 1);
+
+    // Detaching non-last tabs keeps window non-empty; detaching the final tab signals empty.
+    let (_, _, empty1) = ws.detach_tab_for_transfer(s1).unwrap();
+    assert!(!empty1);
+    let (_, _, empty2) = ws.detach_tab_for_transfer(s2).unwrap();
+    assert!(!empty2);
+    let (_, _, empty3) = ws.detach_tab_for_transfer(s3).unwrap();
+    assert!(!empty3);
+    let (_, _, empty4) = ws.detach_tab_for_transfer(s4).unwrap();
+    assert!(empty4);
+}
