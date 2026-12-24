@@ -260,7 +260,8 @@ pub struct SettingsViewConfig<'a> {
     pub show_sidebar: bool,
     /// 左侧导航栏背景材质模式（默认 [`SettingsSidebarSurface::Transparent`]）。
     pub sidebar_surface: SettingsSidebarSurface,
-    /// 是否在设置页内顶部渲染居中搜索框（默认 `true`；宿主将搜索框停靠至标题栏等外部槽位时可设为 `false`）。
+    /// 是否在设置页内渲染搜索框（默认 `true`；宽屏有侧栏时渲染于左侧边栏标题下方，
+    /// 窄屏抽屉或无侧栏时回退至右侧内容区冻结标题头上方；宿主将搜索框停靠至标题栏等外部槽位时可设为 `false`）。
     pub show_search_bar: bool,
     /// 控制是否在内置模块页面顶部渲染紧凑实时预览卡（默认 `true`，始终随滚动区正文滚动）。
     pub show_preview_card: bool,
@@ -372,7 +373,8 @@ impl<'a> SettingsViewConfig<'a> {
         self
     }
 
-    /// 控制是否在设置页内顶部渲染居中搜索框（默认 `true`；宿主将搜索框停靠至标题栏等外部槽位时可设为 `false`）。
+    /// 控制是否在设置页内渲染搜索框（默认 `true`；宽屏有侧栏时渲染于左侧边栏标题下方，
+    /// 窄屏抽屉或无侧栏时回退至右侧内容区冻结标题头上方；宿主将搜索框停靠至标题栏等外部槽位时可设为 `false`）。
     #[must_use]
     pub const fn with_search_bar(mut self, show_search_bar: bool) -> Self {
         self.show_search_bar = show_search_bar;
@@ -936,6 +938,7 @@ pub fn render_settings_view(
                     sb,
                     key,
                     config,
+                    store,
                     view_state_ref,
                     registry,
                     &strings,
@@ -1391,6 +1394,7 @@ fn render_sidebar(
     root: &mut ViewBuilder<'_>,
     root_key: u64,
     config: &SettingsViewConfig<'_>,
+    store: &SettingsStore,
     view_state: &SettingsViewState,
     registry: &SettingsRegistry,
     strings: &SettingsStrings,
@@ -1460,6 +1464,27 @@ fn render_sidebar(
                         });
                     }
                 });
+
+                // 宽屏且启用内置侧栏时，搜索框落位于侧栏「设置」标题下方（0px 额外水平内缩，占满侧栏净宽）；
+                // 窄屏抽屉态（< SETTINGS_NAV_COLLAPSE_BREAKPOINT）由右侧内容区回退渲染，确保单帧仅挂载 1 个 SETTINGS_SEARCH_INPUT_KEY。
+                if config.show_sidebar
+                    && config.show_search_bar
+                    && registry.search_enabled()
+                    && header.viewport_rect().size.x
+                        >= typography::geometry::SETTINGS_NAV_COLLAPSE_BREAKPOINT
+                {
+                    header::render_settings_search_bar_with_strings(
+                        header,
+                        mix_key(sidebar_key, 0x13),
+                        config,
+                        store,
+                        view_state,
+                        registry,
+                        strings,
+                        None,
+                        None,
+                    );
+                }
             });
         });
 

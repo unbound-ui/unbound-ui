@@ -3543,11 +3543,11 @@ fn minimal_sticky_header_purity_and_scroll_ownership_across_six_states() {
                     0,
                     "[{label}] single title node must have zero children"
                 );
-                // 整个 header_wrap 子树节点数恒为 7：居中搜索框 3 节点（#2311）+ header_wrap -> readable_column -> header_row -> title_text 4 节点。
+                // 宽屏侧栏承载搜索框（#2871）后，右侧 header_wrap 子树节点数恒为 4：header_wrap -> readable_column -> header_row -> title_text。
                 assert_eq!(
                     collect_subtree(world, header_wrap).len(),
-                    7,
-                    "[{label}] sticky header_wrap subtree must stay strictly minimal (7 nodes with centered search bar)"
+                    4,
+                    "[{label}] sticky header_wrap subtree must stay strictly minimal (4 nodes with sidebar search bar)"
                 );
             }
             ExpectedHeaderKind::BackAndBreadcrumb => {
@@ -4615,8 +4615,7 @@ fn settings_search_bar_config_and_external_docking_preserve_key_and_overlay() {
         "empty search query must not render SETTINGS_SEARCH_DROPDOWN_KEY"
     );
 
-    // Tab 聚焦搜索框并输入查询词。
-    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    // Tab 聚焦侧栏搜索框并输入查询词（宽屏下搜索框位于侧边栏标题下方，首次 Tab 即聚焦）。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     assert_eq!(rt.context().focused_raw(), Some(SETTINGS_SEARCH_INPUT_KEY));
     rt.context_mut()
@@ -4756,6 +4755,167 @@ fn settings_search_bar_hidden_in_page_without_external_host() {
             .widget_rect(SETTINGS_SEARCH_INPUT_KEY)
             .is_none(),
         "show_search_bar=false without external host must not mount SETTINGS_SEARCH_INPUT_KEY"
+    );
+}
+
+#[test]
+fn settings_search_bar_sidebar_placement_single_instance_and_alignment() {
+    use super::{SETTINGS_SEARCH_INPUT_KEY, SettingsViewConfig, render_settings_view};
+    use crate::{NoopSettingsHooks, SettingsRegistry, SettingsStore, SettingsViewState};
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+    };
+    use unbound_math::Vec2;
+    use unbound_theme::typography;
+
+    struct PlacementState {
+        store: SettingsStore,
+        view_state: SettingsViewState,
+        registry: SettingsRegistry,
+        show_sidebar: bool,
+    }
+
+    struct PlacementApp {
+        show_sidebar: bool,
+        nav_drawer_open: bool,
+    }
+
+    impl Application for PlacementApp {
+        type State = PlacementState;
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            let mut vs = SettingsViewState::new();
+            vs.nav_drawer_open = self.nav_drawer_open;
+            PlacementState {
+                store: SettingsStore::default(),
+                view_state: vs,
+                registry: SettingsRegistry::with_default_modules(),
+                show_sidebar: self.show_sidebar,
+            }
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+            let mut hooks = NoopSettingsHooks;
+            let cfg = SettingsViewConfig::new(Locale::EnUs)
+                .with_sidebar(state.show_sidebar)
+                .with_search_bar(true);
+            let mut vs = state.view_state.clone();
+            render_settings_view(
+                view,
+                0x5e77_0003,
+                &cfg,
+                &state.store,
+                &mut vs,
+                &state.registry,
+                &mut hooks,
+            );
+        }
+    }
+
+    let count_search_input_nodes = |rt: &AppRuntime<PlacementApp>| -> usize {
+        let world = rt.world();
+        world
+            .walk(world.root())
+            .filter(|id| world.node(*id).desc.key == SETTINGS_SEARCH_INPUT_KEY)
+            .count()
+    };
+
+    // 1. 宽屏侧栏态（1280x800，show_sidebar=true）：仅挂载 1 次，左缘严格对齐 12px，占满侧栏净宽 (260 - 24 = 236px)。
+    let mut rt_wide = AppRuntime::new(
+        PlacementApp {
+            show_sidebar: true,
+            nav_drawer_open: false,
+        },
+        Vec2::new(1280.0, 800.0),
+    );
+    let _ = rt_wide.frame(0.0);
+    assert_eq!(
+        count_search_input_nodes(&rt_wide),
+        1,
+        "wide sidebar mode must mount SETTINGS_SEARCH_INPUT_KEY exactly once"
+    );
+    let wide_rect = rt_wide
+        .context()
+        .widget_rect(SETTINGS_SEARCH_INPUT_KEY)
+        .expect("wide sidebar mode must have SETTINGS_SEARCH_INPUT_KEY rect");
+    assert!(
+        (wide_rect.origin.x - typography::geometry::SETTINGS_SIDEBAR_PADDING_X).abs() <= 0.5,
+        "sidebar search bar left edge must align to SETTINGS_SIDEBAR_PADDING_X (12px), got {}",
+        wide_rect.origin.x
+    );
+    assert!(
+        (wide_rect.width() - (260.0 - typography::geometry::SETTINGS_SIDEBAR_PADDING_X * 2.0))
+            .abs()
+            <= 1.0,
+        "sidebar search bar should fill sidebar net width (236px), got {}",
+        wide_rect.width()
+    );
+
+    // 2. 窄屏抽屉关闭态（720x800，show_sidebar=true，nav_drawer_open=false）：仅挂载 1 次，回退至内容区。
+    let mut rt_narrow_closed = AppRuntime::new(
+        PlacementApp {
+            show_sidebar: true,
+            nav_drawer_open: false,
+        },
+        Vec2::new(720.0, 800.0),
+    );
+    let _ = rt_narrow_closed.frame(0.0);
+    assert_eq!(
+        count_search_input_nodes(&rt_narrow_closed),
+        1,
+        "narrow closed-drawer mode must mount SETTINGS_SEARCH_INPUT_KEY exactly once"
+    );
+    let narrow_rect = rt_narrow_closed
+        .context()
+        .widget_rect(SETTINGS_SEARCH_INPUT_KEY)
+        .expect("narrow closed-drawer mode must have SETTINGS_SEARCH_INPUT_KEY rect");
+    assert!(
+        narrow_rect.origin.x >= typography::geometry::SETTINGS_PAGE_PADDING_NARROW - 0.5,
+        "narrow fallback search bar should render inside content pane, got x={}",
+        narrow_rect.origin.x
+    );
+
+    // 3. 窄屏抽屉展开态（720x800，show_sidebar=true，nav_drawer_open=true）：抽屉内严禁重复挂载，全树仍严格为 1 次。
+    let mut rt_narrow_open = AppRuntime::new(
+        PlacementApp {
+            show_sidebar: true,
+            nav_drawer_open: true,
+        },
+        Vec2::new(720.0, 800.0),
+    );
+    let _ = rt_narrow_open.frame(0.0);
+    assert_eq!(
+        count_search_input_nodes(&rt_narrow_open),
+        1,
+        "narrow open-drawer mode must not duplicate SETTINGS_SEARCH_INPUT_KEY inside drawer"
+    );
+
+    // 4. 无侧栏态（1280x800，show_sidebar=false）：仅挂载 1 次，回退至内容区。
+    let mut rt_no_sidebar = AppRuntime::new(
+        PlacementApp {
+            show_sidebar: false,
+            nav_drawer_open: false,
+        },
+        Vec2::new(1280.0, 800.0),
+    );
+    let _ = rt_no_sidebar.frame(0.0);
+    assert_eq!(
+        count_search_input_nodes(&rt_no_sidebar),
+        1,
+        "no-sidebar mode must mount SETTINGS_SEARCH_INPUT_KEY exactly once"
+    );
+    let no_sidebar_rect = rt_no_sidebar
+        .context()
+        .widget_rect(SETTINGS_SEARCH_INPUT_KEY)
+        .expect("no-sidebar mode must have SETTINGS_SEARCH_INPUT_KEY rect");
+    assert!(
+        no_sidebar_rect.origin.x >= typography::geometry::SETTINGS_PAGE_PADDING_WIDE - 0.5,
+        "no-sidebar fallback search bar should render inside content pane, got x={}",
+        no_sidebar_rect.origin.x
     );
 }
 

@@ -2236,12 +2236,14 @@ fn settings_sidebar_aligns_win11_40px_pitch_and_12px_symmetric_inset() {
         title_rect.origin.x,
         nav0.origin.x
     );
-    // 搜索框位于内容列顶部左对齐（#2589），验证其位于侧栏右侧且完整落在内容区视口内。
+    // 搜索框位于宽屏左侧边栏标题下方（#2871），验证其左缘与导航胶囊严格齐平且完整落在侧栏净宽内。
     assert!(
-        search_rect.origin.x > sidebar_rect.max().x && search_rect.max().x <= 1280.0,
-        "search bar (x={}, max_x={}) should sit inside content pane to the right of sidebar (max_x={})",
+        (search_rect.origin.x - nav0.origin.x).abs() < 1.0
+            && (sidebar_rect.max().x - search_rect.max().x - expected_inset).abs() < 1.0,
+        "sidebar search bar (x={}, max_x={}) should align with nav capsule (x={}) and sidebar right inset ({expected_inset}, sidebar max_x={})",
         search_rect.origin.x,
         search_rect.max().x,
+        nav0.origin.x,
         sidebar_rect.max().x
     );
     assert!(
@@ -3124,10 +3126,17 @@ fn settings_sidebar_roving_tab_once_selected_bar_coexistence_f6_landmarks_and_ex
     let nav0 = encode_action_key(0x0001, 0); // Appearance
     let nav1 = encode_action_key(0x0001, 1); // Background
     let sidebar_key = mix_key(ROOT_KEY, 0x51de_ba20);
+    let header_landmark = ScopeId::from_raw(mix_key(sidebar_key, 0x10f6));
     let nav_landmark = ScopeId::from_raw(mix_key(sidebar_key, 0x20f6));
     let content_landmark = ScopeId::from_raw(mix_key(ROOT_KEY, 0xc017_f600));
 
-    // 1. 搜索框已移至内容区顶部居中（#2311），首次 Tab 直接进入侧边栏第一项，焦点环与选中态 Accent 竖条独立共存。
+    // 1. 宽屏搜索框位于侧边栏标题下方（#2871）：首次 Tab 聚焦侧边栏搜索框，第 2 次 Tab 进入侧边栏第一项，焦点环与选中态 Accent 竖条独立共存。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    let _ = rt.frame(0.0);
+    assert_eq!(
+        rt.context().focused_raw(),
+        Some(crate::SETTINGS_SEARCH_INPUT_KEY)
+    );
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     let _ = rt.frame(0.0);
     assert_eq!(rt.context().focused_raw(), Some(nav0));
@@ -3188,7 +3197,10 @@ fn settings_sidebar_roving_tab_once_selected_bar_coexistence_f6_landmarks_and_ex
         "TabNavigationMode::Once must exit sidebar in a single Tab press"
     );
 
-    // 5. 搜索框迁入主内容区（#2311）后，F6 / Shift+F6 在侧边栏导航与主内容区两个含焦点地标间确定性循环跳转。
+    // 5. 宽屏搜索框位于侧边栏头部（#2871）后，F6 / Shift+F6 在侧边栏搜索头、侧边栏导航与主内容区三个含焦点地标间确定性循环跳转。
+    let _ = rt.key(AppKey::F(6), true, Modifiers::default());
+    assert!(rt.context().is_focus_within(header_landmark));
+
     let _ = rt.key(AppKey::F(6), true, Modifiers::default());
     assert!(rt.context().is_focus_within(nav_landmark));
 
@@ -5568,8 +5580,7 @@ fn settings_search_input_dropdown_keyboard_navigation_and_overlay_row_click() {
     let mut rt = AppRuntime::new(SearchDropdownApp, Vec2::new(1280.0, 860.0));
     let _ = rt.frame(0.0);
 
-    // 搜索框已移至内容区顶部居中（#2311）：第 1 次 Tab 进入侧边栏，第 2 次 Tab 进入搜索框。
-    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    // 宽屏搜索框位于侧边栏标题下方（#2871）：第 1 次 Tab 直接进入搜索框。
     let _ = rt.key(AppKey::Tab, true, Modifiers::default());
     assert_eq!(rt.context().focused_raw(), Some(SETTINGS_SEARCH_INPUT_KEY));
     rt.context_mut()
