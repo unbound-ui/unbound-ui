@@ -505,6 +505,17 @@ impl Application for GalleryApp {
                         );
                         self.state.bump();
                         stop_propagation = true;
+                    } else if let Some(target) =
+                        unbound_settings::resolve_recent_picture_context_target(node, store)
+                    {
+                        unbound_settings::open_recent_picture_context_menu(
+                            view_state,
+                            target,
+                            pos,
+                            Some(node),
+                        );
+                        self.state.bump();
+                        stop_propagation = true;
                     }
                 } else if !self.is_custom_viewport_hit(pos)
                     && let Some(target) = target::decode(node)
@@ -657,6 +668,12 @@ impl Application for GalleryApp {
             AppEvent::Custom { id, .. } if unbound_app::is_mica_ready_event(id) => {
                 self.state.bump();
             }
+            // 最近背景图片异步缩略图就绪：触发下一帧重绘以提交并绘制新缩略图或失效占位态。
+            AppEvent::Custom { id, .. }
+                if unbound_settings::is_recent_picture_thumb_ready_event(id) =>
+            {
+                self.state.bump();
+            }
             // 安装产物后台探测或批量变更完成：同步状态并触发重绘。
             AppEvent::Custom { id, .. } if id == INSTALL_ARTIFACTS_WAKE_EVENT_ID => {
                 let _ = self.sync_install_artifacts_to_settings();
@@ -673,6 +690,14 @@ impl Application for GalleryApp {
                         self.state.bump();
                         stop_propagation = true;
                     }
+                } else if self.state.active_page == PageId::Settings
+                    && node == unbound_settings::SETTINGS_BG_RECENT_PICTURE_CONTEXT_MENU_KEY
+                {
+                    let (_, view_state, _) = self.state.settings_controller.parts_mut();
+                    if unbound_settings::dismiss_recent_picture_context_menu(view_state) {
+                        self.state.bump();
+                        stop_propagation = true;
+                    }
                 }
             }
             AppEvent::ContextMenuAction { menu, path } => {
@@ -683,6 +708,22 @@ impl Application for GalleryApp {
                     if let [item_index] = path.as_slice()
                         && let Some(ev) =
                             unbound_settings::activate_recent_accent_context_menu_action(
+                                view_state,
+                                store,
+                                *item_index,
+                            )
+                    {
+                        unbound_settings::apply_event(store, view_state, &ev);
+                    }
+                    self.state.bump();
+                    stop_propagation = true;
+                } else if self.state.active_page == PageId::Settings
+                    && menu == unbound_settings::SETTINGS_BG_RECENT_PICTURE_CONTEXT_MENU_KEY
+                {
+                    let (store, view_state, _) = self.state.settings_controller.parts_mut();
+                    if let [item_index] = path.as_slice()
+                        && let Some(ev) =
+                            unbound_settings::activate_recent_picture_context_menu_action(
                                 view_state,
                                 store,
                                 *item_index,

@@ -46,7 +46,7 @@ pub use plan::{
     MaterialChannel, MaterialRequest, PixelRect, UvRect, WallpaperTexture, material_channel,
     sample_uv, sanitize_backdrop_strength, system_material_request,
 };
-pub use rgba_image::RgbaImage;
+pub use rgba_image::{RgbaImage, decode_and_resize_thumbnail_png};
 pub use selection::{
     ACCENT_POLICY_ACRYLIC_MIN_BUILD, BackdropCapabilities, BackdropCombination,
     BackdropDegradationReason, BackdropSelection, BackdropSource, FallbackReason,

@@ -25,7 +25,8 @@ pub use unbound_a11y::{
 };
 pub use unbound_backdrop::{
     BackdropDegradationReason, BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource,
-    DEFAULT_BACKDROP_STRENGTH, MaterialKind, sanitize_backdrop_strength,
+    DEFAULT_BACKDROP_STRENGTH, MaterialKind, decode_and_resize_thumbnail_png,
+    sanitize_backdrop_strength,
 };
 pub use unbound_devtools::DevToolsStrings;
 use unbound_gpu::data::GpuClipNode;

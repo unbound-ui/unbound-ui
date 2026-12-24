@@ -5440,6 +5440,11 @@ pub fn _register_text_ctx_emitters() {
     let _ = crate::status_bar::emit_responsive_status_bar;
     let _ = crate::status_bar::emit_responsive_status_bar_overflow_popover;
     let _ = std::any::TypeId::of::<crate::status_bar::ResponsiveStatusBarDesc>;
+    let _ = crate::recent_asset_card::emit_recent_asset_card;
+    let _ = crate::recent_asset_card::emit_recent_asset_card_with_shaper::<
+        fn(&str, Rect, f32, crate::AlignX) -> Vec<GlyphQuad>,
+    >;
+    let _ = std::any::TypeId::of::<crate::recent_asset_card::RecentAssetCardDesc>;
     let _ = crate::code_block::emit_code_block_colored;
     let _ = crate::code_editor::emit_code_editor_colored;
     let _ = crate::markdown_text_block::emit_markdown_text_block_colored;

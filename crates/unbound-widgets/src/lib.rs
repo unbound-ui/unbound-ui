@@ -42,6 +42,7 @@ pub mod notice;
 pub mod path_picker;
 pub mod primitive;
 pub mod procedural_grid;
+pub mod recent_asset_card;
 pub mod reorder;
 pub mod scene_collector;
 pub mod search_box;
@@ -73,6 +74,18 @@ pub mod workspace_spaces_flyout;
 
 pub use control_behavior::{
     ActivationKey, ControlBehavior, ControlBehaviorOutcome, ControlPointerInput, KeyTransition,
+};
+pub use recent_asset_card::{
+    RECENT_ASSET_CARD_BADGE_HEIGHT, RECENT_ASSET_CARD_DEFAULT_HEIGHT,
+    RECENT_ASSET_CARD_DEFAULT_WIDTH, RECENT_ASSET_CARD_PADDING, RECENT_ASSET_CARD_RADIUS,
+    RECENT_ASSET_CARD_REMOVE_INSET, RECENT_ASSET_CARD_REMOVE_SIZE, RECENT_ASSET_CARD_THUMB_HEIGHT,
+    RECENT_ASSET_CARD_THUMB_RADIUS, RECENT_ASSET_STRIP_DEFAULT_GAP,
+    RECENT_ASSET_STRIP_DEFAULT_HEIGHT, RecentAssetCardDesc, RecentAssetCardLayout,
+    RecentAssetCardState, RecentAssetCardWidget, RecentAssetStatus, ThumbnailCardDesc,
+    ThumbnailCardWidget, compute_recent_asset_card_layout,
+    compute_recent_asset_strip_content_width, emit_recent_asset_card,
+    emit_recent_asset_card_with_shaper, recent_asset_card_remove_node,
+    recent_asset_strip_item_node,
 };
 pub use status_bar::{
     ResponsiveStatusBarDesc, STATUS_BAR_DEFAULT_HEIGHT, STATUS_BAR_POPOVER_GAP,

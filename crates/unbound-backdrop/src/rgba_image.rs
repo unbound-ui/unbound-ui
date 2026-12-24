@@ -335,6 +335,27 @@ pub(crate) fn decode_image(bytes: &[u8]) -> Result<RgbaImage, String> {
     Err("unsupported wallpaper image format (expected PNG or JPEG)".to_string())
 }
 
+/// 解码 PNG/JPEG 字节流并按最长边上限等比降采样为轻量缩略图 PNG（供后台线程异步生成预览图）。
+pub fn decode_and_resize_thumbnail_png(bytes: &[u8], max_dim: u32) -> Result<Vec<u8>, String> {
+    let img = decode_image(bytes)?;
+    let (w, h) = (img.width(), img.height());
+    if w == 0 || h == 0 {
+        return Err("image has zero dimensions".to_string());
+    }
+    let cap = max_dim.max(1);
+    let scaled = if w > cap || h > cap {
+        let scale = (cap as f64 / f64::from(w)).min(cap as f64 / f64::from(h));
+        let dst_w = ((f64::from(w) * scale).round() as u32).max(1);
+        let dst_h = ((f64::from(h) * scale).round() as u32).max(1);
+        img.resize_triangle(dst_w, dst_h)
+    } else {
+        img
+    };
+    scaled
+        .encode_png()
+        .ok_or_else(|| "failed to encode thumbnail PNG".to_string())
+}
+
 fn decode_png(bytes: &[u8]) -> Result<RgbaImage, String> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);

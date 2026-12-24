@@ -658,6 +658,10 @@ impl SettingsActionDecoder {
             crate::event::dismiss_recent_accent_context_menu(view_state);
             return SettingsKeyOutcome::Consumed;
         }
+        if key == AppKey::Escape && view_state.bg_recent_picture_context_menu.is_open() {
+            crate::event::dismiss_recent_picture_context_menu(view_state);
+            return SettingsKeyOutcome::Consumed;
+        }
         if matches!(key, AppKey::Delete | AppKey::Backspace)
             && !modifiers.ctrl
             && !modifiers.alt
@@ -667,16 +671,31 @@ impl SettingsActionDecoder {
             && view_state.shortcuts_runtime.recording_command_id.is_none()
             && !view_state.sidebar_reorder.context_menu.is_open()
             && !view_state.accent_recent_context_menu.is_open()
+            && !view_state.bg_recent_picture_context_menu.is_open()
             && let Some(focused) = ctx.focused_raw()
-            && let Some((KIND_ACCENT_RECENT, payload)) = decode_action_key(focused)
         {
-            let index = payload as usize;
-            let in_bounds =
-                store.is_none_or(|s| index < s.builtin().appearance.recent_accent_colors.len());
-            if in_bounds {
-                return SettingsKeyOutcome::Event(SettingsEvent::RecentAccentColorRemoved {
-                    index,
+            if let Some((KIND_ACCENT_RECENT, payload)) = decode_action_key(focused) {
+                let index = payload as usize;
+                let in_bounds =
+                    store.is_none_or(|s| index < s.builtin().appearance.recent_accent_colors.len());
+                if in_bounds {
+                    return SettingsKeyOutcome::Event(SettingsEvent::RecentAccentColorRemoved {
+                        index,
+                    });
+                }
+            } else if let Some((KIND_BG_RECENT_PICTURE, payload)) = decode_action_key(focused) {
+                let index = payload as usize;
+                let in_bounds = store.is_none_or(|s| {
+                    index
+                        < crate::state::store_background_settings(s)
+                            .recent_pictures
+                            .len()
                 });
+                if in_bounds {
+                    return SettingsKeyOutcome::Event(SettingsEvent::RecentPictureRemoved {
+                        index,
+                    });
+                }
             }
         }
         // 快捷键录制态优先接管键盘输入：Escape 取消录制，其余有效按键提交绑定组合（G1 BG-01）。
