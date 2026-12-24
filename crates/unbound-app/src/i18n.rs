@@ -294,6 +294,46 @@ pub fn drag_hud_labels(locale: Locale) -> unbound_widgets::DragHudLabels {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    use super::{Locale, global_locale, set_global_locale};
+
+    static GLOBAL_LOCALE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    /// 串行化修改全局区域设置的 RAII 守卫，离开作用域自动恢复原值。
+    pub(crate) struct GlobalLocaleGuard {
+        _lock: MutexGuard<'static, ()>,
+        previous: Locale,
+    }
+
+    impl GlobalLocaleGuard {
+        pub(crate) fn acquire() -> Self {
+            let lock = GLOBAL_LOCALE_TEST_LOCK
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let previous = global_locale();
+            Self {
+                _lock: lock,
+                previous,
+            }
+        }
+
+        pub(crate) fn with_locale(locale: Locale) -> Self {
+            let guard = Self::acquire();
+            set_global_locale(locale);
+            guard
+        }
+    }
+
+    impl Drop for GlobalLocaleGuard {
+        fn drop(&mut self) {
+            set_global_locale(self.previous);
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -396,6 +436,7 @@ mod tests {
 
     #[test]
     fn bilingual_registration_and_pluralization_work_cleanly() {
+        let _locale_guard = test_support::GlobalLocaleGuard::acquire();
         let mut bundle = I18nBundle::with_locale(Locale::EnUs);
         bundle.register_bilingual(&[
             ("items.zero", "No items selected", "未选中任何项"),
@@ -474,6 +515,7 @@ mod tests {
         assert_eq!(Locale::KoKr.short_label(), "KO");
 
         // 全局语言切换支持全部 5 语种
+        let _locale_guard = test_support::GlobalLocaleGuard::acquire();
         let mut bundle = I18nBundle::with_locale(Locale::EnUs);
         for locale in Locale::ALL {
             bundle.set_locale_enum(locale);

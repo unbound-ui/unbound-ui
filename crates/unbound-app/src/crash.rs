@@ -1947,9 +1947,175 @@ impl CrashRecordStore {
     fn index_path(&self) -> std::path::PathBuf {
         self.dir.join("crash-records.json")
     }
+}
 
+const MAX_CRASH_INDEX_BYTES: u64 = 16 * 1024 * 1024;
+static CRASH_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn reject_crash_symlink(path: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing to follow symlink crash path: {}", path.display()),
+        )),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+fn write_crash_file_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    reject_crash_symlink(path)?;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        reject_crash_symlink(parent)?;
+        std::fs::create_dir_all(parent)?;
+        reject_crash_symlink(parent)?;
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let seq = CRASH_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = parent.join(format!(".tmp-crash-{}-{seq}", std::process::id()));
+    {
+        use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp)?;
+        if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(err) = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err);
+        }
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn sanitize_markdown_inline(input: &str) -> String {
+    input.replace(['\r', '\n', '`'], " ")
+}
+
+fn safe_markdown_fence(content: &str) -> String {
+    let mut max_run = 2usize;
+    let mut run = 0usize;
+    for b in content.bytes() {
+        if b == b'`' {
+            run += 1;
+            max_run = max_run.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    "`".repeat(max_run + 1)
+}
+
+fn redact_home_path_prefix(line: &str, prefix: &str, sep: char) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(idx) = rest.find(prefix) {
+        let Some((head, after_head)) = rest.split_at_checked(idx) else {
+            break;
+        };
+        out.push_str(head);
+        let after_prefix = after_head.strip_prefix(prefix).unwrap_or("");
+        if let Some(sep_idx) = after_prefix.find(sep)
+            && let Some((user_seg, tail)) = after_prefix.split_at_checked(sep_idx)
+            && !user_seg.is_empty()
+            && !user_seg.chars().any(char::is_whitespace)
+        {
+            out.push_str(prefix);
+            out.push_str("<user>");
+            rest = tail;
+            continue;
+        }
+        out.push_str(prefix);
+        rest = after_prefix;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn redact_token_value(token: &str) -> Option<&'static str> {
+    let trimmed =
+        token.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | ')' | ']' | '}'));
+    if trimmed.starts_with("ghp_")
+        || trimmed.starts_with("gho_")
+        || trimmed.starts_with("ghs_")
+        || trimmed.starts_with("github_pat_")
+        || (trimmed.starts_with("sk-") && trimmed.len() >= 12)
+    {
+        return Some("<redacted>");
+    }
+    None
+}
+
+/// 对崩溃诊断导出文本中的常见敏感凭据与用户主目录路径执行脱敏处理。
+#[must_use]
+pub fn redact_sensitive_text(input: &str) -> String {
+    let mut lines_out = Vec::new();
+    for raw_line in input.split('\n') {
+        let mut line = redact_home_path_prefix(raw_line, "/Users/", '/');
+        line = redact_home_path_prefix(&line, "/home/", '/');
+        line = redact_home_path_prefix(&line, "C:\\Users\\", '\\');
+
+        let mut tokens_out: Vec<String> = Vec::new();
+        let mut redact_next = false;
+        for word in line.split_whitespace() {
+            if redact_next {
+                tokens_out.push("<redacted>".to_owned());
+                redact_next = false;
+                continue;
+            }
+            let lower = word.to_ascii_lowercase();
+            if lower == "bearer" || lower == "authorization:" {
+                tokens_out.push(word.to_owned());
+                redact_next = true;
+                continue;
+            }
+            if let Some(redacted) = redact_token_value(word) {
+                tokens_out.push(redacted.to_owned());
+                continue;
+            }
+            if let Some((k, v)) = word.split_once('=') {
+                let kl = k.to_ascii_lowercase();
+                if !v.is_empty()
+                    && (kl.contains("token")
+                        || kl.contains("secret")
+                        || kl.contains("password")
+                        || kl.contains("api_key")
+                        || kl.contains("apikey"))
+                {
+                    tokens_out.push(format!("{k}=<redacted>"));
+                    continue;
+                }
+            }
+            tokens_out.push(word.to_owned());
+        }
+        lines_out.push(tokens_out.join(" "));
+    }
+    lines_out.join("\n")
+}
+
+impl CrashRecordStore {
     /// 静默追加并持久化一条崩溃记录（按最新优先排序并截断至 `max_records`）。
     pub fn append(&self, record: CrashRecord) -> std::io::Result<()> {
+        reject_crash_symlink(&self.dir)?;
         std::fs::create_dir_all(&self.dir)?;
         let mut records = self.load_local();
         records.retain(|r| r.id != record.id);
@@ -1960,16 +2126,23 @@ impl CrashRecordStore {
         }
         let json = serde_json::to_string_pretty(&records)
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-        let tmp = self.dir.join("crash-records.json.tmp");
-        std::fs::write(&tmp, json)?;
-        std::fs::rename(&tmp, self.index_path())?;
-        Ok(())
+        write_crash_file_atomic(&self.index_path(), json.as_bytes())
     }
 
     /// 读取本地持久化的崩溃记录列表（按时间戳降序）。
     #[must_use]
     pub fn load_local(&self) -> Vec<CrashRecord> {
-        let Ok(raw) = std::fs::read_to_string(self.index_path()) else {
+        let path = self.index_path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            return Vec::new();
+        };
+        if meta.file_type().is_symlink()
+            || !meta.file_type().is_file()
+            || meta.len() > MAX_CRASH_INDEX_BYTES
+        {
+            return Vec::new();
+        }
+        let Ok(raw) = std::fs::read_to_string(&path) else {
             return Vec::new();
         };
         let mut records: Vec<CrashRecord> = serde_json::from_str(&raw).unwrap_or_default();
@@ -1992,36 +2165,41 @@ impl CrashRecordStore {
         merged
     }
 
-    /// 将指定崩溃记录导出为人类可读的诊断 Markdown 文本文件。
+    /// 将指定崩溃记录导出为人类可读的诊断 Markdown 文本文件（自动脱敏并拒绝符号链接目标）。
     pub fn export_record_markdown(
         record: &CrashRecord,
         dest: impl AsRef<std::path::Path>,
     ) -> std::io::Result<()> {
-        let mut md = String::new();
-        md.push_str(&format!("# 崩溃诊断记录：{}\n\n", record.summary)); // lang-ok: localized zh UI copy
-        md.push_str(&format!("- **ID**: `{}`\n", record.id));
-        md.push_str(&format!(
-            "- **应用**: {} {}\n", // lang-ok: localized zh UI copy
-            record.app_name, record.app_version
-        ));
-        md.push_str(&format!(
-            "- **时间 (Unix)**: {}\n", // lang-ok: localized zh UI copy
+        use std::fmt::Write as _;
+
+        let safe_summary = sanitize_markdown_inline(&redact_sensitive_text(&record.summary));
+        let safe_id = sanitize_markdown_inline(&record.id);
+        let safe_app = sanitize_markdown_inline(&record.app_name);
+        let safe_ver = sanitize_markdown_inline(&record.app_version);
+        let safe_detail = redact_sensitive_text(&record.detail);
+        let fence = safe_markdown_fence(&safe_detail);
+
+        let mut md = String::with_capacity(safe_detail.len() + 256);
+        let _ = writeln!(md, "# 崩溃诊断记录：{safe_summary}\n"); // lang-ok: localized zh UI copy
+        let _ = writeln!(md, "- **ID**: `{safe_id}`");
+        let _ = writeln!(md, "- **应用**: {safe_app} {safe_ver}"); // lang-ok: localized zh UI copy
+        let _ = writeln!(
+            md,
+            "- **时间 (Unix)**: {}", // lang-ok: localized zh UI copy
             record.timestamp_unix_secs
-        ));
-        md.push_str(&format!("- **来源**: `{:?}`\n\n", record.source)); // lang-ok: localized zh UI copy
-        md.push_str("## 详细信息\n\n```text\n"); // lang-ok: localized zh UI copy
-        md.push_str(&record.detail);
-        md.push_str("\n```\n");
+        );
+        let _ = writeln!(md, "- **来源**: `{:?}`\n", record.source); // lang-ok: localized zh UI copy
+        let _ = writeln!(md, "## 详细信息\n\n{fence}text"); // lang-ok: localized zh UI copy
+        md.push_str(&safe_detail);
+        let _ = writeln!(md, "\n{fence}");
         if !record.attachment_paths.is_empty() {
             md.push_str("\n## 关联附件\n\n"); // lang-ok: localized zh UI copy
             for p in &record.attachment_paths {
-                md.push_str(&format!("- `{p}`\n"));
+                let safe_path = sanitize_markdown_inline(&redact_sensitive_text(p));
+                let _ = writeln!(md, "- `{safe_path}`");
             }
         }
-        if let Some(parent) = dest.as_ref().parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(dest, md)
+        write_crash_file_atomic(dest.as_ref(), md.as_bytes())
     }
 }
 
@@ -2359,5 +2537,65 @@ mod tests {
         let wd = MainThreadWatchdog::new(std::time::Duration::from_millis(50));
         wd.beat();
         assert!(!wd.is_hung());
+    }
+
+    #[test]
+    fn crash_export_redacts_secrets_home_paths_and_neutralizes_markdown_fences() {
+        let dir = std::env::temp_dir().join(format!("unbound-crash-redact-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dest = dir.join("export.md");
+        let record = CrashRecord {
+            id: "rec-1".to_owned(),
+            timestamp_unix_secs: 1_700_000_000,
+            app_name: "demo".to_owned(),
+            app_version: "1.0.0".to_owned(),
+            source: CrashSource::RuntimeFault,
+            summary: "panic\n# injected".to_owned(),
+            detail: "Authorization: secret123 Bearer tok_abc ghp_1234567890abcdef api_key=mysecret\npath=/home/alice/work\n```injected\nend".to_owned(),
+            attachment_paths: vec!["/Users/bob/secret.log".to_owned()],
+            silent: false,
+        };
+        CrashRecordStore::export_record_markdown(&record, &dest).expect("export succeeds");
+        let content = std::fs::read_to_string(&dest).expect("read exported md");
+        assert!(!content.contains("secret123"));
+        assert!(!content.contains("tok_abc"));
+        assert!(!content.contains("ghp_1234567890abcdef"));
+        assert!(!content.contains("mysecret"));
+        assert!(!content.contains("/home/alice/"));
+        assert!(!content.contains("/Users/bob/"));
+        assert!(content.contains("/home/<user>/work"));
+        assert!(content.contains("/Users/<user>/secret.log"));
+        assert!(content.contains("````text"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn crash_store_and_export_reject_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir =
+            std::env::temp_dir().join(format!("unbound-crash-symlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, b"safe").expect("write victim");
+        let link = dir.join("export.md");
+        symlink(&victim, &link).expect("create symlink");
+
+        let record = CrashRecord {
+            id: "rec-2".to_owned(),
+            timestamp_unix_secs: 1_700_000_001,
+            app_name: "demo".to_owned(),
+            app_version: "1.0.0".to_owned(),
+            source: CrashSource::RuntimeFault,
+            summary: "test".to_owned(),
+            detail: "detail".to_owned(),
+            attachment_paths: Vec::new(),
+            silent: false,
+        };
+        assert!(CrashRecordStore::export_record_markdown(&record, &link).is_err());
+        assert_eq!(std::fs::read(&victim).expect("victim intact"), b"safe");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

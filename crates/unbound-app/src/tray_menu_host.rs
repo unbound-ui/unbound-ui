@@ -331,14 +331,28 @@ pub(crate) fn sync_open_tray_menu_appearance_state(
     dirty
 }
 
-/// 归一化显示器 DPI 缩放因子（非有限或小于等于 `0.25` 时回退至 `1.0`）。
+const MAX_TRAY_MENU_POPUP_EXTENT_PX: u32 = 16_384;
+
+/// 归一化显示器 DPI 缩放因子（非有限或越界时回退至 `1.0`）。
 #[inline]
 fn normalize_scale(scale_factor: f32) -> f32 {
-    if scale_factor.is_finite() && scale_factor > 0.25 {
+    if scale_factor.is_finite() && scale_factor > 0.25 && scale_factor <= 16.0 {
         scale_factor
     } else {
         1.0
     }
+}
+
+#[inline]
+fn sanitize_logical_extent_to_px(logical: f32, scale: f32) -> u32 {
+    if !logical.is_finite() || logical <= 0.0 {
+        return 1;
+    }
+    let scaled = (f64::from(logical) * f64::from(scale)).ceil();
+    if !scaled.is_finite() || scaled <= 1.0 {
+        return 1;
+    }
+    scaled.min(f64::from(MAX_TRAY_MENU_POPUP_EXTENT_PX)) as u32
 }
 
 /// 按显示器 DPI 与工作区几何计算自绘托盘菜单在屏幕物理坐标系中的弹出矩形。
@@ -349,8 +363,8 @@ fn normalize_scale(scale_factor: f32) -> f32 {
 #[must_use]
 pub fn compute_tray_menu_popup_rect(anchor: &TrayMenuAnchor, logical_size: Vec2) -> ScreenRect {
     let scale = normalize_scale(anchor.scale_factor);
-    let raw_w = (logical_size.x.max(1.0) * scale).ceil().max(1.0) as u32;
-    let raw_h = (logical_size.y.max(1.0) * scale).ceil().max(1.0) as u32;
+    let raw_w = sanitize_logical_extent_to_px(logical_size.x, scale);
+    let raw_h = sanitize_logical_extent_to_px(logical_size.y, scale);
 
     let work = anchor.work_area.filter(|rect| !rect.is_empty());
     let (popup_w, popup_h) = if let Some(wa) = work {
@@ -485,9 +499,18 @@ impl ActiveTrayMenuSession {
         }
     }
 
+    /// 仅计算当前活动层级逻辑尺寸，避免为弹窗几何计算克隆整棵 `MenuDesc` 树。
+    fn current_level_logical_size(&self) -> Vec2 {
+        if self.context_state.menu.open_path.is_empty() {
+            self.menu_desc.rect.size
+        } else {
+            self.current_level_desc().rect.size
+        }
+    }
+
     /// 依据当前活动层级尺寸重新计算屏幕物理像素弹窗矩形，确保子菜单增减条目后精确适配高度。
     fn recompute_popup_rect(&mut self) {
-        let size = self.current_level_desc().rect.size;
+        let size = self.current_level_logical_size();
         self.popup_rect = compute_tray_menu_popup_rect(&self.anchor, size);
     }
 }
@@ -1950,5 +1973,23 @@ mod tests {
             frame3.atlas_uploads.iter().all(|u| u.layer < 40),
             "third frame with advancing clock must remain zero icon uploads"
         );
+    }
+
+    #[test]
+    fn compute_popup_rect_guards_non_finite_and_extreme_dimensions() {
+        let anchor = TrayMenuAnchor {
+            cursor_pos: (100, 100),
+            icon_rect: None,
+            work_area: None,
+            scale_factor: f32::INFINITY,
+        };
+        let rect_nan =
+            compute_tray_menu_popup_rect(&anchor, Vec2::new(f32::NAN, f32::NEG_INFINITY));
+        assert_eq!(rect_nan.width, 1);
+        assert_eq!(rect_nan.height, 1);
+
+        let rect_huge = compute_tray_menu_popup_rect(&anchor, Vec2::new(f32::MAX, f32::INFINITY));
+        assert_eq!(rect_huge.width, super::MAX_TRAY_MENU_POPUP_EXTENT_PX);
+        assert_eq!(rect_huge.height, 1);
     }
 }

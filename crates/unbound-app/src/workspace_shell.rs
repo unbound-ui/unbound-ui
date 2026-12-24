@@ -7220,6 +7220,8 @@ mod tests {
 
     #[test]
     fn tab_context_menu_builds_standard_items_shortcuts_submenus_and_host_extensions() {
+        let _locale_guard =
+            crate::i18n::test_support::GlobalLocaleGuard::with_locale(crate::i18n::Locale::EnUs);
         let (mut shell, gid, slots) = make_shell_with_tabs(3);
         let cg_id = shell
             .workspace_mut()
@@ -7341,6 +7343,8 @@ mod tests {
 
     #[test]
     fn tab_context_menu_executes_pin_unpin_add_to_group_close_others_and_host_action() {
+        let _locale_guard =
+            crate::i18n::test_support::GlobalLocaleGuard::with_locale(crate::i18n::Locale::EnUs);
         let (mut shell, gid, slots) = make_shell_with_tabs(4);
         let mut delegate = TestDelegate::new();
         delegate.host_actions = vec![WorkspaceMenuAction::new("host.pin_note", "Pin Note")];
@@ -7487,6 +7491,8 @@ mod tests {
 
     #[test]
     fn color_group_header_context_menu_executes_rename_recolor_collapse_ungroup_and_close_all() {
+        let _locale_guard =
+            crate::i18n::test_support::GlobalLocaleGuard::with_locale(crate::i18n::Locale::EnUs);
         let (mut shell, gid, slots) = make_shell_with_tabs(3);
         let cg_id = shell
             .workspace_mut()
@@ -7633,6 +7639,8 @@ mod tests {
 
     #[test]
     fn tab_strip_blank_area_and_fused_titlebar_context_menu_toggles_vertical_tabs_and_pin() {
+        let _locale_guard =
+            crate::i18n::test_support::GlobalLocaleGuard::with_locale(crate::i18n::Locale::EnUs);
         let (mut shell, gid, _slots) = make_shell_with_tabs(2);
         let mut delegate = TestDelegate::new();
         let mut ctx = AppContext::new(Vec2::new(1280.0, 800.0));

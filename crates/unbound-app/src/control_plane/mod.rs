@@ -725,7 +725,11 @@ impl ControlPlaneGateway {
         };
         let (bridge, handle) = ControlBridge::new_with_clock(summary.id, clock_mode);
         {
-            let mut guard = self.state.windows.lock().expect("windows lock poisoned");
+            let mut guard = self
+                .state
+                .windows
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.insert(summary.id, GatewayWindowEntry { summary, bridge });
         }
         let _ = self.sync_manifest();
@@ -735,7 +739,11 @@ impl ControlPlaneGateway {
     /// 更新已注册窗口的摘要元数据（如标题、焦点、尺寸）。
     pub fn update_window(&self, summary: WindowSummary) {
         let changed = {
-            let mut guard = self.state.windows.lock().expect("windows lock poisoned");
+            let mut guard = self
+                .state
+                .windows
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(entry) = guard.get_mut(&summary.id) {
                 if entry.summary != summary {
                     entry.summary = summary;
@@ -758,7 +766,11 @@ impl ControlPlaneGateway {
             *guard = Some(window_id);
         }
         let changed = {
-            let mut guard = self.state.windows.lock().expect("windows lock poisoned");
+            let mut guard = self
+                .state
+                .windows
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut updated = false;
             for (&id, entry) in guard.iter_mut() {
                 let want = id == window_id;
@@ -777,7 +789,11 @@ impl ControlPlaneGateway {
     /// 注销已关闭的窗口。
     pub fn unregister_window(&self, window_id: u64) {
         let removed = {
-            let mut guard = self.state.windows.lock().expect("windows lock poisoned");
+            let mut guard = self
+                .state
+                .windows
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.remove(&window_id).is_some()
         };
         self.state.forget_window_captures(window_id);
@@ -795,7 +811,7 @@ impl ControlPlaneGateway {
         self.state
             .repro_steps
             .lock()
-            .expect("repro lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
