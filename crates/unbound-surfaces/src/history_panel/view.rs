@@ -396,9 +396,8 @@ pub fn render_history_panel_view(
     let strings = SurfaceStrings::for_locale(config.locale);
     let all_rows = snapshot.flatten_visible(&view_state.expanded_ids);
     let rows = view_state.filter_rows(all_rows);
-    let has_groups = !snapshot.collect_group_ids().is_empty();
-    let all_expanded = view_state.are_all_groups_expanded(snapshot);
-    let all_collapsed = view_state.are_all_groups_collapsed(snapshot);
+    let (has_groups, all_expanded, all_collapsed) =
+        snapshot.group_expansion_summary(&view_state.expanded_ids);
     let has_filter = !view_state.search_query.trim().is_empty();
     let viewport_h = view.viewport_rect().size.y;
     let window = view_state.virtual_window(rows.len(), viewport_h, snapshot.dataset_epoch);

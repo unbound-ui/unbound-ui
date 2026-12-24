@@ -125,11 +125,18 @@ impl PerformanceCenterActionDecoder {
                 .experiment_flags
                 .get(payload as usize)
                 .map(|flag| PerformanceCenterEvent::ToggleExperimentFlag(flag.id.clone())),
-            KIND_TOGGLE_EXPERIMENT_FLAG_ID => state
-                .experiment_flags
-                .iter()
-                .find(|flag| perf_flag_id_payload(&flag.id) == payload)
-                .map(|flag| PerformanceCenterEvent::ToggleExperimentFlag(flag.id.clone())),
+            KIND_TOGGLE_EXPERIMENT_FLAG_ID => {
+                let mut matched = None;
+                for flag in &state.experiment_flags {
+                    if perf_flag_id_payload(&flag.id) == payload {
+                        if matched.is_some() {
+                            return None;
+                        }
+                        matched = Some(flag);
+                    }
+                }
+                matched.map(|flag| PerformanceCenterEvent::ToggleExperimentFlag(flag.id.clone()))
+            }
             KIND_RESET_EXPERIMENT_FLAGS => Some(PerformanceCenterEvent::ResetExperimentFlags),
             KIND_TRIGGER_CHECKUP => Some(PerformanceCenterEvent::TriggerCheckup),
             KIND_CLEAR_INCIDENTS => Some(PerformanceCenterEvent::ClearIncidents),

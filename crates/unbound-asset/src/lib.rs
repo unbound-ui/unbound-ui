@@ -50,15 +50,45 @@ pub use video::{
     VideoTransferFunction,
 };
 
+/// 单次从磁盘读取资产文件的默认安全上限（256 MiB），防止恶意或异常超大文件导致 OOM。
+pub const MAX_ASSET_FILE_BYTES: u64 = 256 * 1024 * 1024;
+
 /// 在渲染线程之外从磁盘读取文件。
 ///
 /// 该函数有意设计为阻塞调用——它只应在工作线程中调用，绝不可在帧循环中调用。
 ///
-///
 /// # Errors
-/// 当文件无法读取时返回 I/O 错误。
+/// 当路径为空、文件超过 [`MAX_ASSET_FILE_BYTES`] 上限或无法读取时返回错误。
 pub fn read_file(path: impl AsRef<std::path::Path>) -> Result<Vec<u8>, AssetError> {
-    std::fs::read(path).map_err(|error| AssetError::Decode(error.to_string()))
+    use std::io::Read as _;
+
+    let path = path.as_ref();
+    if path.as_os_str().is_empty() {
+        return Err(AssetError::Decode("asset file path is empty".to_owned()));
+    }
+    let file = std::fs::File::open(path).map_err(|error| AssetError::Decode(error.to_string()))?;
+    let meta = file
+        .metadata()
+        .map_err(|error| AssetError::Decode(error.to_string()))?;
+    if meta.len() > MAX_ASSET_FILE_BYTES {
+        return Err(AssetError::Decode(format!(
+            "asset file exceeds maximum size limit ({} > {} bytes)",
+            meta.len(),
+            MAX_ASSET_FILE_BYTES
+        )));
+    }
+    let initial_cap = usize::try_from(meta.len()).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(initial_cap);
+    let mut limited = file.take(MAX_ASSET_FILE_BYTES.saturating_add(1));
+    limited
+        .read_to_end(&mut bytes)
+        .map_err(|error| AssetError::Decode(error.to_string()))?;
+    if (bytes.len() as u64) > MAX_ASSET_FILE_BYTES {
+        return Err(AssetError::Decode(format!(
+            "asset file exceeds maximum size limit ({MAX_ASSET_FILE_BYTES} bytes)"
+        )));
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -78,5 +108,11 @@ mod tests {
         let bytes = read_file(&path).unwrap();
         assert_eq!(bytes, b"payload");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn an_empty_file_path_is_rejected_without_os_probe() {
+        let error = read_file("").unwrap_err();
+        assert!(matches!(error, AssetError::Decode(_)));
     }
 }

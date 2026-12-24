@@ -200,8 +200,8 @@ impl TimelineGate {
 
     /// 下一个待触发的信号量值。
     #[must_use]
-    pub fn next_value(&self) -> u64 {
-        self.value + 1
+    pub const fn next_value(&self) -> u64 {
+        self.value.saturating_add(1)
     }
 
     /// 标记 `value` 对应的传输已完成。
@@ -297,6 +297,8 @@ mod tests {
         // 迟到的工作线程不能撤销已完成的传输。
         gate.signal(1);
         assert_eq!(gate.signalled(), 3);
+        gate.signal(u64::MAX);
+        assert_eq!(gate.next_value(), u64::MAX);
     }
 
     #[test]

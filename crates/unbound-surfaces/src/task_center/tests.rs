@@ -482,3 +482,39 @@ fn task_center_new_i18n_keys_cover_all_seven_locales() {
         }
     }
 }
+
+#[test]
+fn render_projection_matches_individual_queries_across_tabs_and_filters() {
+    let mut state = TaskHudState::new();
+    state.upsert_task(TaskActivityItem::new(1, "Alpha Build", 0.5));
+    let mut done = TaskActivityItem::new(2, "Beta Done", 1.0);
+    done.status = TaskStatus::Completed;
+    state.upsert_task(done);
+    let mut archived = TaskActivityItem::new(3, "Alpha Archived", 1.0);
+    archived.status = TaskStatus::Failed;
+    state.upsert_task(archived);
+    state.dismiss_task(3);
+
+    for tab in TaskCenterTab::ALL {
+        for filter in super::event::TASK_FILTER_ORDER {
+            let view_state = TaskCenterViewState::new()
+                .with_tab(tab)
+                .with_filter(filter)
+                .with_search_query("alpha");
+            let proj =
+                view_state.collect_render_projection(&state, &super::event::TASK_FILTER_ORDER);
+            let counts = view_state.counts(&state);
+            assert_eq!(proj.active_items.len(), counts.active_visible);
+            assert_eq!(proj.history_items.len(), counts.history_visible);
+            assert_eq!(proj.active_total, counts.active_total);
+            assert_eq!(proj.history_total, counts.history_total);
+            assert_eq!(
+                proj.has_terminal_active,
+                view_state.has_terminal_active_tasks(&state)
+            );
+            for (idx, f) in super::event::TASK_FILTER_ORDER.into_iter().enumerate() {
+                assert_eq!(proj.filter_counts[idx], view_state.filter_count(&state, f));
+            }
+        }
+    }
+}

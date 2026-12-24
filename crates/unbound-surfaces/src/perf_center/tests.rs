@@ -355,3 +355,40 @@ fn modified_flags_and_checkup_in_progress_and_incident_controls_work() {
     assert!(apply_performance_center_event(&mut state, &all_ev.unwrap()));
     assert!(!state.severe_incidents_only);
 }
+
+#[test]
+fn non_finite_metrics_are_sanitized_in_overview_summary_and_flag_collisions_return_none() {
+    let perf = PerformanceSnapshot {
+        is_idle: false,
+        fps: f32::NAN,
+        frame_ms: f32::INFINITY,
+        budget_ms: f32::NAN,
+        ..PerformanceSnapshot::default()
+    };
+
+    let snapshot = PerfCenterSnapshot {
+        mode: TelemetryMode::Live,
+        consumers: TelemetryConsumers::default(),
+        performance: &perf,
+        ram_ledger: None,
+        vram_ledger: None,
+        incidents: &[],
+        extension_kpis: &[],
+        extension_cards: &[],
+    };
+    let summary = compute_overview_summary(&snapshot);
+    assert!(summary.fps.is_finite() && summary.fps >= 0.0);
+    assert!(summary.frame_ms.is_finite() && summary.frame_ms >= 0.0);
+    assert!(summary.budget_ms.is_finite() && summary.budget_ms >= 0.1);
+
+    // 重复 ID 触发哈希冲突守卫时返回 None，避免误切换。
+    let state = PerformanceCenterViewState::new().with_experiment_flags(vec![
+        PerfExperimentFlag::new("dup_flag", "Flag A", false),
+        PerfExperimentFlag::new("dup_flag", "Flag B", true),
+    ]);
+    let key = PerformanceCenterActionDecoder::experiment_flag_id_key("dup_flag");
+    assert_eq!(
+        PerformanceCenterActionDecoder::decode_key(key, &state),
+        None
+    );
+}

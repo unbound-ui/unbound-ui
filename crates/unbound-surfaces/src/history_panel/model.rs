@@ -208,6 +208,48 @@ impl HistoryNodeProjection {
         }
     }
 
+    fn accumulate_group_summary(
+        &self,
+        expanded_ids: &BTreeSet<HistoryNodeId>,
+        has_groups: &mut bool,
+        all_expanded: &mut bool,
+        all_collapsed: &mut bool,
+    ) {
+        if !self.is_group() {
+            return;
+        }
+        *has_groups = true;
+        if expanded_ids.contains(&self.id) {
+            *all_collapsed = false;
+        } else {
+            *all_expanded = false;
+        }
+        for child in &self.children {
+            child.accumulate_group_summary(expanded_ids, has_groups, all_expanded, all_collapsed);
+        }
+    }
+
+    fn find_visible_index(
+        &self,
+        target: &HistoryNodeId,
+        expanded_ids: &BTreeSet<HistoryNodeId>,
+        cursor: &mut usize,
+    ) -> Option<usize> {
+        let current = *cursor;
+        *cursor += 1;
+        if &self.id == target {
+            return Some(current);
+        }
+        if self.is_group() && expanded_ids.contains(&self.id) {
+            for child in &self.children {
+                if let Some(found) = child.find_visible_index(target, expanded_ids, cursor) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
     fn flatten_into(
         &self,
         depth: usize,
@@ -364,6 +406,42 @@ impl HistoryTreeSnapshot {
             root.collect_group_ids(&mut out);
         }
         out
+    }
+
+    /// 零分配单趟汇总分组展开状态：返回 `(has_groups, all_expanded, all_collapsed)`。
+    #[must_use]
+    pub(crate) fn group_expansion_summary(
+        &self,
+        expanded_ids: &BTreeSet<HistoryNodeId>,
+    ) -> (bool, bool, bool) {
+        let mut has_groups = false;
+        let mut all_expanded = true;
+        let mut all_collapsed = true;
+        for root in &self.roots {
+            root.accumulate_group_summary(
+                expanded_ids,
+                &mut has_groups,
+                &mut all_expanded,
+                &mut all_collapsed,
+            );
+        }
+        (has_groups, has_groups && all_expanded, all_collapsed)
+    }
+
+    /// 零分配定位目标节点在当前展开态下的可见行索引。
+    #[must_use]
+    pub(crate) fn visible_index_of(
+        &self,
+        target: &HistoryNodeId,
+        expanded_ids: &BTreeSet<HistoryNodeId>,
+    ) -> Option<usize> {
+        let mut cursor = 0usize;
+        for root in &self.roots {
+            if let Some(found) = root.find_visible_index(target, expanded_ids, &mut cursor) {
+                return Some(found);
+            }
+        }
+        None
     }
 
     /// 根据当前展开集合展平全部可见行，供虚拟滚动窗口直接切片。

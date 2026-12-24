@@ -4,7 +4,7 @@
 //! 以及面向高频解码线程与渲染线程之间的无阻塞 Latest-Wins 帧传递信箱。
 
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// 视频表面逻辑句柄。
@@ -765,6 +765,8 @@ fn validate_cpu_planes(
 pub struct LatestFrameMailbox {
     /// 受互斥锁保护的待消费帧槽位。
     slot: Mutex<Option<VideoFramePayload>>,
+    /// 无锁待消费指示标记，避免渲染线程在空信箱帧上争用互斥锁。
+    pending: AtomicBool,
     /// 累计提交的帧总数。
     submitted_count: AtomicU64,
     /// 累计被覆盖或清空丢弃的未读帧总数。
@@ -779,6 +781,7 @@ impl LatestFrameMailbox {
     pub const fn new() -> Self {
         Self {
             slot: Mutex::new(None),
+            pending: AtomicBool::new(false),
             submitted_count: AtomicU64::new(0),
             dropped_count: AtomicU64::new(0),
             dropped_delta: AtomicU64::new(0),
@@ -788,8 +791,15 @@ impl LatestFrameMailbox {
     /// 推送一帧到信箱中；若覆盖了尚未被消费的旧帧则返回 `true` 并累加丢帧计数。
     pub fn push(&self, frame: VideoFramePayload) -> bool {
         self.submitted_count.fetch_add(1, Ordering::Relaxed);
-        let mut slot = self.lock_slot();
-        let overwritten = slot.replace(frame).is_some();
+        // 在临界区外释放可能持有数 MiB 缓冲区的旧帧，避免阻塞渲染线程取帧。
+        let replaced = {
+            let mut slot = self.lock_slot();
+            let prev = slot.replace(frame);
+            self.pending.store(true, Ordering::Release);
+            prev
+        };
+        let overwritten = replaced.is_some();
+        drop(replaced);
         if overwritten {
             self.dropped_count.fetch_add(1, Ordering::Relaxed);
             self.dropped_delta.fetch_add(1, Ordering::Relaxed);
@@ -800,13 +810,19 @@ impl LatestFrameMailbox {
     /// 取出当前待消费的最新视频帧，若信箱为空则返回 `None`。
     #[must_use]
     pub fn take_latest(&self) -> Option<VideoFramePayload> {
-        self.lock_slot().take()
+        if !self.pending.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut slot = self.lock_slot();
+        let frame = slot.take();
+        self.pending.store(false, Ordering::Release);
+        frame
     }
 
     /// 检查信箱中是否存在尚未消费的视频帧。
     #[must_use]
     pub fn has_pending(&self) -> bool {
-        self.lock_slot().is_some()
+        self.pending.load(Ordering::Acquire)
     }
 
     /// 返回累计丢弃的未读帧总数。
@@ -829,8 +845,17 @@ impl LatestFrameMailbox {
 
     /// 清空信箱中尚未消费的帧，返回本次被丢弃的帧数量（0 或 1）。
     pub fn clear(&self) -> u64 {
-        let mut slot = self.lock_slot();
-        if slot.take().is_some() {
+        if !self.pending.load(Ordering::Acquire) {
+            return 0;
+        }
+        let removed = {
+            let mut slot = self.lock_slot();
+            let prev = slot.take();
+            self.pending.store(false, Ordering::Release);
+            prev
+        };
+        if removed.is_some() {
+            drop(removed);
             self.dropped_count.fetch_add(1, Ordering::Relaxed);
             self.dropped_delta.fetch_add(1, Ordering::Relaxed);
             1

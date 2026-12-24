@@ -130,8 +130,10 @@ impl CommandPaletteHost {
     }
 
     /// 记录最近一次宿主视口矩形，用于键盘导航与翻页时同步 `scroll_y`。
+    ///
+    /// 非有限浮点（`NaN`/`±Inf`）或非正尺寸视口将被安全忽略并清空缓存。
     pub fn set_scroll_viewport(&mut self, viewport: Rect) {
-        self.scroll_viewport = Some(viewport);
+        self.scroll_viewport = sanitize_viewport_rect(viewport);
     }
 
     /// 返回当前宿主配置。
@@ -343,16 +345,17 @@ impl CommandPaletteHost {
                 if len == 0 {
                     None
                 } else {
-                    let step = self.page_rows();
-                    self.select_absolute(self.state.selected.saturating_add(step))
+                    let step = self.page_rows_for_total(len);
+                    self.select_absolute_with_len(self.state.selected.saturating_add(step), len)
                 }
             }
             "PageUp" => {
-                if self.state.results().is_empty() {
+                let len = self.state.results().len();
+                if len == 0 {
                     None
                 } else {
-                    let step = self.page_rows();
-                    self.select_absolute(self.state.selected.saturating_sub(step))
+                    let step = self.page_rows_for_total(len);
+                    self.select_absolute_with_len(self.state.selected.saturating_sub(step), len)
                 }
             }
             "Home" => self.select_absolute(0),
@@ -361,7 +364,7 @@ impl CommandPaletteHost {
                 if len == 0 {
                     None
                 } else {
-                    self.select_absolute(len.saturating_sub(1))
+                    self.select_absolute_with_len(len.saturating_sub(1), len)
                 }
             }
             "Enter" => self.confirm_selected(),
@@ -482,15 +485,11 @@ impl CommandPaletteHost {
     #[must_use]
     pub fn build_desc(&self) -> CommandPaletteDesc {
         let strings = self.localized_strings();
-        let mut desc = CommandPaletteDesc::new(Rect::new(
-            0.0,
-            0.0,
-            self.config.preferred_width.max(200.0),
-            0.0,
-        ));
+        let width = sanitize_preferred_width(self.config.preferred_width);
+        let mut desc = CommandPaletteDesc::new(Rect::new(0.0, 0.0, width, 0.0));
         desc.placeholder = strings.command_palette_placeholder.to_owned();
         desc.empty_label = strings.command_palette_empty.to_owned();
-        desc.row_height = self.config.row_height.max(1.0);
+        desc.row_height = sanitize_row_height(self.config.row_height);
         desc.max_rows = self.config.max_rows;
         desc = desc
             .with_group_headers(true)
@@ -506,37 +505,57 @@ impl CommandPaletteHost {
         desc
     }
 
-    fn effective_scroll_desc(&self) -> CommandPaletteDesc {
-        let mut desc = self.build_desc();
-        let total = self.state.results().len();
-        let row_h = desc.row_height.max(1.0);
+    fn scroll_desc_for_total(&self, total: usize) -> CommandPaletteDesc {
+        let width = sanitize_preferred_width(self.config.preferred_width);
+        let row_h = sanitize_row_height(self.config.row_height);
+        let mut desc = CommandPaletteDesc::new(Rect::new(0.0, 0.0, width, 0.0));
+        desc.row_height = row_h;
+        desc.max_rows = self.config.max_rows;
         if let Some(vp) = self.scroll_viewport {
             desc = desc.adaptive_in_viewport(total, vp);
         } else {
             let max_h = COMMAND_INPUT + DEFAULT_COMMAND_PALETTE_PAGE_ROWS as f32 * row_h;
-            desc.rect = Rect::new(0.0, 0.0, self.config.preferred_width.max(200.0), max_h);
+            desc.rect = Rect::new(0.0, 0.0, width, max_h);
         }
         desc
     }
 
-    fn page_rows(&self) -> usize {
-        let desc = self.effective_scroll_desc();
-        let row_h = desc.row_height.max(1.0);
-        let list_h = desc.list_rect().size.y.max(0.0);
-        if list_h <= 0.0 {
+    fn page_rows_for_total(&self, total: usize) -> usize {
+        let desc = self.scroll_desc_for_total(total);
+        let row_h = sanitize_row_height(desc.row_height);
+        let list_h = desc.list_rect().size.y;
+        if !list_h.is_finite() || list_h <= 0.0 {
             DEFAULT_COMMAND_PALETTE_PAGE_ROWS
         } else {
-            (list_h / row_h).floor().max(1.0) as usize
+            let rows = (list_h / row_h).floor();
+            if rows.is_finite() && rows >= 1.0 {
+                rows as usize
+            } else {
+                DEFAULT_COMMAND_PALETTE_PAGE_ROWS
+            }
         }
     }
 
-    fn sync_scroll_to_selected(&mut self) {
-        let desc = self.effective_scroll_desc();
+    fn sync_scroll_to_selected_with_total(&mut self, total: usize) {
+        let desc = self.scroll_desc_for_total(total);
         let _ = self.state.ensure_selected_visible(&desc);
+    }
+
+    fn sync_scroll_to_selected(&mut self) {
+        let total = self.state.results().len();
+        self.sync_scroll_to_selected_with_total(total);
     }
 
     fn select_absolute(&mut self, target: usize) -> Option<CommandPaletteHostEvent> {
         let len = self.state.results().len();
+        self.select_absolute_with_len(target, len)
+    }
+
+    fn select_absolute_with_len(
+        &mut self,
+        target: usize,
+        len: usize,
+    ) -> Option<CommandPaletteHostEvent> {
         if len == 0 {
             return None;
         }
@@ -545,7 +564,7 @@ impl CommandPaletteHost {
             return None;
         }
         self.state.selected = clamped;
-        self.sync_scroll_to_selected();
+        self.sync_scroll_to_selected_with_total(len);
         self.selected_event()
     }
 
@@ -565,7 +584,40 @@ impl CommandPaletteHost {
         } else if self.state.selected >= len {
             self.state.selected = len.saturating_sub(1);
         }
-        self.sync_scroll_to_selected();
+        self.sync_scroll_to_selected_with_total(len);
+    }
+}
+
+#[must_use]
+fn sanitize_preferred_width(width: f32) -> f32 {
+    if width.is_finite() {
+        width.max(200.0)
+    } else {
+        DEFAULT_COMMAND_PALETTE_WIDTH
+    }
+}
+
+#[must_use]
+fn sanitize_row_height(height: f32) -> f32 {
+    if height.is_finite() && height > 0.0 {
+        height.max(1.0)
+    } else {
+        DEFAULT_COMMAND_PALETTE_ROW_HEIGHT
+    }
+}
+
+#[must_use]
+fn sanitize_viewport_rect(rect: Rect) -> Option<Rect> {
+    if rect.origin.x.is_finite()
+        && rect.origin.y.is_finite()
+        && rect.size.x.is_finite()
+        && rect.size.y.is_finite()
+        && rect.size.x > 0.0
+        && rect.size.y > 0.0
+    {
+        Some(rect)
+    } else {
+        None
     }
 }
 
@@ -930,5 +982,31 @@ mod tests {
             host.handle_empty_action(COMMAND_PALETTE_EMPTY_SECONDARY_ACTION_ID),
             Some(CommandPaletteHostEvent::OpenShortcutsRequested)
         );
+    }
+
+    #[test]
+    fn non_finite_and_negative_geometry_bounds_are_sanitized() {
+        let mut host =
+            CommandPaletteHost::new(sample_commands()).with_config(CommandPaletteHostConfig {
+                preferred_width: f32::INFINITY,
+                row_height: f32::NAN,
+                ..CommandPaletteHostConfig::default()
+            });
+        host.set_scroll_viewport(Rect::new(f32::NAN, 0.0, -100.0, f32::INFINITY));
+        assert!(host.scroll_viewport.is_none());
+
+        let desc = host.build_desc();
+        assert!(desc.rect.size.x.is_finite());
+        assert_eq!(desc.rect.size.x, DEFAULT_COMMAND_PALETTE_WIDTH);
+        assert!(desc.row_height.is_finite());
+        assert_eq!(desc.row_height, DEFAULT_COMMAND_PALETTE_ROW_HEIGHT);
+
+        host.open(None);
+        let ev = host.handle_key(&PlatformKey::Named("PageDown".to_owned()));
+        assert!(matches!(
+            ev,
+            Some(CommandPaletteHostEvent::SelectionChanged { selected: 2, .. })
+        ));
+        assert!(host.state().scroll_y.is_finite());
     }
 }

@@ -233,8 +233,7 @@ pub fn apply_history_panel_event(
         HistoryPanelEvent::LocateCurrent => {
             let prev_scroll = state.scroll_offset_y;
             let prev_selected = state.selected_node_id.clone();
-            let rows = snapshot.flatten_visible(&state.expanded_ids);
-            state.locate_current(snapshot, &rows).is_some()
+            state.locate_current_in_snapshot(snapshot).is_some()
                 && ((state.scroll_offset_y - prev_scroll).abs() > f32::EPSILON
                     || state.selected_node_id != prev_selected)
         }
