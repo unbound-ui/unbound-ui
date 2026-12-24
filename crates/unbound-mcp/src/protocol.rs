@@ -1,7 +1,7 @@
 //! MCP JSON-RPC 2.0 协议类型、工具定义与标准错误码。
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 /// JSON-RPC 协议版本号常量。
 pub const JSONRPC_VERSION: &str = "2.0";
@@ -97,28 +97,33 @@ impl JsonRpcError {
 /// 构造标准 JSON-RPC 2.0 成功响应对象。
 #[must_use]
 pub fn jsonrpc_ok_response(id: Value, result: Value) -> Value {
-    json!({
-        "jsonrpc": JSONRPC_VERSION,
-        "id": id,
-        "result": result,
-    })
+    let mut map = Map::with_capacity(3);
+    map.insert(
+        "jsonrpc".to_owned(),
+        Value::String(JSONRPC_VERSION.to_owned()),
+    );
+    map.insert("id".to_owned(), id);
+    map.insert("result".to_owned(), result);
+    Value::Object(map)
 }
 
 /// 构造标准 JSON-RPC 2.0 错误响应对象。
 #[must_use]
 pub fn jsonrpc_err_response(id: Value, error: &JsonRpcError) -> Value {
-    let mut err_obj = json!({
-        "code": error.code,
-        "message": error.message,
-    });
+    let mut err_map = Map::with_capacity(if error.data.is_some() { 3 } else { 2 });
+    err_map.insert("code".to_owned(), Value::from(error.code));
+    err_map.insert("message".to_owned(), Value::String(error.message.clone()));
     if let Some(ref data) = error.data {
-        err_obj["data"] = data.clone();
+        err_map.insert("data".to_owned(), data.clone());
     }
-    json!({
-        "jsonrpc": JSONRPC_VERSION,
-        "id": id,
-        "error": err_obj,
-    })
+    let mut map = Map::with_capacity(3);
+    map.insert(
+        "jsonrpc".to_owned(),
+        Value::String(JSONRPC_VERSION.to_owned()),
+    );
+    map.insert("id".to_owned(), id);
+    map.insert("error".to_owned(), Value::Object(err_map));
+    Value::Object(map)
 }
 
 /// MCP 服务端标识信息（用于 `initialize` 握手返回 `serverInfo`）。

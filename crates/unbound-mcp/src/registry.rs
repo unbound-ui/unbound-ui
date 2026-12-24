@@ -1,6 +1,6 @@
 //! 可扩展 `ToolProvider` 接口与动态 `McpToolRegistry` 工具注册表。
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::{Arc, RwLock};
 
@@ -195,18 +195,16 @@ impl McpToolRegistry {
             return Err(RegistryError::EmptyProviderId);
         }
 
-        let new_tools = normalize_provider_tools(provider.as_ref());
-        let mut seen_in_new = HashMap::new();
+        let new_tools = provider.list_tools();
+        let mut seen_in_new: HashSet<&str> = HashSet::with_capacity(new_tools.len());
         for tool in &new_tools {
             if tool.name.trim().is_empty() {
-                return Err(RegistryError::EmptyToolName {
-                    provider_id: provider_id.clone(),
-                });
+                return Err(RegistryError::EmptyToolName { provider_id });
             }
-            if seen_in_new.insert(tool.name.clone(), ()).is_some() {
+            if !seen_in_new.insert(tool.name.as_str()) {
                 return Err(RegistryError::DuplicateTool {
                     tool_name: tool.name.clone(),
-                    existing_provider: provider_id.clone(),
+                    existing_provider: provider_id,
                 });
             }
         }
@@ -221,7 +219,7 @@ impl McpToolRegistry {
 
         for existing in &guard.providers {
             for tool in existing.provider.list_tools() {
-                if seen_in_new.contains_key(&tool.name) {
+                if seen_in_new.contains(tool.name.as_str()) {
                     return Err(RegistryError::DuplicateTool {
                         tool_name: tool.name,
                         existing_provider: existing.id.clone(),
@@ -305,8 +303,9 @@ impl McpToolRegistry {
     pub fn resolve_tool(&self, name: &str) -> Option<(McpToolSpec, Arc<dyn ToolProvider>)> {
         let providers = self.providers_snapshot();
         for provider in providers {
-            for spec in normalize_provider_tools(provider.as_ref()) {
+            for mut spec in provider.list_tools() {
                 if spec.name == name {
+                    apply_provider_defaults(&mut spec, provider.as_ref());
                     return Some((spec, provider));
                 }
             }
@@ -327,20 +326,37 @@ impl McpToolRegistry {
     }
 }
 
+#[inline]
+fn apply_provider_defaults(spec: &mut McpToolSpec, provider: &dyn ToolProvider) {
+    if spec.namespace.is_none()
+        && let Some(ns) = provider.namespace()
+    {
+        spec.namespace = Some(ns.to_owned());
+    }
+    if spec.group.is_none()
+        && let Some(grp) = provider.group()
+    {
+        spec.group = Some(grp.to_owned());
+    }
+}
+
 fn normalize_provider_tools(provider: &dyn ToolProvider) -> Vec<McpToolSpec> {
-    let default_ns = provider.namespace().map(str::to_owned);
-    let default_group = provider.group().map(str::to_owned);
-    provider
-        .list_tools()
-        .into_iter()
-        .map(|mut spec| {
-            if spec.namespace.is_none() {
-                spec.namespace.clone_from(&default_ns);
+    let default_ns = provider.namespace();
+    let default_group = provider.group();
+    let mut tools = provider.list_tools();
+    if default_ns.is_some() || default_group.is_some() {
+        for spec in &mut tools {
+            if spec.namespace.is_none()
+                && let Some(ns) = default_ns
+            {
+                spec.namespace = Some(ns.to_owned());
             }
-            if spec.group.is_none() {
-                spec.group.clone_from(&default_group);
+            if spec.group.is_none()
+                && let Some(grp) = default_group
+            {
+                spec.group = Some(grp.to_owned());
             }
-            spec
-        })
-        .collect()
+        }
+    }
+    tools
 }

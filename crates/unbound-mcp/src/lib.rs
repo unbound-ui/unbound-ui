@@ -34,4 +34,7 @@ pub use protocol::{
     jsonrpc_ok_response,
 };
 pub use registry::{McpToolRegistry, McpToolSpec, RegistryError, ToolProvider};
-pub use stdio::{run_process_stdio_bridge, run_stdio_bridge, run_stdio_with_dispatcher};
+pub use stdio::{
+    DEFAULT_MAX_STDIO_LINE_BYTES, run_process_stdio_bridge, run_stdio_bridge,
+    run_stdio_bridge_with_max_bytes, run_stdio_with_dispatcher,
+};

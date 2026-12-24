@@ -2,15 +2,24 @@
 
 use std::sync::Arc;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tracing::debug;
 
+use crate::http::DEFAULT_MAX_BODY_BYTES;
 use crate::policy::McpPolicyStore;
 use crate::protocol::{
     JSONRPC_VERSION, JsonRpcError, MCP_PROTOCOL_VERSION, ServerInfo, jsonrpc_err_response,
     jsonrpc_ok_response,
 };
 use crate::registry::McpToolRegistry;
+
+/// 校验 JSON-RPC 2.0 `id` 字段是否为合法标量类型（`string` / `number` / `null`）。
+///
+/// 拒绝将大型嵌套对象或数组直接回显到响应 `id` 中，防范反射放大攻击。
+#[inline]
+fn is_valid_jsonrpc_id(id: &Value) -> bool {
+    matches!(id, Value::Null | Value::Number(_) | Value::String(_))
+}
 
 /// 原生 MCP JSON-RPC 2.0 协议调度器。
 ///
@@ -22,6 +31,7 @@ pub struct McpDispatcher {
     protocol_version: String,
     registry: Arc<McpToolRegistry>,
     policy: McpPolicyStore,
+    max_body_bytes: usize,
 }
 
 impl McpDispatcher {
@@ -37,6 +47,7 @@ impl McpDispatcher {
             protocol_version: MCP_PROTOCOL_VERSION.to_owned(),
             registry,
             policy,
+            max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         }
     }
 
@@ -45,6 +56,19 @@ impl McpDispatcher {
     pub fn with_protocol_version(mut self, version: impl Into<String>) -> Self {
         self.protocol_version = version.into();
         self
+    }
+
+    /// 配置 `handle_bytes` 接受的最大单次 JSON-RPC 请求载荷字节上限。
+    #[must_use]
+    pub const fn with_max_body_bytes(mut self, max_body_bytes: usize) -> Self {
+        self.max_body_bytes = max_body_bytes;
+        self
+    }
+
+    /// 返回当前配置的最大请求载荷字节上限。
+    #[must_use]
+    pub const fn max_body_bytes(&self) -> usize {
+        self.max_body_bytes
     }
 
     /// 获取底层工具注册表引用。
@@ -62,6 +86,12 @@ impl McpDispatcher {
     /// 处理原始 UTF-8 JSON-RPC 字节流；若消息为通知则返回 `None`。
     #[must_use]
     pub fn handle_bytes(&self, body: &[u8]) -> Option<Value> {
+        if body.len() > self.max_body_bytes {
+            return Some(jsonrpc_err_response(
+                Value::Null,
+                &JsonRpcError::invalid_request("JSON-RPC request payload exceeds maximum size"),
+            ));
+        }
         let req: Value = match serde_json::from_slice(body) {
             Ok(v) => v,
             Err(err) => {
@@ -77,14 +107,22 @@ impl McpDispatcher {
     /// 处理已解析的 JSON-RPC 消息对象；若消息为通知则返回 `None`。
     #[must_use]
     pub fn handle_value(&self, req: Value) -> Option<Value> {
-        let Some(obj) = req.as_object() else {
+        let Value::Object(mut obj) = req else {
             return Some(jsonrpc_err_response(
                 Value::Null,
                 &JsonRpcError::invalid_request("JSON-RPC request must be a JSON object"),
             ));
         };
 
-        let id = obj.get("id").cloned();
+        let id = obj.remove("id");
+        if let Some(ref raw_id) = id
+            && !is_valid_jsonrpc_id(raw_id)
+        {
+            return Some(jsonrpc_err_response(
+                Value::Null,
+                &JsonRpcError::invalid_request("JSON-RPC `id` must be a string, number, or null"),
+            ));
+        }
 
         if let Some(version) = obj.get("jsonrpc")
             && version.as_str() != Some(JSONRPC_VERSION)
@@ -95,23 +133,21 @@ impl McpDispatcher {
             ));
         }
 
-        let Some(method) = obj.get("method").and_then(Value::as_str) else {
+        let Some(Value::String(method)) = obj.remove("method") else {
             return Some(jsonrpc_err_response(
                 id.unwrap_or(Value::Null),
                 &JsonRpcError::invalid_request("missing or non-string `method` field"),
             ));
         };
 
-        let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
-
         // JSON-RPC 2.0 通知（无 id）或标准 `notifications/initialized` 均不返回响应体。
         if id.is_none() || method == "notifications/initialized" {
-            debug!(method, "received MCP notification");
+            debug!(method = method.as_str(), "received MCP notification");
             return None;
         }
         let id = id.unwrap_or(Value::Null);
 
-        let outcome = match method {
+        let outcome = match method.as_str() {
             "initialize" => Ok(json!({
                 "protocolVersion": self.protocol_version,
                 "capabilities": {
@@ -124,9 +160,14 @@ impl McpDispatcher {
                     "version": self.server_info.version,
                 }
             })),
-            "ping" => Ok(json!({})),
+            "ping" => Ok(Value::Object(Map::new())),
             "tools/list" => Ok(self.handle_tools_list()),
-            "tools/call" => self.handle_tools_call(params),
+            "tools/call" => {
+                let params = obj
+                    .remove("params")
+                    .unwrap_or_else(|| Value::Object(Map::new()));
+                self.handle_tools_call(params)
+            }
             other => Err(JsonRpcError::method_not_found(format!(
                 "method `{other}` not found"
             ))),
@@ -150,25 +191,26 @@ impl McpDispatcher {
     }
 
     fn handle_tools_call(&self, params: Value) -> Result<Value, JsonRpcError> {
-        let Some(params_obj) = params.as_object() else {
+        let Value::Object(mut params_obj) = params else {
             return Err(JsonRpcError::invalid_params(
                 "`tools/call` params must be a JSON object",
             ));
         };
 
-        let Some(name) = params_obj
-            .get("name")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        else {
+        let Some(Value::String(name)) = params_obj.remove("name") else {
             return Err(JsonRpcError::invalid_params(
                 "missing or empty tool `name` in `tools/call`",
             ));
         };
+        if name.is_empty() {
+            return Err(JsonRpcError::invalid_params(
+                "missing or empty tool `name` in `tools/call`",
+            ));
+        }
 
-        let arguments = match params_obj.get("arguments") {
-            None | Some(Value::Null) => json!({}),
-            Some(val) if val.is_object() => val.clone(),
+        let arguments = match params_obj.remove("arguments") {
+            None | Some(Value::Null) => Value::Object(Map::new()),
+            Some(val) if val.is_object() => val,
             Some(_) => {
                 return Err(JsonRpcError::invalid_params(
                     "`arguments` in `tools/call` must be a JSON object",
@@ -176,7 +218,7 @@ impl McpDispatcher {
             }
         };
 
-        let Some((spec, provider)) = self.registry.resolve_tool(name) else {
+        let Some((spec, provider)) = self.registry.resolve_tool(&name) else {
             return Err(JsonRpcError::method_not_found(format!(
                 "unknown tool `{name}`"
             )));
@@ -187,7 +229,7 @@ impl McpDispatcher {
             return Err(JsonRpcError::unauthorized_tier(reason));
         }
 
-        let call_result = provider.call_tool(name, arguments)?;
+        let call_result = provider.call_tool(&name, arguments)?;
         Ok(call_result.to_value())
     }
 }

@@ -1049,3 +1049,166 @@ fn cross_device_http_blocks_render_readback_png_path_and_allows_stats_only() {
         );
     }
 }
+
+#[test]
+fn wave20_dispatcher_rejects_oversized_payload_and_non_scalar_id() {
+    let dispatcher = (*build_test_dispatcher(McpPolicy::default()))
+        .clone()
+        .with_max_body_bytes(64);
+    let oversized = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"ping","params":{{"pad":"{}"}}}}"#,
+        "x".repeat(128)
+    );
+    let err = dispatcher
+        .handle_bytes(oversized.as_bytes())
+        .expect("oversized payload returns error");
+    assert_eq!(err["error"]["code"], ERR_INVALID_REQUEST);
+    assert_eq!(err["id"], Value::Null);
+
+    // Non-scalar JSON-RPC `id` (object / array) must be rejected without echoing payload.
+    let obj_id_err = dispatcher
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": { "nested": "payload" },
+            "method": "ping"
+        }))
+        .expect("object id rejected");
+    assert_eq!(obj_id_err["error"]["code"], ERR_INVALID_REQUEST);
+    assert_eq!(obj_id_err["id"], Value::Null);
+
+    let arr_id_err = dispatcher
+        .handle_value(json!({
+            "jsonrpc": "2.0",
+            "id": [1, 2, 3],
+            "method": "ping"
+        }))
+        .expect("array id rejected");
+    assert_eq!(arr_id_err["error"]["code"], ERR_INVALID_REQUEST);
+    assert_eq!(arr_id_err["id"], Value::Null);
+}
+
+#[test]
+fn wave20_stdio_bridge_enforces_line_limit_and_recovers_on_subsequent_requests() {
+    let dispatcher = build_test_dispatcher(McpPolicy::default());
+    let mut input = Vec::new();
+    // 1. Oversized line (> 96 bytes) must be drained without OOM and yield -32600.
+    input.extend_from_slice(
+        format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"ping","pad":"{}"}}"#,
+            "a".repeat(256)
+        )
+        .as_bytes(),
+    );
+    input.push(b'\n');
+    // 2. Invalid UTF-8 line must yield -32700 and NOT abort the loop.
+    input.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"bad\":\xFF\xFE}\n");
+    // 3. Subsequent valid request must still succeed cleanly.
+    input.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n");
+
+    let mut output = Vec::new();
+    unbound_mcp::run_stdio_bridge_with_max_bytes(Cursor::new(input), &mut output, 96, |req| {
+        Ok(dispatcher.handle_value(req))
+    })
+    .expect("stdio bridge should recover from oversized and invalid UTF-8 lines");
+
+    let out_str = String::from_utf8(output).expect("valid utf8 output");
+    let lines: Vec<Value> = out_str
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid json line"))
+        .collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0]["error"]["code"], ERR_INVALID_REQUEST);
+    assert_eq!(lines[1]["error"]["code"], ERR_PARSE_ERROR);
+    assert_eq!(lines[2]["id"], 3);
+    assert_eq!(lines[2]["result"], json!({}));
+}
+
+#[test]
+fn wave20_http_rejects_smuggling_headers_and_truncated_huge_content_length() {
+    let dispatcher = build_test_dispatcher(McpPolicy::default());
+    let server = McpHttpServer::start(
+        McpHttpConfig::loopback(0),
+        dispatcher,
+        TokenStore::disabled(),
+    )
+    .expect("start loopback server");
+    let addr = server.local_addr();
+
+    // 1. Conflicting duplicate Content-Length headers -> 400 Bad Request.
+    {
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        let req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 2\r\nContent-Length: 4\r\nConnection: close\r\n\r\n{{}}"
+        );
+        stream.write_all(req.as_bytes()).expect("write");
+        stream.flush().expect("flush");
+        let mut resp = String::new();
+        let _ = stream.read_to_string(&mut resp);
+        assert!(resp.starts_with("HTTP/1.1 400 Bad Request"), "resp={resp}");
+    }
+
+    // 2. Unsupported Transfer-Encoding: chunked -> 400 Bad Request.
+    {
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        let req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n0\r\n\r\n"
+        );
+        stream.write_all(req.as_bytes()).expect("write");
+        stream.flush().expect("flush");
+        let mut resp = String::new();
+        let _ = stream.read_to_string(&mut resp);
+        assert!(resp.starts_with("HTTP/1.1 400 Bad Request"), "resp={resp}");
+    }
+
+    // 3. Large Content-Length (15 MiB) with immediate EOF must not OOM and must return 400.
+    {
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        let req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 15728640\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(req.as_bytes()).expect("write");
+        stream.flush().expect("flush");
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        let mut resp = String::new();
+        let _ = stream.read_to_string(&mut resp);
+        assert!(resp.starts_with("HTTP/1.1 400 Bad Request"), "resp={resp}");
+    }
+}
+
+#[test]
+fn wave20_auth_loopback_host_and_origin_edge_cases() {
+    assert!(unbound_mcp::is_valid_loopback_host(
+        Some("LOCALHOST:8080"),
+        8080
+    ));
+    assert!(unbound_mcp::is_valid_loopback_host(
+        Some("127.0.0.1:8080"),
+        8080
+    ));
+    assert!(unbound_mcp::is_valid_loopback_host(
+        Some("[::1]:8080"),
+        8080
+    ));
+    // Reject leading zeros and signed ports.
+    assert!(!unbound_mcp::is_valid_loopback_host(
+        Some("127.0.0.1:08080"),
+        8080
+    ));
+    assert!(!unbound_mcp::is_valid_loopback_host(
+        Some("127.0.0.1:+8080"),
+        8080
+    ));
+    assert!(!unbound_mcp::is_valid_loopback_host(
+        Some("127.0.0.1"),
+        8080
+    ));
+
+    // Loopback origin case-insensitive scheme/host and port validation.
+    assert!(unbound_mcp::is_loopback_origin("HTTP://LOCALHOST:3000"));
+    assert!(unbound_mcp::is_loopback_origin("http://[::1]"));
+    assert!(!unbound_mcp::is_loopback_origin("http://localhost:99999"));
+    assert!(!unbound_mcp::is_loopback_origin(
+        "http://localhost.evil.com"
+    ));
+    assert!(!unbound_mcp::is_loopback_origin("https://localhost:3000"));
+}

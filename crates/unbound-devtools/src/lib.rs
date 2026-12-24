@@ -841,28 +841,23 @@ impl DevToolsEventFilter {
         Self::Action,
     ];
 
-    /// 判断给定事件类型名是否匹配当前过滤器。
+    /// 判断给定事件类型名是否匹配当前过滤器（零堆分配 ASCII 大小写不敏感匹配）。
     #[must_use]
     pub fn matches_event_kind(self, event_kind: &str) -> bool {
         if self == Self::All {
             return true;
         }
-        let lower = event_kind.to_ascii_lowercase();
-        let is_scroll =
-            lower.contains("scroll") || lower.contains("wheel") || lower.contains("pan");
+        let has = |needle: &str| contains_ascii_ignore_case(event_kind, needle);
+        let is_scroll = has("scroll") || has("wheel") || has("pan");
         let is_pointer = !is_scroll
-            && (lower.contains("pointer")
-                || lower.contains("mouse")
-                || lower.contains("click")
-                || lower.contains("drag")
-                || lower.contains("hover")
-                || lower.contains("tap"));
-        let is_key = lower.contains("key")
-            || lower.contains("char")
-            || lower.contains("text")
-            || lower.contains("ime")
-            || lower.contains("shortcut");
-        let is_focus = lower.contains("focus") || lower.contains("blur");
+            && (has("pointer")
+                || has("mouse")
+                || has("click")
+                || has("drag")
+                || has("hover")
+                || has("tap"));
+        let is_key = has("key") || has("char") || has("text") || has("ime") || has("shortcut");
+        let is_focus = has("focus") || has("blur");
         match self {
             Self::All => true,
             Self::Pointer => is_pointer,
@@ -870,12 +865,12 @@ impl DevToolsEventFilter {
             Self::Focus => is_focus,
             Self::Scroll => is_scroll,
             Self::Action => {
-                lower.contains("action")
-                    || lower.contains("command")
-                    || lower.contains("menu")
-                    || lower.contains("submit")
-                    || lower.contains("change")
-                    || lower.contains("toggle")
+                has("action")
+                    || has("command")
+                    || has("menu")
+                    || has("submit")
+                    || has("change")
+                    || has("toggle")
                     || (!is_pointer && !is_key && !is_focus && !is_scroll)
             }
         }
@@ -939,22 +934,18 @@ impl DevToolsPerfStats {
         hit_region_count: usize,
         glyph_count: usize,
     ) {
-        let safe_ms = if frame_ms.is_finite() {
-            frame_ms.max(0.0)
-        } else {
-            0.0
-        };
-        if self.frame_time_history_ms.len() >= Self::MAX_HISTORY_FRAMES {
+        let safe_ms = sanitize_non_negative_f32(frame_ms);
+        while self.frame_time_history_ms.len() >= Self::MAX_HISTORY_FRAMES {
             self.frame_time_history_ms.pop_front();
         }
         self.frame_time_history_ms.push_back(safe_ms);
 
-        if self.layout_time_history_us.len() >= Self::MAX_HISTORY_FRAMES {
+        while self.layout_time_history_us.len() >= Self::MAX_HISTORY_FRAMES {
             self.layout_time_history_us.pop_front();
         }
         self.layout_time_history_us.push_back(layout_us);
 
-        if self.render_time_history_us.len() >= Self::MAX_HISTORY_FRAMES {
+        while self.render_time_history_us.len() >= Self::MAX_HISTORY_FRAMES {
             self.render_time_history_us.pop_front();
         }
         self.render_time_history_us.push_back(render_us);
@@ -978,10 +969,10 @@ impl DevToolsPerfStats {
         hit_region_count: usize,
         glyph_count: usize,
     ) {
-        self.fps_1_percent_low = snapshot.fps_1_percent_low;
-        self.budget_ms = snapshot.budget_ms;
-        self.cpu_timing = snapshot.cpu;
-        self.gpu_timing = snapshot.gpu;
+        self.fps_1_percent_low = sanitize_non_negative_f32(snapshot.fps_1_percent_low);
+        self.budget_ms = sanitize_non_negative_f32(snapshot.budget_ms);
+        self.cpu_timing = sanitize_cpu_timing(snapshot.cpu);
+        self.gpu_timing = snapshot.gpu.map(sanitize_gpu_timing);
         if snapshot.history.is_empty() {
             self.record_frame(
                 snapshot.frame_ms,
@@ -999,30 +990,28 @@ impl DevToolsPerfStats {
             .saturating_sub(Self::MAX_HISTORY_FRAMES);
         let mut max_work = 0.0_f32;
         for sample in snapshot.history.iter().skip(skip) {
-            let safe_ms = if sample.work_ms.is_finite() {
-                sample.work_ms.max(0.0)
-            } else {
-                0.0
-            };
+            let safe_ms = sanitize_non_negative_f32(sample.work_ms);
             self.frame_time_history_ms.push_back(safe_ms);
             if !sample.is_idle_wake && safe_ms > max_work {
                 max_work = safe_ms;
             }
         }
-        if self.layout_time_history_us.len() >= Self::MAX_HISTORY_FRAMES {
+        while self.layout_time_history_us.len() >= Self::MAX_HISTORY_FRAMES {
             self.layout_time_history_us.pop_front();
         }
         self.layout_time_history_us.push_back(layout_us);
-        if self.render_time_history_us.len() >= Self::MAX_HISTORY_FRAMES {
+        while self.render_time_history_us.len() >= Self::MAX_HISTORY_FRAMES {
             self.render_time_history_us.pop_front();
         }
         self.render_time_history_us.push_back(render_us);
         self.last_render_us = render_us;
         self.hit_region_count = hit_region_count;
         self.glyph_count = glyph_count;
-        self.avg_frame_ms = snapshot.frame_ms_avg;
-        self.p95_frame_ms = snapshot.frame_ms_p95;
-        self.max_frame_ms = max_work.max(snapshot.frame_ms_p95);
+        let safe_avg = sanitize_non_negative_f32(snapshot.frame_ms_avg);
+        let safe_p95 = sanitize_non_negative_f32(snapshot.frame_ms_p95);
+        self.avg_frame_ms = safe_avg;
+        self.p95_frame_ms = safe_p95;
+        self.max_frame_ms = max_work.max(safe_p95);
     }
 
     /// 清空全部帧耗时历史与统计缓存。
@@ -1043,20 +1032,40 @@ impl DevToolsPerfStats {
     }
 
     fn recompute_summary(&mut self) {
-        if self.frame_time_history_ms.is_empty() {
+        let len = self.frame_time_history_ms.len();
+        if len == 0 {
             self.p95_frame_ms = 0.0;
             self.max_frame_ms = 0.0;
             self.avg_frame_ms = 0.0;
             return;
         }
-        let mut sorted: Vec<f32> = self.frame_time_history_ms.iter().copied().collect();
+        // 热路径：常规长度（<= 120）在栈上原地排序，零堆分配，并清洗外部可能直接写入的非有限值。
+        let mut stack_buf = [0.0_f32; Self::MAX_HISTORY_FRAMES];
+        let mut heap_buf: Vec<f32> = Vec::new();
+        let sorted: &mut [f32] = if len <= Self::MAX_HISTORY_FRAMES {
+            for (slot, &val) in stack_buf[..len]
+                .iter_mut()
+                .zip(self.frame_time_history_ms.iter())
+            {
+                *slot = sanitize_non_negative_f32(val);
+            }
+            &mut stack_buf[..len]
+        } else {
+            heap_buf.reserve(len);
+            heap_buf.extend(
+                self.frame_time_history_ms
+                    .iter()
+                    .map(|&v| sanitize_non_negative_f32(v)),
+            );
+            &mut heap_buf
+        };
         sorted.sort_by(f32::total_cmp);
-        let sum: f32 = sorted.iter().copied().sum();
-        self.avg_frame_ms = sum / (sorted.len() as f32);
+        let sum: f64 = sorted.iter().map(|&v| f64::from(v)).sum();
+        self.avg_frame_ms = sanitize_non_negative_f32((sum / (len as f64)) as f32);
         self.max_frame_ms = sorted.last().copied().unwrap_or(0.0);
-        let p95_idx = ((sorted.len() as f32 * 0.95).ceil() as usize)
+        let p95_idx = ((len as f32 * 0.95).ceil() as usize)
             .saturating_sub(1)
-            .min(sorted.len() - 1);
+            .min(len - 1);
         self.p95_frame_ms = sorted[p95_idx];
     }
 }
@@ -6256,7 +6265,8 @@ impl DevToolsState {
 
     /// 展开目标节点的所有祖先节点（用于 Pick 选中或违规跳转后保证目标行可见）。
     pub fn expand_ancestors_of(&mut self, target_key: u64, nodes: &[DevToolsNodeItem]) {
-        let mut parent_map: FxHashMap<u64, Option<u64>> = FxHashMap::default();
+        let mut parent_map: FxHashMap<u64, Option<u64>> =
+            FxHashMap::with_capacity_and_hasher(nodes.len(), Default::default());
         for node in nodes {
             parent_map.insert(node.key, node.parent_key);
         }
@@ -8376,10 +8386,113 @@ impl DevToolsState {
     }
 }
 
+/// 将可能包含 `NaN` / `±Inf` / 负值的浮点性能指标清洗为有限非负值（无效值归零）。
+#[inline]
+#[must_use]
+pub(crate) fn sanitize_non_negative_f32(v: f32) -> f32 {
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
+}
+
+/// 将可能包含 `NaN` / `±Inf` / 负值的 `f64` 性能指标清洗为有限非负值（无效值归零）。
+#[inline]
+#[must_use]
+pub(crate) fn sanitize_non_negative_f64(v: f64) -> f64 {
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
+}
+
+/// 清洗 [`CpuStageTiming`] 中所有阶段耗时，防止 `NaN`/`±Inf` 污染时间线与堆叠条。
+#[inline]
+#[must_use]
+pub(crate) fn sanitize_cpu_timing(t: CpuStageTiming) -> CpuStageTiming {
+    CpuStageTiming {
+        tick_ms: sanitize_non_negative_f32(t.tick_ms),
+        view_ms: sanitize_non_negative_f32(t.view_ms),
+        layout_ms: sanitize_non_negative_f32(t.layout_ms),
+        upload_ms: sanitize_non_negative_f32(t.upload_ms),
+        render_ms: sanitize_non_negative_f32(t.render_ms),
+    }
+}
+
+/// 清洗 [`GpuStageTiming`] 中所有阶段与总耗时，防止 `NaN`/`±Inf` 污染指标与堆叠条。
+#[inline]
+#[must_use]
+pub(crate) fn sanitize_gpu_timing(t: GpuStageTiming) -> GpuStageTiming {
+    GpuStageTiming {
+        scatter_ms: sanitize_non_negative_f32(t.scatter_ms),
+        cull_ms: sanitize_non_negative_f32(t.cull_ms),
+        sort_ms: sanitize_non_negative_f32(t.sort_ms),
+        indirect_ms: sanitize_non_negative_f32(t.indirect_ms),
+        graphics_ms: sanitize_non_negative_f32(t.graphics_ms),
+        total_ms: sanitize_non_negative_f32(t.total_ms),
+    }
+}
+
+/// 零堆分配 ASCII 大小写不敏感子串匹配。
+#[inline]
+#[must_use]
+pub(crate) fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
+    let needle_bytes = needle.as_bytes();
+    if needle_bytes.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(needle_bytes.len())
+        .any(|window| window.eq_ignore_ascii_case(needle_bytes))
+}
+
+/// 零堆分配 ASCII 大小写不敏感字典序比较（用于排序热路径替代 `.to_ascii_lowercase().cmp(...)`）。
+#[inline]
+#[must_use]
+pub(crate) fn cmp_ascii_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
+    for (&ba, &bb) in a.as_bytes().iter().zip(b.as_bytes().iter()) {
+        let ord = ba.to_ascii_lowercase().cmp(&bb.to_ascii_lowercase());
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+/// 在 21 字节栈缓冲中零堆分配格式化 `#<u64>`，用于元素树与 VRAM 搜索热路径。
+#[inline]
+#[must_use]
+pub(crate) fn format_hash_u64(mut val: u64, buf: &mut [u8; 21]) -> &str {
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (val % 10) as u8;
+        val /= 10;
+        if val == 0 {
+            break;
+        }
+    }
+    pos -= 1;
+    buf[pos] = b'#';
+    std::str::from_utf8(&buf[pos..]).unwrap_or("#0")
+}
+
+/// 在 10 字节栈缓冲中零堆分配格式化十进制 `u32`，用于帧事件搜索热路径。
+#[inline]
+#[must_use]
+pub(crate) fn format_u32_stack(mut val: u32, buf: &mut [u8; 10]) -> &str {
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (val % 10) as u8;
+        val /= 10;
+        if val == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buf[pos..]).unwrap_or("0")
+}
+
 /// 有搜索词时通过 `SearchMatcher` 匹配 `tag` / `label` / `display_name` / `semantic_id` / `#key`，并保留全部祖先路径，返回原始下标。
 fn visible_indices_filtered(nodes: &[DevToolsNodeItem], trimmed_query: &str) -> Vec<usize> {
     let matcher = SearchMatcher::new();
-    let mut parent_map: FxHashMap<u64, Option<u64>> = FxHashMap::default();
+    let mut parent_map: FxHashMap<u64, Option<u64>> =
+        FxHashMap::with_capacity_and_hasher(nodes.len(), Default::default());
     for node in nodes {
         parent_map.insert(node.key, node.parent_key);
     }
@@ -8409,27 +8522,28 @@ fn visible_indices_filtered(nodes: &[DevToolsNodeItem], trimmed_query: &str) -> 
 
 /// 判断单个节点是否通过 `SearchMatcher` 命中搜索词（支持 `tag`、`label`、`display_name`、`semantic_id` 与 `#key`）。
 fn node_matches_query(matcher: &SearchMatcher, node: &DevToolsNodeItem, query: &str) -> bool {
-    let key_tag = format!("#{}", node.key);
+    let mut key_buf = [0u8; 21];
+    let key_tag = format_hash_u64(node.key, &mut key_buf);
     let fields = [
         SearchField::new(&node.tag, 100),
         SearchField::new(&node.label, 100),
         SearchField::new(node.display_name.as_deref().unwrap_or(""), 90),
         SearchField::new(node.semantic_id.as_deref().unwrap_or(""), 80),
-        SearchField::new(&key_tag, 60),
+        SearchField::new(key_tag, 60),
     ];
     matcher.match_fields(&fields, query).is_some()
 }
 
 /// 沿 `parent_key` 向上收集从根节点到 `selected_key` 的祖先链（返回 `nodes` 下标顺序：根 -> 选中节点）。
 ///
-/// 内置步数上限防环保护；若未选中或目标节点不在快照中，返回空列表。
+/// 内置环路检测防循环保护；若未选中或目标节点不在快照中，返回空列表。
 #[must_use]
 pub fn ancestor_chain_indices(nodes: &[DevToolsNodeItem], selected_key: Option<u64>) -> Vec<usize> {
     let Some(target_key) = selected_key else {
         return Vec::new();
     };
-    let mut key_to_idx: FxHashMap<u64, usize> = FxHashMap::default();
-    key_to_idx.reserve(nodes.len());
+    let mut key_to_idx: FxHashMap<u64, usize> =
+        FxHashMap::with_capacity_and_hasher(nodes.len(), Default::default());
     for (idx, node) in nodes.iter().enumerate() {
         key_to_idx.entry(node.key).or_insert(idx);
     }
@@ -8437,9 +8551,8 @@ pub fn ancestor_chain_indices(nodes: &[DevToolsNodeItem], selected_key: Option<u
         return Vec::new();
     };
     let mut chain = Vec::new();
-    let mut guard = 0usize;
-    while guard <= nodes.len() {
-        guard += 1;
+    let mut visited: FxHashSet<usize> = FxHashSet::default();
+    while visited.insert(cur_idx) {
         chain.push(cur_idx);
         let Some(parent_key) = nodes[cur_idx].parent_key else {
             break;
@@ -8447,9 +8560,6 @@ pub fn ancestor_chain_indices(nodes: &[DevToolsNodeItem], selected_key: Option<u
         let Some(parent_idx) = key_to_idx.get(&parent_key).copied() else {
             break;
         };
-        if parent_idx == cur_idx {
-            break;
-        }
         cur_idx = parent_idx;
     }
     chain.reverse();
@@ -9760,5 +9870,254 @@ mod tests {
         let undocked_layout = shell.content.dock_shell_layout(Vec2::new(960.0, 640.0));
         assert_eq!(undocked_layout.resize_handle_rect, Rect::ZERO);
         assert_eq!(undocked_layout.shell_rect.size, Vec2::new(960.0, 640.0));
+    }
+
+    #[test]
+    fn wave20_perf_stats_sanitizes_non_finite_metrics_and_enforces_ring_buffer_cap() {
+        let mut stats = DevToolsPerfStats::default();
+        // Simulate external overflow + non-finite injection into public history ring buffers.
+        for _ in 0..(DevToolsPerfStats::MAX_HISTORY_FRAMES + 25) {
+            stats.frame_time_history_ms.push_back(f32::NAN);
+            stats.layout_time_history_us.push_back(1);
+            stats.render_time_history_us.push_back(2);
+        }
+        stats.frame_time_history_ms.push_back(f32::INFINITY);
+        stats.frame_time_history_ms.push_back(f32::NEG_INFINITY);
+
+        stats.record_frame(16.0, 500, 800, 10, 20);
+        assert_eq!(
+            stats.frame_time_history_ms.len(),
+            DevToolsPerfStats::MAX_HISTORY_FRAMES
+        );
+        assert_eq!(
+            stats.layout_time_history_us.len(),
+            DevToolsPerfStats::MAX_HISTORY_FRAMES
+        );
+        assert_eq!(
+            stats.render_time_history_us.len(),
+            DevToolsPerfStats::MAX_HISTORY_FRAMES
+        );
+        assert!(stats.avg_frame_ms.is_finite() && stats.avg_frame_ms >= 0.0);
+        assert!(stats.p95_frame_ms.is_finite() && stats.p95_frame_ms >= 0.0);
+        assert!(stats.max_frame_ms.is_finite() && stats.max_frame_ms >= 0.0);
+        assert!((stats.max_frame_ms - 16.0).abs() < 1e-4);
+
+        // sync_from_snapshot must sanitize NaN / ±Inf / negative values across all fields.
+        let snap = unbound_widgets::PerformanceSnapshot {
+            fps_1_percent_low: f32::NAN,
+            budget_ms: f32::INFINITY,
+            frame_ms: f32::NEG_INFINITY,
+            frame_ms_avg: f32::INFINITY,
+            frame_ms_p95: f32::NAN,
+            cpu: crate::CpuStageTiming {
+                tick_ms: f32::NAN,
+                view_ms: f32::INFINITY,
+                layout_ms: -4.0,
+                upload_ms: 2.5,
+                render_ms: f32::NEG_INFINITY,
+            },
+            gpu: Some(crate::GpuStageTiming {
+                scatter_ms: f32::NAN,
+                cull_ms: -1.0,
+                sort_ms: 1.5,
+                indirect_ms: f32::INFINITY,
+                graphics_ms: 3.0,
+                total_ms: f32::NAN,
+            }),
+            ..Default::default()
+        };
+        stats.sync_from_snapshot(&snap, 100, 200, 3, 4);
+        assert_eq!(stats.fps_1_percent_low, 0.0);
+        assert_eq!(stats.budget_ms, 0.0);
+        assert_eq!(stats.cpu_timing.tick_ms, 0.0);
+        assert_eq!(stats.cpu_timing.view_ms, 0.0);
+        assert_eq!(stats.cpu_timing.layout_ms, 0.0);
+        assert!((stats.cpu_timing.upload_ms - 2.5).abs() < 1e-5);
+        assert_eq!(stats.cpu_timing.render_ms, 0.0);
+        let gpu = stats.gpu_timing.expect("gpu timing preserved");
+        assert_eq!(gpu.scatter_ms, 0.0);
+        assert_eq!(gpu.cull_ms, 0.0);
+        assert!((gpu.sort_ms - 1.5).abs() < 1e-5);
+        assert_eq!(gpu.indirect_ms, 0.0);
+        assert!((gpu.graphics_ms - 3.0).abs() < 1e-5);
+        assert_eq!(gpu.total_ms, 0.0);
+    }
+
+    #[test]
+    fn wave20_ancestor_chain_and_tree_forest_handle_cycles_and_filtered_has_children() {
+        let n1 = sample_node(10, Some(20), 0, true, "Panel", "CycleA");
+        let n2 = sample_node(20, Some(10), 1, true, "Panel", "CycleB");
+        let cyclic = vec![n1, n2];
+        let chain = crate::ancestor_chain_indices(&cyclic, Some(10));
+        assert_eq!(
+            chain,
+            vec![1, 0],
+            "2-node cycle must stop without duplicates"
+        );
+
+        // Filtered build_elements_tree_forest must compute has_children accurately in O(N).
+        let root = sample_node(1, None, 0, true, "Root", "Window");
+        let mid = sample_node(2, Some(1), 1, true, "Container", "Sidebar");
+        let leaf = sample_node(3, Some(2), 2, false, "Button", "SaveButton");
+        let sibling_branch = sample_node(4, Some(1), 1, true, "Container", "HiddenBranch");
+
+        let snap = DevToolsSnapshot {
+            nodes: vec![root, mid, leaf, sibling_branch],
+            ..Default::default()
+        };
+
+        let mut state = DevToolsState::new();
+        state.search_edit.set_text("#3");
+        let (forest, _) = crate::tree_bridge::build_elements_tree_forest(&snap, &state);
+        assert_eq!(forest.roots.len(), 1);
+        assert!(forest.roots[0].has_children);
+        let root_children = forest.children.get(&1).expect("root children");
+        assert_eq!(root_children.len(), 1);
+        assert_eq!(root_children[0].id, 2);
+        assert!(root_children[0].has_children);
+        let mid_children = forest.children.get(&2).expect("mid children");
+        assert_eq!(mid_children.len(), 1);
+        assert_eq!(mid_children[0].id, 3);
+        assert!(!mid_children[0].has_children);
+    }
+
+    #[test]
+    fn wave20_event_filter_and_zero_alloc_helpers_match_expected_semantics() {
+        assert!(DevToolsEventFilter::Scroll.matches_event_kind("PointerWheelScroll"));
+        assert!(!DevToolsEventFilter::Pointer.matches_event_kind("PointerWheelScroll"));
+        assert!(DevToolsEventFilter::Pointer.matches_event_kind("MOUSE_CLICK"));
+        assert!(DevToolsEventFilter::Key.matches_event_kind("IME_Composition"));
+        assert!(DevToolsEventFilter::Focus.matches_event_kind("FocusBlur"));
+        assert!(DevToolsEventFilter::Action.matches_event_kind("MenuCommand"));
+
+        let mut hbuf = [0u8; 21];
+        assert_eq!(crate::format_hash_u64(0, &mut hbuf), "#0");
+        assert_eq!(
+            crate::format_hash_u64(u64::MAX, &mut hbuf),
+            "#18446744073709551615"
+        );
+
+        let mut ubuf = [0u8; 10];
+        assert_eq!(crate::format_u32_stack(0, &mut ubuf), "0");
+        assert_eq!(crate::format_u32_stack(u32::MAX, &mut ubuf), "4294967295");
+
+        assert_eq!(
+            crate::cmp_ascii_ignore_case("Alpha", "alpha"),
+            std::cmp::Ordering::Equal
+        );
+        assert_eq!(
+            crate::cmp_ascii_ignore_case("alpha", "Beta"),
+            std::cmp::Ordering::Less
+        );
+    }
+
+    #[test]
+    fn wave20_take_host_frame_dt_ignores_non_finite_timestamps() {
+        let mut state = DevToolsState::new();
+        assert_eq!(state.take_host_frame_dt(10.0), 0.0);
+        // Non-finite timestamp must return 0.0 without poisoning last_host_time_secs.
+        assert_eq!(state.take_host_frame_dt(f64::NAN), 0.0);
+        assert_eq!(state.take_host_frame_dt(f64::INFINITY), 0.0);
+        assert_eq!(state.take_host_frame_dt(f64::NEG_INFINITY), 0.0);
+        let dt = state.take_host_frame_dt(10.016);
+        assert!((dt - 0.016).abs() < 1e-4, "dt={dt}");
+    }
+
+    #[test]
+    fn wave20_frame_events_visible_and_forest_handle_search_and_cycles() {
+        use unbound_gpu::{
+            CaptureMode, DualLayerEpoch, PassEventKind, PassEventNode, RenderFrameCapture,
+        };
+
+        let mut capture = RenderFrameCapture::unavailable(
+            CaptureMode::Inspect,
+            1,
+            DualLayerEpoch {
+                device_epoch: 1,
+                surface_epoch: 1,
+            },
+            (1280, 720),
+        );
+        capture.events = vec![
+            PassEventNode {
+                event_id: 100,
+                parent_id: None,
+                name: "MainPass".to_owned(),
+                kind: PassEventKind::FrameRoot,
+                start_mark: None,
+                end_mark: None,
+                gpu_ms: None,
+                primitive_start: 0,
+                primitive_count: 10,
+                indirect: None,
+                rt_snapshot_indices: Vec::new(),
+            },
+            PassEventNode {
+                event_id: 101,
+                parent_id: Some(100),
+                name: "DrawQuad_Hero".to_owned(),
+                kind: PassEventKind::UiPass {
+                    pass_index: 0,
+                    min_z: 0,
+                    max_z: 10,
+                },
+                start_mark: None,
+                end_mark: None,
+                gpu_ms: None,
+                primitive_start: 0,
+                primitive_count: 4,
+                indirect: None,
+                rt_snapshot_indices: Vec::new(),
+            },
+            // Cyclic pair 200 <-> 201 to verify cycle protection in both resolvers.
+            PassEventNode {
+                event_id: 200,
+                parent_id: Some(201),
+                name: "CycleNodeA".to_owned(),
+                kind: PassEventKind::FrameRoot,
+                start_mark: None,
+                end_mark: None,
+                gpu_ms: None,
+                primitive_start: 0,
+                primitive_count: 0,
+                indirect: None,
+                rt_snapshot_indices: Vec::new(),
+            },
+            PassEventNode {
+                event_id: 201,
+                parent_id: Some(200),
+                name: "CycleNodeB".to_owned(),
+                kind: PassEventKind::FrameRoot,
+                start_mark: None,
+                end_mark: None,
+                gpu_ms: None,
+                primitive_start: 0,
+                primitive_count: 0,
+                indirect: None,
+                rt_snapshot_indices: Vec::new(),
+            },
+        ];
+
+        let mut state = DevToolsState::new();
+        state.frame.search_query = "hero".to_owned();
+        let vis = crate::frame_emit::resolve_visible_frame_events(&capture, &state);
+        assert_eq!(vis, vec![(1, 1)]);
+
+        // Search by numeric event_id.
+        state.frame.search_query = "101".to_owned();
+        let vis_by_id = crate::frame_emit::resolve_visible_frame_events(&capture, &state);
+        assert_eq!(vis_by_id, vec![(1, 1)]);
+
+        // Tree forest preserves ancestor on search and terminates cleanly on cycles.
+        let (forest, _) = crate::tree_bridge::build_frame_events_tree_forest(&capture, "HERO");
+        assert_eq!(forest.roots.len(), 1);
+        assert_eq!(forest.roots[0].id, 100);
+        assert!(forest.roots[0].has_children);
+        let children = forest.children.get(&100).expect("pass children");
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].id, 101);
+
+        let (cyclic_forest, _) = crate::tree_bridge::build_frame_events_tree_forest(&capture, "");
+        assert!(!cyclic_forest.roots.is_empty());
     }
 }

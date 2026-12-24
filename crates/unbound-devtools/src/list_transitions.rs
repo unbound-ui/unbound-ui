@@ -169,8 +169,11 @@ pub(crate) fn apply_flip_rect_offset(rect: Rect, transform: Option<LayoutItemTra
 impl DevToolsState {
     /// 根据宿主单调时钟计算本帧增量步长（秒，上限钳制至 `0.25s` 防切屏跳帧）。
     pub fn take_host_frame_dt(&mut self, now_secs: f64) -> f32 {
+        if !now_secs.is_finite() {
+            return 0.0;
+        }
         let dt = match self.list_transitions.last_host_time_secs {
-            Some(prev) if now_secs >= prev => (now_secs - prev) as f32,
+            Some(prev) if prev.is_finite() && now_secs >= prev => (now_secs - prev) as f32,
             _ => 0.0,
         };
         self.list_transitions.last_host_time_secs = Some(now_secs);
