@@ -1268,9 +1268,10 @@ pub use shortcut_bar::{
     BindingOrigin, KeybindingManagerState, ShortcutBarDesc, ShortcutEntry, emit_shortcut_bar,
 };
 pub use shortcut_manager::{
-    ConflictResolution, DeviceFilter, ShortcutCommitOutcome, ShortcutManagerDesc,
-    ShortcutManagerLabels, ShortcutManagerState, emit_shortcut_manager,
-    emit_shortcut_manager_with_shaper, shortcut_manager_conflict_btn_node,
+    ConflictResolution, DeviceFilter, ShortcutCommitOutcome, ShortcutDispatchOutcome,
+    ShortcutManagerDesc, ShortcutManagerLabels, ShortcutManagerState, ShortcutScope,
+    ShortcutScopeBinding, ShortcutScopeKind, ShortcutScopeStack, VIEWPORT_SHORTCUT_CONTEXT,
+    emit_shortcut_manager, emit_shortcut_manager_with_shaper, shortcut_manager_conflict_btn_node,
     shortcut_manager_device_btn_node, shortcut_manager_reset_all_node, shortcut_manager_row_node,
     shortcut_manager_row_reset_node, shortcut_manager_search_node,
 };
@@ -1627,8 +1628,10 @@ pub use progress::{
     emit_progress,
 };
 pub use property_grid::{
-    PropertyDesc, PropertyGridDesc, PropertyGridState, PropertyGridTokens, PropertyKind,
-    PropertyRowLayout, PropertySection, PropertyValue, emit_property_grid,
+    ActivePropertyScrub, PropertyAxis, PropertyAxisRect, PropertyDesc, PropertyEditEvent,
+    PropertyGridDesc, PropertyGridState, PropertyGridTokens, PropertyKind, PropertyRowLayout,
+    PropertySection, PropertyValue, emit_property_grid, euler_deg_to_quat, property_axis_node,
+    quat_to_euler_deg,
 };
 pub use radio::{
     RadioDesc, RadioGroupDesc, RadioGroupKey, RadioGroupOutcome, RadioTokens, reduce_radio_group,
@@ -1816,6 +1819,8 @@ pub use tree_view::{
     TREE_LOADING_SKELETON_ROWS, TREE_LOADING_SKELETON_WIDTH_RATIOS, TREE_REVEAL_HORIZONTAL_MARGIN,
     TREE_ROW_COMPACT, TREE_ROW_DENSE, TREE_SUBTREE_COLLAPSE_MOTION, TREE_SUBTREE_EXPAND_MOTION,
     TREE_SUBTREE_FADE_MOTION, TREE_SUBTREE_SLIDE_OFFSET_Y, TREE_TRAILING_ICON_SIZE,
+    TreeHitClickOutcome, TreeRowAction, TreeSelectionModifiers,
+    resolve_tree_trailing_action_hit, tree_trailing_action_node,
     TreeCollapsingRowLayout, TreeCollapsingSnapshotRow, TreeContextMenuContext,
     TreeContextMenuLabel, TreeIndentPolicy, TreeRevealOptions, TreeRow, TreeRowBadge, TreeRowIcon,
     TreeRowLabelSpan, TreeRowOptions, TreeRowRenderEffect, TreeRowStatusDot, TreeSkeletonRowLayout,
@@ -1995,8 +2000,10 @@ pub use app_bar::{
 pub use blade_view::{BladeViewDesc, emit_blade_view};
 pub use command_bar_flyout::{CommandBarFlyoutDesc, emit_command_bar_flyout};
 pub use custom_viewport::{
-    CUSTOM_VIEWPORT_DEFAULT_Z, CUSTOM_VIEWPORT_RADIUS, CustomViewportDesc, ViewportId,
-    clamp_render_scale, compute_viewport_physical_extent, emit_custom_viewport,
+    CUSTOM_VIEWPORT_DEFAULT_Z, CUSTOM_VIEWPORT_RADIUS, CustomViewportDesc, HitTest, ViewportId,
+    ViewportInputArbiter, ViewportOverlayRegion, ViewportPointerAction, ViewportPointerOutcome,
+    ViewportWheelOutcome, clamp_render_scale, compute_viewport_physical_extent,
+    emit_custom_viewport,
 };
 pub use grid_view::{GridViewDesc, emit_grid_view, reduce_grid_view_key};
 pub use headered_content::{HeaderedContentDesc, emit_headered_content};

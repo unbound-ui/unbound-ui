@@ -285,6 +285,107 @@ struct PendingReveal {
     options: TreeRevealOptions,
 }
 
+/// 树形视图多选修饰键状态（单选、`Ctrl` 加选/反选、`Shift` 区间多选）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TreeSelectionModifiers {
+    /// 是否按住 `Ctrl`（macOS 对应 `Cmd`）执行加选或反选。
+    pub ctrl: bool,
+    /// 是否按住 `Shift` 执行基于锚点的连续区间多选。
+    pub shift: bool,
+}
+
+impl TreeSelectionModifiers {
+    /// 无修饰键（单选）。
+    pub const NONE: Self = Self {
+        ctrl: false,
+        shift: false,
+    };
+    /// 仅按住 `Ctrl`（加选/反选）。
+    pub const CTRL: Self = Self {
+        ctrl: true,
+        shift: false,
+    };
+    /// 仅按住 `Shift`（替换式区间多选）。
+    pub const SHIFT: Self = Self {
+        ctrl: false,
+        shift: true,
+    };
+    /// 同时按住 `Ctrl+Shift`（追加式区间多选）。
+    pub const CTRL_SHIFT: Self = Self {
+        ctrl: true,
+        shift: true,
+    };
+}
+
+/// 树行尾部可交互图标动作项（如场景树显隐小眼睛、锁定图标）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeRowAction {
+    /// 动作唯一标识（由宿主语义定义，如 `0 = visibility`, `1 = lock`）。
+    pub action_id: u32,
+    /// 绘制的 Fluent 矢量图标。
+    pub icon: FluentIcon,
+    /// 可选图标语义颜色令牌（为空时按激活态回退至 `Token::PRIMARY` 或默认图标色）。
+    pub color: Option<Token>,
+    /// 该动作当前是否处于激活态（用于视觉高亮区分）。
+    pub active: bool,
+    /// 无障碍与提示标签文本。
+    pub tooltip: String,
+}
+
+impl TreeRowAction {
+    /// 创建单条行尾图标动作项。
+    #[must_use]
+    pub fn new(action_id: u32, icon: FluentIcon, tooltip: impl Into<String>) -> Self {
+        Self {
+            action_id,
+            icon,
+            color: None,
+            active: false,
+            tooltip: tooltip.into(),
+        }
+    }
+
+    /// 指定自定义颜色令牌。
+    #[must_use]
+    pub const fn with_color(mut self, color: Token) -> Self {
+        self.color = Some(color);
+        self
+    }
+
+    /// 设置激活状态。
+    #[must_use]
+    pub const fn with_active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+}
+
+/// 树行及子热区点击分派结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeHitClickOutcome {
+    /// 命中了行尾图标动作按钮（绝不误触行折叠、改名或选区变更）。
+    TrailingAction {
+        /// 命中的行出现键。
+        occurrence_key: u64,
+        /// 命中的动作 ID。
+        action_id: u32,
+    },
+    /// 命中了展开/折叠箭头子热区。
+    ToggledExpand {
+        /// 命中的行出现键。
+        occurrence_key: u64,
+    },
+    /// 命中了行主体（执行单选/多选，双击时触发激活）。
+    RowSelected {
+        /// 命中的行出现键。
+        occurrence_key: u64,
+        /// 是否同步触发了激活事件。
+        activated: bool,
+    },
+    /// 未命中当前可见树中的任何行或子热区。
+    Ignored,
+}
+
 /// Per-row visual and interaction options for [`TreeViewState`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct TreeRowOptions {
@@ -326,6 +427,8 @@ pub struct TreeRowOptions {
     pub status_dots: Vec<TreeRowStatusDot>,
     /// 可选多色分段标签（为空时 100% 沿用原 `label` 路径，零像素变化）。
     pub label_spans: Vec<TreeRowLabelSpan>,
+    /// 可选行尾可交互图标动作列（为空时零额外图元与子热区）。
+    pub trailing_actions: Vec<TreeRowAction>,
 }
 
 impl Default for TreeRowOptions {
@@ -358,7 +461,15 @@ impl TreeRowOptions {
             secondary_text: None,
             status_dots: Vec::new(),
             label_spans: Vec::new(),
+            trailing_actions: Vec::new(),
         }
+    }
+
+    /// 配置行尾可交互图标动作列。
+    #[must_use]
+    pub fn with_trailing_actions(mut self, actions: Vec<TreeRowAction>) -> Self {
+        self.trailing_actions = actions;
+        self
     }
 
     /// 设置行级无障碍可读名称。
@@ -692,6 +803,12 @@ pub enum TreeViewEvent {
         occurrence_key: u64,
         from_index: usize,
         to_index: usize,
+    },
+    /// 行尾可交互图标动作被点击（不触发行折叠或改名）。
+    TrailingActionClicked {
+        occurrence_key: u64,
+        logical_id: u64,
+        action_id: u32,
     },
 }
 
@@ -1049,6 +1166,8 @@ pub struct TreeViewState {
     pub scroll: ScrollState,
     /// 已选中的行集合（按 `occurrence_key` 索引）。
     pub selected: FxHashSet<u64>,
+    /// `Shift` 区间多选基准锚点行（`occurrence_key`）。
+    selection_anchor: Option<u64>,
     /// 拥有键盘焦点的行（`occurrence_key`）。
     pub focused: Option<u64>,
     /// 当前指针悬停的单行（`occurrence_key`），避免整棵树共享悬停态。
@@ -1067,6 +1186,8 @@ pub struct TreeViewState {
     pub row_icons: FxHashMap<u64, TreeRowIcon>,
     /// Per-row trailing icons indexed by `occurrence_key`.
     pub row_trailing_icons: FxHashMap<u64, FluentIcon>,
+    /// 按 `occurrence_key` 索引的行尾可交互图标动作列。
+    pub row_trailing_actions: FxHashMap<u64, Vec<TreeRowAction>>,
     /// Per-row content opacity (`0.0..=1.0`) indexed by `occurrence_key`.
     pub row_opacities: FxHashMap<u64, f32>,
     /// Per-row bottom-right leading icon overlay badges indexed by `occurrence_key`.
@@ -1173,6 +1294,7 @@ impl TreeViewState {
             tree: VirtualTree::new(row_height, TREE_OVERSCAN),
             scroll: ScrollState::new(),
             selected: FxHashSet::default(),
+            selection_anchor: None,
             focused: None,
             hovered: None,
             context_target: None,
@@ -1182,6 +1304,7 @@ impl TreeViewState {
             pending_events: Vec::new(),
             row_icons: FxHashMap::default(),
             row_trailing_icons: FxHashMap::default(),
+            row_trailing_actions: FxHashMap::default(),
             row_opacities: FxHashMap::default(),
             row_icon_badges: FxHashMap::default(),
             row_trailing_icon_colors: FxHashMap::default(),
@@ -2117,6 +2240,7 @@ impl TreeViewState {
             secondary_text: self.row_secondary_texts.get(&occurrence_key).cloned(),
             status_dots: self.row_status_dots(occurrence_key).to_vec(),
             label_spans: self.row_label_spans(occurrence_key).to_vec(),
+            trailing_actions: self.row_trailing_actions(occurrence_key).to_vec(),
         }
     }
 
@@ -4035,24 +4159,111 @@ impl TreeViewState {
         self.set_expanded(id, !expanded, roots, children_of)
     }
 
+    /// 为指定出现键配置行尾可交互图标动作列（传入空列表时移除）。
+    pub fn set_row_trailing_actions(&mut self, occurrence_key: u64, actions: Vec<TreeRowAction>) {
+        if actions.is_empty() {
+            self.row_trailing_actions.remove(&occurrence_key);
+        } else {
+            self.row_trailing_actions.insert(occurrence_key, actions);
+        }
+        self.row_width_dirty = true;
+    }
+
+    /// 查询指定出现键的行尾可交互图标动作列。
+    #[must_use]
+    pub fn row_trailing_actions(&self, occurrence_key: u64) -> &[TreeRowAction] {
+        self.row_trailing_actions
+            .get(&occurrence_key)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// 查询当前 `Shift` 区间多选锚点行（`occurrence_key`）。
+    #[must_use]
+    pub const fn selection_anchor(&self) -> Option<u64> {
+        self.selection_anchor
+    }
+
+    /// 按当前可见扁平顺序返回所有已选中行的 `occurrence_key`（100% 确定性顺序）。
+    #[must_use]
+    pub fn selected_ids_ordered(&self) -> Vec<u64> {
+        self.order
+            .iter()
+            .filter(|row| self.selected.contains(&row.id))
+            .map(|row| row.id)
+            .collect()
+    }
+
     /// 选中指定行（按 `occurrence_key`）。若 `additive` 为 false，则替换先前选区。
     pub fn select(&mut self, id: u64, additive: bool) -> bool {
-        let changed = if additive {
+        let modifiers = if additive {
+            TreeSelectionModifiers::CTRL
+        } else {
+            TreeSelectionModifiers::NONE
+        };
+        self.select_with_modifiers(id, modifiers)
+    }
+
+    /// 按修饰键执行单选、`Ctrl` 加选/反选或 `Shift` 区间多选（含 `Ctrl+Shift` 区间追加）。
+    pub fn select_with_modifiers(&mut self, id: u64, modifiers: TreeSelectionModifiers) -> bool {
+        let changed = if modifiers.shift {
+            let anchor_id = self
+                .selection_anchor
+                .filter(|anchor| self.order.iter().any(|r| r.id == *anchor))
+                .or_else(|| {
+                    self.focused
+                        .filter(|focused| self.order.iter().any(|r| r.id == *focused))
+                })
+                .unwrap_or(id);
+
+            if let (Some(a_idx), Some(b_idx)) = (
+                self.order.iter().position(|r| r.id == anchor_id),
+                self.order.iter().position(|r| r.id == id),
+            ) {
+                let (lo, hi) = if a_idx <= b_idx {
+                    (a_idx, b_idx)
+                } else {
+                    (b_idx, a_idx)
+                };
+                let mut next = if modifiers.ctrl {
+                    self.selected.clone()
+                } else {
+                    FxHashSet::default()
+                };
+                for row in &self.order[lo..=hi] {
+                    next.insert(row.id);
+                }
+                let changed = next != self.selected;
+                self.selected = next;
+                if self.selection_anchor.is_none() {
+                    self.selection_anchor = Some(anchor_id);
+                }
+                changed
+            } else {
+                let changed = self.selected.len() != 1 || !self.selected.contains(&id);
+                self.selected.clear();
+                self.selected.insert(id);
+                self.selection_anchor = Some(id);
+                changed
+            }
+        } else if modifiers.ctrl {
             if self.selected.contains(&id) {
                 self.selected.remove(&id);
-                true
             } else {
                 self.selected.insert(id);
-                true
             }
+            self.selection_anchor = Some(id);
+            true
         } else {
             let changed = self.selected.len() != 1 || !self.selected.contains(&id);
             self.selected.clear();
             self.selected.insert(id);
+            self.selection_anchor = Some(id);
             changed
         };
+
         self.focused = Some(id);
-        if !additive
+        if !modifiers.ctrl
+            && !modifiers.shift
             && let Some(pos) = self.order.iter().position(|row| row.id == id)
         {
             self.reveal(pos);
@@ -4064,6 +4275,82 @@ impl TreeViewState {
                 .push(TreeViewEvent::SelectionChanged { selected });
         }
         changed
+    }
+
+    /// 尝试将命中的子热区键作为行尾可交互图标点击消费。
+    ///
+    /// 命中时仅发射 [`TreeViewEvent::TrailingActionClicked`]，绝不改变行折叠态、选区或重命名态。
+    pub fn handle_trailing_action_hit(&mut self, hit_node: u64) -> Option<(u64, u32)> {
+        let mut matched: Option<(u64, u64, u32)> = None;
+        for row in &self.order {
+            if let Some(actions) = self.row_trailing_actions.get(&row.id) {
+                for (action_idx, action) in actions.iter().enumerate() {
+                    if tree_trailing_action_node(row.id, action_idx) == hit_node {
+                        matched = Some((row.id, row.logical_id, action.action_id));
+                        break;
+                    }
+                }
+            }
+            if matched.is_some() {
+                break;
+            }
+        }
+        let (occurrence_key, logical_id, action_id) = matched?;
+        self.pending_events
+            .push(TreeViewEvent::TrailingActionClicked {
+                occurrence_key,
+                logical_id,
+                action_id,
+            });
+        Some((occurrence_key, action_id))
+    }
+
+    /// 统一分派树行主体、展开/折叠箭头与行尾图标动作列的点击事件。
+    ///
+    /// 优先级严格为：行尾动作图标 > 展开/折叠箭头 > 行主体选择/双击激活。
+    /// 点击行尾图标时绝不误触行折叠或重命名。
+    pub fn handle_row_hit_click<F>(
+        &mut self,
+        hit_node: u64,
+        modifiers: TreeSelectionModifiers,
+        double_click: bool,
+        roots: &[TreeRow],
+        children_of: F,
+    ) -> TreeHitClickOutcome
+    where
+        F: Fn(u64) -> Vec<TreeRow>,
+    {
+        if let Some((occurrence_key, action_id)) = self.handle_trailing_action_hit(hit_node) {
+            return TreeHitClickOutcome::TrailingAction {
+                occurrence_key,
+                action_id,
+            };
+        }
+
+        for row in &self.order {
+            if tree_toggle_node(row.id) == hit_node {
+                let row_id = row.id;
+                self.toggle_expanded(row_id, roots, children_of);
+                return TreeHitClickOutcome::ToggledExpand {
+                    occurrence_key: row_id,
+                };
+            }
+        }
+
+        if self.order.iter().any(|row| row.id == hit_node) {
+            self.select_with_modifiers(hit_node, modifiers);
+            let activated = if double_click && !modifiers.ctrl && !modifiers.shift {
+                self.activate(hit_node)
+            } else {
+                false
+            };
+            return TreeHitClickOutcome::RowSelected {
+                occurrence_key: hit_node,
+                activated,
+            };
+        }
+
+        TreeHitClickOutcome::Ignored
     }
 
     /// 激活指定行（双击或按 `Enter`），发射 [`TreeViewEvent::Activated`]。
@@ -5896,6 +6183,62 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
             false,
         );
     }
+    if !options.trailing_actions.is_empty() {
+        let action_btn_w = 22.0f32;
+        let action_btn_h = 22.0f32.min(rect.size.y);
+        let action_gap = 2.0f32;
+        let mut action_right = rect.max().x
+            - if options.trailing_icon.is_some() {
+                TREE_TRAILING_ICON_INSET + TREE_TRAILING_ICON_SIZE + TREE_ICON_GAP
+            } else {
+                TREE_TRAILING_ICON_INSET
+            };
+        let action_y = rect.origin.y + (rect.size.y - action_btn_h) * 0.5;
+        // 从右向左排布行尾可交互图标按钮，每个按钮发射独立子热区（z 严格高于行主体热区）。
+        for (action_idx, action) in options.trailing_actions.iter().enumerate().rev() {
+            let btn_x = (action_right - action_btn_w).max(rect.origin.x);
+            let btn_rect = Rect::new(btn_x, action_y, action_btn_w, action_btn_h);
+            let icon_color = if disabled {
+                Token::TEXT_DISABLED
+            } else if let Some(custom) = action.color {
+                custom
+            } else if action.active {
+                Token::PRIMARY
+            } else {
+                tokens.arrow
+            };
+            out.icons.push(IconDrawCommand::centered(
+                IconSource::fluent(action.icon),
+                btn_rect,
+                TREE_TRAILING_ICON_SIZE,
+                IconRenderOptions::new(icon_color)
+                    .with_opacity(row_opacity)
+                    .with_disabled(disabled)
+                    .with_z(row_z.saturating_add(1)),
+            ));
+            if !disabled {
+                let action_key = tree_trailing_action_node(row.row.id, action_idx);
+                let label = if action.tooltip.trim().is_empty() {
+                    format!("Action {}", action.action_id)
+                } else {
+                    action.tooltip.clone()
+                };
+                out.with_sub_control(
+                    action_key,
+                    HitRegion::new(
+                        action_key,
+                        CONTROL_LAYER,
+                        u32::from(row_z).saturating_add(1),
+                        btn_rect,
+                    )
+                    .with_cursor(CursorKind::Pointer),
+                    A11yNode::new(Role::Button, label, btn_rect).clickable(),
+                    false,
+                );
+            }
+            action_right = btn_x - action_gap;
+        }
+    }
     if let Some(clip_rect) = options.clip_rect {
         let clip_idx = out.push_clip(GpuClipNode::from_aabb(clip_rect.to_min_max_array()));
         for prim in &mut out.primitives {
@@ -6044,6 +6387,28 @@ pub fn tree_chevron_points(centre: [f32; 2], angle_deg: f32) -> ([f32; 2], [f32;
 #[must_use]
 pub const fn tree_toggle_node(row_id: u64) -> u64 {
     row_id ^ 0x5452_4545_0001
+}
+
+/// 树行尾部第 `action_index` 个可交互图标动作按钮的确定性子节点键。
+#[must_use]
+pub const fn tree_trailing_action_node(row_id: u64, action_index: usize) -> u64 {
+    row_id ^ 0x5452_4143_0000_u64 ^ ((action_index as u64).wrapping_add(1) << 8)
+}
+
+/// 将命中的行尾图标动作子热区键反查为 `(row_id, action_index)`。
+#[must_use]
+pub fn resolve_tree_trailing_action_hit(
+    hit_node: u64,
+    row_ids: &[u64],
+    max_actions: usize,
+) -> Option<(u64, usize)> {
+    for action_idx in 0..max_actions {
+        let candidate_row = tree_trailing_action_node(hit_node, action_idx);
+        if row_ids.contains(&candidate_row) {
+            return Some((candidate_row, action_idx));
+        }
+    }
+    None
 }
 
 /// 将命中的树行热区键或折叠箭头子热区键统一归一为对应的行标识 `row_id`。
@@ -10169,5 +10534,158 @@ mod tests {
         restored.rebuild(&roots, |_| Vec::new());
         assert_eq!(restored.projected_root_ids(&roots), vec![10, 20, 30, 40]);
         assert_eq!(restored.export_reorder_layout(&roots), None);
+    }
+
+    #[test]
+    fn tree_view_multi_select_supports_single_ctrl_toggle_and_shift_range() {
+        let roots = vec![
+            TreeRow::new(1, 0, false),
+            TreeRow::new(2, 0, false),
+            TreeRow::new(3, 0, false),
+            TreeRow::new(4, 0, false),
+            TreeRow::new(5, 0, false),
+        ];
+        let mut st = TreeViewState::new(TREE_ROW);
+        st.rebuild(&roots, |_| Vec::new());
+
+        // 1. 单选行 2 并建立锚点。
+        assert!(st.select_with_modifiers(2, TreeSelectionModifiers::NONE));
+        assert_eq!(st.selected_ids_ordered(), vec![2]);
+        assert_eq!(st.selection_anchor(), Some(2));
+
+        // 2. Shift+点击行 4 -> 选中区间 [2, 3, 4]，锚点保持在 2。
+        assert!(st.select_with_modifiers(4, TreeSelectionModifiers::SHIFT));
+        assert_eq!(st.selected_ids_ordered(), vec![2, 3, 4]);
+        assert_eq!(st.selection_anchor(), Some(2));
+
+        // 3. 反向 Shift+点击行 1 -> 以锚点 2 反向选中 [1, 2]。
+        assert!(st.select_with_modifiers(1, TreeSelectionModifiers::SHIFT));
+        assert_eq!(st.selected_ids_ordered(), vec![1, 2]);
+        assert_eq!(st.selection_anchor(), Some(2));
+
+        // 4. Ctrl+点击行 5 -> 加选 5 并更新锚点为 5。
+        assert!(st.select_with_modifiers(5, TreeSelectionModifiers::CTRL));
+        assert_eq!(st.selected_ids_ordered(), vec![1, 2, 5]);
+        assert_eq!(st.selection_anchor(), Some(5));
+
+        // 5. Ctrl+点击已选中的行 2 -> 反选移除 2。
+        assert!(st.select_with_modifiers(2, TreeSelectionModifiers::CTRL));
+        assert_eq!(st.selected_ids_ordered(), vec![1, 5]);
+
+        // 6. Ctrl+Shift+点击行 3 -> 保留既有选区 1 并在锚点 [2..=3] 基础上追加。
+        assert!(st.select_with_modifiers(3, TreeSelectionModifiers::CTRL_SHIFT));
+        assert_eq!(st.selected_ids_ordered(), vec![1, 2, 3, 5]);
+
+        let events = st.drain_events();
+        assert!(events.iter().any(|e| {
+            matches!(
+                e,
+                TreeViewEvent::SelectionChanged { selected } if selected == &vec![1, 2, 3, 5]
+            )
+        }));
+    }
+
+    #[test]
+    fn tree_view_trailing_action_icons_do_not_trigger_expand_collapse_or_rename() {
+        let roots = vec![TreeRow::new(10, 0, true), TreeRow::new(20, 0, false)];
+        let children = |id: u64| {
+            if id == 10 {
+                vec![TreeRow::new(11, 1, false)]
+            } else {
+                Vec::new()
+            }
+        };
+
+        let mut st = TreeViewState::new(TREE_ROW);
+        st.set_expanded(10, true, &roots, children);
+        st.select_with_modifiers(10, TreeSelectionModifiers::NONE);
+        let actions = vec![
+            TreeRowAction::new(1, FluentIcon::Eye, "Toggle visibility").with_active(true),
+            TreeRowAction::new(2, FluentIcon::Lock, "Toggle lock"),
+        ];
+        st.set_row_trailing_actions(10, actions.clone());
+        let _ = st.drain_events();
+
+        // 验证行发射器为两个行尾动作图标生成独立 SubControl 热区，且不被误判为行主体或折叠箭头。
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 320.0, 200.0));
+        let rows = st.rows(&desc);
+        let row10 = rows.iter().find(|r| r.row.id == 10).expect("row 10");
+        let opts = TreeRowOptions::new()
+            .with_label("Player")
+            .with_trailing_actions(actions);
+        let out = emit_tree_row_with_options_and_shaper(
+            &desc,
+            row10,
+            TreeRowIcon::None,
+            opts,
+            true,
+            ControlState::default(),
+            &[],
+            TreeViewTokens::standard(),
+            |_, _, _| Vec::new(),
+        );
+
+        let eye_key = tree_trailing_action_node(10, 0);
+        let lock_key = tree_trailing_action_node(10, 1);
+        assert!(out.sub_hits.iter().any(|sc| sc.node == eye_key));
+        assert!(out.sub_hits.iter().any(|sc| sc.node == lock_key));
+        assert_eq!(resolve_tree_row_hit(eye_key, &[10, 11, 20]), None);
+        assert_eq!(
+            resolve_tree_trailing_action_hit(lock_key, &[10, 11, 20], 4),
+            Some((10, 1))
+        );
+
+        // 点击小眼睛图标（即便传入 double_click = true）：仅发射 TrailingActionClicked，不折叠分支、不启动重命名、不改动选区。
+        let outcome = st.handle_row_hit_click(
+            eye_key,
+            TreeSelectionModifiers::NONE,
+            true,
+            &roots,
+            children,
+        );
+        assert_eq!(
+            outcome,
+            TreeHitClickOutcome::TrailingAction {
+                occurrence_key: 10,
+                action_id: 1,
+            }
+        );
+        assert!(
+            st.tree.is_expanded(10),
+            "clicking trailing icon must not collapse branch"
+        );
+        assert!(
+            st.renaming.is_none(),
+            "clicking trailing icon must not start rename"
+        );
+        assert_eq!(st.selected_ids_ordered(), vec![10]);
+
+        let events = st.drain_events();
+        assert_eq!(
+            events,
+            vec![TreeViewEvent::TrailingActionClicked {
+                occurrence_key: 10,
+                logical_id: 10,
+                action_id: 1,
+            }]
+        );
+
+        // 点击锁定图标同样不触发折叠/改名。
+        let lock_outcome = st.handle_row_hit_click(
+            lock_key,
+            TreeSelectionModifiers::CTRL,
+            false,
+            &roots,
+            children,
+        );
+        assert_eq!(
+            lock_outcome,
+            TreeHitClickOutcome::TrailingAction {
+                occurrence_key: 10,
+                action_id: 2,
+            }
+        );
+        assert!(st.tree.is_expanded(10));
+        assert!(st.renaming.is_none());
     }
 }

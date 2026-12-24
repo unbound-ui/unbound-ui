@@ -23,6 +23,281 @@ pub const CUSTOM_VIEWPORT_RADIUS: f32 = 8.0;
 /// 通用外部 GPU 视口默认绘制顺序键（与 [`crate::image::ImageDesc`] 对齐）。
 pub const CUSTOM_VIEWPORT_DEFAULT_Z: u16 = 690;
 
+/// 视口与覆盖层节点的命中测试穿透策略。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum HitTest {
+    /// 正常参与命中测试并拦截落入热区的输入事件。
+    #[default]
+    Hit,
+    /// 透明穿透，不拦截落入热区的输入事件，直接放行给下层视口或控件。
+    Ignore,
+}
+
+/// 叠加在 [`CustomViewportDesc`] 上方的 HUD / 编辑器覆盖层命中区域描述。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewportOverlayRegion {
+    /// 覆盖层控件节点唯一标识。
+    pub node_id: u64,
+    /// 覆盖层命中矩形（逻辑像素）。
+    pub rect: Rect,
+    /// 绘制与命中排序深度（越大越靠前）。
+    pub z: u32,
+    /// 命中测试策略（[`HitTest::Ignore`] 表示透明穿透）。
+    pub hit_test: HitTest,
+}
+
+impl ViewportOverlayRegion {
+    /// 构造默认参与拦截的覆盖层区域。
+    #[must_use]
+    pub const fn new(node_id: u64, rect: Rect, z: u32) -> Self {
+        Self {
+            node_id,
+            rect,
+            z,
+            hit_test: HitTest::Hit,
+        }
+    }
+
+    /// 指定该覆盖层区域的命中测试策略。
+    #[must_use]
+    pub const fn with_hit_test(mut self, hit_test: HitTest) -> Self {
+        self.hit_test = hit_test;
+        self
+    }
+
+    /// 构造透明穿透的覆盖层区域（[`HitTest::Ignore`]）。
+    #[must_use]
+    pub const fn ignore(node_id: u64, rect: Rect, z: u32) -> Self {
+        Self::new(node_id, rect, z).with_hit_test(HitTest::Ignore)
+    }
+
+    /// 判断逻辑坐标是否落在该覆盖层矩形内。
+    #[must_use]
+    pub fn contains(&self, pos: Vec2) -> bool {
+        pos.x.is_finite()
+            && pos.y.is_finite()
+            && self.rect.size.x > 0.0
+            && self.rect.size.y > 0.0
+            && pos.x >= self.rect.origin.x
+            && pos.x <= self.rect.max().x
+            && pos.y >= self.rect.origin.y
+            && pos.y <= self.rect.max().y
+    }
+}
+
+/// 视口指针输入动作阶段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ViewportPointerAction {
+    /// 指针按下。
+    Press,
+    /// 指针移动或拖拽。
+    Move,
+    /// 指针释放。
+    Release,
+    /// 指针会话被外部中断取消（如失焦或系统弹框）。
+    Cancel,
+}
+
+/// 覆盖层与底层外部 GPU 视口之间的指针仲裁结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ViewportPointerOutcome {
+    /// 事件放行并送达底层外部 GPU 视口。
+    DeliveredToViewport,
+    /// 事件被指定覆盖层节点吞噬，不得泄漏给底层视口。
+    SwallowedByOverlay {
+        /// 吞噬该事件的覆盖层节点 ID。
+        overlay_node: u64,
+    },
+    /// 未命中任何可交互覆盖层或视口。
+    Ignored,
+}
+
+/// 覆盖层与底层外部 GPU 视口之间的滚轮仲裁结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ViewportWheelOutcome {
+    /// 滚轮事件穿透覆盖层送达视口，并携带是否阻止继续向父级滚动容器冒泡的标记。
+    DeliveredToViewport {
+        /// 是否由视口消费滚轮（对齐 [`CustomViewportDesc::consume_wheel`]）。
+        consumed: bool,
+    },
+    /// 滚轮事件被覆盖层拦截。
+    SwallowedByOverlay {
+        /// 拦截该滚轮事件的覆盖层节点 ID。
+        overlay_node: u64,
+    },
+    /// 未命中任何可交互区域。
+    Ignored,
+}
+
+/// 视口输入穿透与按下归属锁定仲裁器。
+///
+/// 当指针在 `HitTest::Hit` 覆盖层（如 HUD 按钮、工具栏）上按下时，
+/// 立即锁定 `swallowed_until_released`；即使后续拖拽滑出覆盖层进入 3D 视口区域并释放，
+/// 整个按下-拖出-释放链路均继续归属该覆盖层，严禁向底层 3D 视口泄漏任何事件。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ViewportInputArbiter {
+    /// 当前因覆盖层按下而被锁定的覆盖层节点 ID，直到对应释放或取消才解除。
+    swallowed_until_released: Option<u64>,
+    /// 当前是否由底层视口持有活跃按下捕获。
+    viewport_captured: bool,
+}
+
+impl ViewportInputArbiter {
+    /// 创建空闲态视口输入仲裁器。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            swallowed_until_released: None,
+            viewport_captured: false,
+        }
+    }
+
+    /// 当前是否处于覆盖层按下归属锁定态（`swallowed_until_released`）。
+    #[must_use]
+    pub const fn is_swallowed_until_released(&self) -> bool {
+        self.swallowed_until_released.is_some()
+    }
+
+    /// 返回当前锁定指针会话的覆盖层节点 ID。
+    #[must_use]
+    pub const fn swallowed_overlay_node(&self) -> Option<u64> {
+        self.swallowed_until_released
+    }
+
+    /// 返回当前底层视口是否持有活跃指针捕获。
+    #[must_use]
+    pub const fn is_viewport_captured(&self) -> bool {
+        self.viewport_captured
+    }
+
+    /// 重置全部锁定与捕获状态。
+    pub fn reset(&mut self) {
+        self.swallowed_until_released = None;
+        self.viewport_captured = false;
+    }
+
+    /// 执行覆盖层与底层视口之间的指针输入仲裁。
+    pub fn route_pointer(
+        &mut self,
+        pos: Vec2,
+        action: ViewportPointerAction,
+        viewport_rect: Rect,
+        viewport_desc: &CustomViewportDesc<'_>,
+        overlays: &[ViewportOverlayRegion],
+    ) -> ViewportPointerOutcome {
+        match action {
+            ViewportPointerAction::Press => {
+                self.viewport_captured = false;
+                if let Some(overlay_node) = topmost_blocking_overlay(pos, overlays) {
+                    self.swallowed_until_released = Some(overlay_node);
+                    return ViewportPointerOutcome::SwallowedByOverlay { overlay_node };
+                }
+                self.swallowed_until_released = None;
+                if viewport_accepts_point(pos, viewport_rect, viewport_desc) {
+                    self.viewport_captured = true;
+                    ViewportPointerOutcome::DeliveredToViewport
+                } else {
+                    ViewportPointerOutcome::Ignored
+                }
+            }
+            ViewportPointerAction::Move => {
+                if let Some(overlay_node) = self.swallowed_until_released {
+                    return ViewportPointerOutcome::SwallowedByOverlay { overlay_node };
+                }
+                if self.viewport_captured {
+                    return ViewportPointerOutcome::DeliveredToViewport;
+                }
+                if let Some(overlay_node) = topmost_blocking_overlay(pos, overlays) {
+                    return ViewportPointerOutcome::SwallowedByOverlay { overlay_node };
+                }
+                if viewport_accepts_point(pos, viewport_rect, viewport_desc) {
+                    ViewportPointerOutcome::DeliveredToViewport
+                } else {
+                    ViewportPointerOutcome::Ignored
+                }
+            }
+            ViewportPointerAction::Release | ViewportPointerAction::Cancel => {
+                if let Some(overlay_node) = self.swallowed_until_released.take() {
+                    self.viewport_captured = false;
+                    return ViewportPointerOutcome::SwallowedByOverlay { overlay_node };
+                }
+                if self.viewport_captured {
+                    self.viewport_captured = false;
+                    return ViewportPointerOutcome::DeliveredToViewport;
+                }
+                if let Some(overlay_node) = topmost_blocking_overlay(pos, overlays) {
+                    return ViewportPointerOutcome::SwallowedByOverlay { overlay_node };
+                }
+                if viewport_accepts_point(pos, viewport_rect, viewport_desc) {
+                    ViewportPointerOutcome::DeliveredToViewport
+                } else {
+                    ViewportPointerOutcome::Ignored
+                }
+            }
+        }
+    }
+
+    /// 执行覆盖层与底层视口之间的滚轮输入仲裁。
+    #[must_use]
+    pub fn route_wheel(
+        &self,
+        pos: Vec2,
+        viewport_rect: Rect,
+        viewport_desc: &CustomViewportDesc<'_>,
+        overlays: &[ViewportOverlayRegion],
+    ) -> ViewportWheelOutcome {
+        if let Some(overlay_node) = self.swallowed_until_released {
+            return ViewportWheelOutcome::SwallowedByOverlay { overlay_node };
+        }
+        if let Some(overlay_node) = topmost_blocking_overlay(pos, overlays) {
+            return ViewportWheelOutcome::SwallowedByOverlay { overlay_node };
+        }
+        if viewport_accepts_point(pos, viewport_rect, viewport_desc) {
+            ViewportWheelOutcome::DeliveredToViewport {
+                consumed: viewport_desc.consume_wheel,
+            }
+        } else {
+            ViewportWheelOutcome::Ignored
+        }
+    }
+}
+
+fn topmost_blocking_overlay(pos: Vec2, overlays: &[ViewportOverlayRegion]) -> Option<u64> {
+    let mut best: Option<(u32, usize, u64)> = None;
+    for (idx, region) in overlays.iter().enumerate() {
+        if region.hit_test == HitTest::Ignore || !region.contains(pos) {
+            continue;
+        }
+        let candidate = (region.z, idx, region.node_id);
+        let is_higher = match best {
+            None => true,
+            Some((best_z, best_idx, _)) => {
+                candidate.0 > best_z || (candidate.0 == best_z && candidate.1 >= best_idx)
+            }
+        };
+        if is_higher {
+            best = Some(candidate);
+        }
+    }
+    best.map(|(_, _, node_id)| node_id)
+}
+
+fn viewport_accepts_point(
+    pos: Vec2,
+    viewport_rect: Rect,
+    viewport_desc: &CustomViewportDesc<'_>,
+) -> bool {
+    viewport_desc.interactive
+        && pos.x.is_finite()
+        && pos.y.is_finite()
+        && viewport_rect.size.x > 0.0
+        && viewport_rect.size.y > 0.0
+        && pos.x >= viewport_rect.origin.x
+        && pos.x <= viewport_rect.max().x
+        && pos.y >= viewport_rect.origin.y
+        && pos.y <= viewport_rect.max().y
+}
+
 /// 领域无关的外部 GPU 视口容器描述符。
 #[derive(Debug, Clone, PartialEq)]
 pub struct CustomViewportDesc<'a> {
@@ -165,6 +440,23 @@ impl<'a> CustomViewportDesc<'a> {
     #[must_use]
     pub const fn with_interactive(mut self, interactive: bool) -> Self {
         self.interactive = interactive;
+        self
+    }
+
+    /// 查询该视口当前的命中测试穿透策略。
+    #[must_use]
+    pub const fn hit_test(&self) -> HitTest {
+        if self.interactive {
+            HitTest::Hit
+        } else {
+            HitTest::Ignore
+        }
+    }
+
+    /// 按 [`HitTest`] 语义配置视口是否参与命中拦截（[`HitTest::Ignore`] 等价于透明穿透）。
+    #[must_use]
+    pub const fn with_hit_test(mut self, hit_test: HitTest) -> Self {
+        self.interactive = matches!(hit_test, HitTest::Hit);
         self
     }
 
@@ -464,6 +756,143 @@ mod tests {
         assert_eq!(
             WidgetCatalogId::CustomViewport.winui3_name(),
             "CustomViewport"
+        );
+    }
+
+    #[test]
+    fn hit_test_ignore_overlay_passes_pointer_and_wheel_through_to_viewport() {
+        let viewport_rect = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let desc = CustomViewportDesc::new(ViewportId::new(21))
+            .with_hit_test(HitTest::Hit)
+            .with_consume_wheel(true);
+        assert_eq!(desc.hit_test(), HitTest::Hit);
+
+        let hud_passthrough =
+            ViewportOverlayRegion::ignore(100, Rect::new(0.0, 0.0, 800.0, 600.0), 10);
+        let overlays = [hud_passthrough];
+        let mut arbiter = ViewportInputArbiter::new();
+
+        let p = Vec2::new(400.0, 300.0);
+        assert_eq!(
+            arbiter.route_pointer(p, ViewportPointerAction::Press, viewport_rect, &desc, &overlays),
+            ViewportPointerOutcome::DeliveredToViewport
+        );
+        assert!(!arbiter.is_swallowed_until_released());
+        assert!(arbiter.is_viewport_captured());
+        assert_eq!(
+            arbiter.route_pointer(
+                Vec2::new(420.0, 310.0),
+                ViewportPointerAction::Move,
+                viewport_rect,
+                &desc,
+                &overlays
+            ),
+            ViewportPointerOutcome::DeliveredToViewport
+        );
+        assert_eq!(
+            arbiter.route_wheel(p, viewport_rect, &desc, &overlays),
+            ViewportWheelOutcome::DeliveredToViewport { consumed: true }
+        );
+        assert_eq!(
+            arbiter.route_pointer(
+                Vec2::new(420.0, 310.0),
+                ViewportPointerAction::Release,
+                viewport_rect,
+                &desc,
+                &overlays
+            ),
+            ViewportPointerOutcome::DeliveredToViewport
+        );
+        assert!(!arbiter.is_viewport_captured());
+    }
+
+    #[test]
+    fn overlay_press_drag_out_release_swallows_entire_sequence_without_leaking_to_viewport() {
+        let viewport_rect = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let desc = CustomViewportDesc::new(ViewportId::new(22)).with_consume_wheel(true);
+        let overlays = [
+            // 全屏透明 HUD 覆层放行穿透
+            ViewportOverlayRegion::ignore(100, viewport_rect, 10),
+            // 左上角可交互编辑器按钮拦截输入
+            ViewportOverlayRegion::new(201, Rect::new(16.0, 16.0, 96.0, 32.0), 20),
+        ];
+
+        let mut arbiter = ViewportInputArbiter::new();
+
+        // 1. 在按钮热区内按下 -> 触发 swallowed_until_released 归属锁定
+        assert_eq!(
+            arbiter.route_pointer(
+                Vec2::new(40.0, 28.0),
+                ViewportPointerAction::Press,
+                viewport_rect,
+                &desc,
+                &overlays
+            ),
+            ViewportPointerOutcome::SwallowedByOverlay { overlay_node: 201 }
+        );
+        assert!(arbiter.is_swallowed_until_released());
+        assert_eq!(arbiter.swallowed_overlay_node(), Some(201));
+
+        // 2. 按住拖出按钮进入 3D 视口空白区域 -> 仍由按钮吞噬，绝不泄漏给 3D 视口
+        assert_eq!(
+            arbiter.route_pointer(
+                Vec2::new(500.0, 400.0),
+                ViewportPointerAction::Move,
+                viewport_rect,
+                &desc,
+                &overlays
+            ),
+            ViewportPointerOutcome::SwallowedByOverlay { overlay_node: 201 }
+        );
+        assert_eq!(
+            arbiter.route_wheel(Vec2::new(500.0, 400.0), viewport_rect, &desc, &overlays),
+            ViewportWheelOutcome::SwallowedByOverlay { overlay_node: 201 }
+        );
+
+        // 3. 在 3D 视口区域内释放 -> 释放事件仍被覆盖层吞噬并解除锁定
+        assert_eq!(
+            arbiter.route_pointer(
+                Vec2::new(500.0, 400.0),
+                ViewportPointerAction::Release,
+                viewport_rect,
+                &desc,
+                &overlays
+            ),
+            ViewportPointerOutcome::SwallowedByOverlay { overlay_node: 201 }
+        );
+        assert!(!arbiter.is_swallowed_until_released());
+        assert_eq!(arbiter.swallowed_overlay_node(), None);
+
+        // 4. 锁定解除后，下一次在 3D 视口区域按下正常穿透送达视口
+        assert_eq!(
+            arbiter.route_pointer(
+                Vec2::new(500.0, 400.0),
+                ViewportPointerAction::Press,
+                viewport_rect,
+                &desc,
+                &overlays
+            ),
+            ViewportPointerOutcome::DeliveredToViewport
+        );
+    }
+
+    #[test]
+    fn non_interactive_viewport_ignores_pointer_via_hit_test_ignore() {
+        let viewport_rect = Rect::new(0.0, 0.0, 400.0, 300.0);
+        let desc = CustomViewportDesc::new(ViewportId::new(23)).with_hit_test(HitTest::Ignore);
+        assert_eq!(desc.hit_test(), HitTest::Ignore);
+        assert!(!desc.interactive);
+
+        let mut arbiter = ViewportInputArbiter::new();
+        assert_eq!(
+            arbiter.route_pointer(
+                Vec2::new(100.0, 100.0),
+                ViewportPointerAction::Press,
+                viewport_rect,
+                &desc,
+                &[]
+            ),
+            ViewportPointerOutcome::Ignored
         );
     }
 }

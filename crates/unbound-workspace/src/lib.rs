@@ -7,6 +7,7 @@
 //! 命令集、四级 `Esc` 取消链及开箱即用策略配置。
 
 pub mod command;
+pub mod dock_tree;
 pub mod docking;
 pub mod drag;
 pub mod drag_guard;
@@ -26,6 +27,10 @@ pub mod undo;
 pub mod workspace;
 
 pub use command::{BatchCloseScope, EscCancelContext, EscCancelStep, WorkspaceCommand};
+pub use dock_tree::{
+    DEFAULT_DOCK_TREE_MAX_DEPTH, DOCK_TREE_SCHEMA_VERSION, DockTree, DockTreeRepairSummary,
+    DockTreeSanitizeConfig, DockTreeValidationError,
+};
 pub use docking::{
     BaselineHitSnapshot, DEFAULT_HYSTERESIS_MARGIN_DP, DockCandidate, DockCandidateValidity,
     DockEdge, DockError, DockForbidReason, DockSession, DockSessionUpdate,
