@@ -11,13 +11,10 @@
 //! 三次贝塞尔曲线会先拆分为二次贝塞尔曲线。三次曲线存在**精确的**双二次分解
 //! （在 `t = 0.5` 处），因此拆分本身不引入近似；仅展平容差影响最终结果。
 //!
-//!
-//!
-//!
 
 use unbound_math::Vec2;
 
-use crate::{Obb, QuadSegment, cubic_to_quads};
+use crate::{MAX_SEGMENTS, Obb, QuadSegment, distance_to_quad};
 
 /// 为 GPU 准备的二次贝塞尔曲线实例。
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
@@ -58,6 +55,102 @@ impl CurveInstance {
     }
 }
 
+/// 在栈上完成自适应三次 → 二次贝塞尔降阶，避免中间 `Vec<QuadSegment>` 堆分配。
+fn cubic_to_quads_stack(
+    p0: Vec2,
+    p1: Vec2,
+    p2: Vec2,
+    p3: Vec2,
+    tolerance: f32,
+) -> ([QuadSegment; MAX_SEGMENTS as usize], usize) {
+    let tol = tolerance.max(1e-4);
+    let l1 = (p0 - p1 * 2.0 + p2).length();
+    let l2 = (p1 - p2 * 2.0 + p3).length();
+    let l = l1.max(l2);
+    // Wang 公式：误差 ≈ 0.75·L/n²，因此 n ≈ sqrt(0.75·L/tol)。
+    let estimate = if l <= 1e-6 {
+        1
+    } else {
+        ((0.75 * l) / tol).sqrt().ceil() as u32
+    };
+    let mut n = estimate.clamp(1, MAX_SEGMENTS);
+    let mut quads = [QuadSegment::default(); MAX_SEGMENTS as usize];
+
+    loop {
+        let count = n as usize;
+        for (i, slot) in quads.iter_mut().enumerate().take(count) {
+            let t0 = i as f32 / n as f32;
+            let t1 = (i + 1) as f32 / n as f32;
+            let (a0, a1, a2, a3) = sub_cubic(p0, p1, p2, p3, t0, t1);
+            // 最小二乘降阶：q1 = (3(a1 + a2) - (a0 + a3)) / 4。
+            let q1 = (a1 + a2) * 0.75 - (a0 + a3) * 0.25;
+            *slot = QuadSegment::new(a0, q1, a3);
+        }
+        if n >= MAX_SEGMENTS || measure_error(p0, p1, p2, p3, &quads[..count]) <= tol {
+            return (quads, count);
+        }
+        n = (n * 2).min(MAX_SEGMENTS);
+    }
+}
+
+/// 降阶曲线链与原三次曲线之间的最大偏差。
+fn measure_error(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2, quads: &[QuadSegment]) -> f32 {
+    const SAMPLES: usize = 32;
+    let mut worst: f32 = 0.0;
+    for i in 0..=SAMPLES {
+        let t = i as f32 / SAMPLES as f32;
+        let mt = 1.0 - t;
+        let p = p0 * (mt * mt * mt)
+            + p1 * (3.0 * mt * mt * t)
+            + p2 * (3.0 * mt * t * t)
+            + p3 * (t * t * t);
+        let d = quads
+            .iter()
+            .map(|q| distance_to_quad(q, p))
+            .fold(f32::INFINITY, f32::min);
+        worst = worst.max(d);
+    }
+    worst
+}
+
+/// 通过 de Casteljau 算法提取 `[t0, t1]` 区间上的子三次曲线。
+fn sub_cubic(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2, t0: f32, t1: f32) -> (Vec2, Vec2, Vec2, Vec2) {
+    let split = |a: Vec2, b: Vec2, c: Vec2, d: Vec2, t: f32| {
+        let ab = a.lerp(b, t);
+        let bc = b.lerp(c, t);
+        let cd = c.lerp(d, t);
+        let abc = ab.lerp(bc, t);
+        let bcd = bc.lerp(cd, t);
+        let abcd = abc.lerp(bcd, t);
+        ((a, ab, abc, abcd), (abcd, bcd, cd, d))
+    };
+    let (left, _) = split(p0, p1, p2, p3, t1);
+    let t = if t1 > 1e-6 { t0 / t1 } else { 0.0 };
+    let (_, sub) = split(left.0, left.1, left.2, left.3, t);
+    sub
+}
+
+/// 将三次贝塞尔曲线零分配降阶并转换为 GPU 实例写入 `out`。
+///
+/// 会先清空 `out` 再写入结果；当调用方复用已预留容量的 `Vec<CurveInstance>` 时，
+/// 整条转换路径不产生任何堆分配。
+pub fn cubic_to_instances_into(
+    p0: Vec2,
+    p1: Vec2,
+    p2: Vec2,
+    p3: Vec2,
+    tolerance: f32,
+    line_width: f32,
+    out: &mut Vec<CurveInstance>,
+) {
+    let (quads, count) = cubic_to_quads_stack(p0, p1, p2, p3, tolerance);
+    out.clear();
+    out.reserve(count);
+    for segment in &quads[..count] {
+        out.push(CurveInstance::from_quad(segment, line_width));
+    }
+}
+
 /// 将三次贝塞尔曲线拆分为可直接送入 GPU 的二次贝塞尔线段。
 ///
 /// 返回的线段按沿曲线的顺序排列，每条线段携带其自身包围盒坐标系下的控制点。
@@ -71,10 +164,9 @@ pub fn cubic_to_instances(
     tolerance: f32,
     line_width: f32,
 ) -> Vec<CurveInstance> {
-    cubic_to_quads(p0, p1, p2, p3, tolerance)
-        .iter()
-        .map(|segment| CurveInstance::from_quad(segment, line_width))
-        .collect()
+    let mut out = Vec::new();
+    cubic_to_instances_into(p0, p1, p2, p3, tolerance, line_width, &mut out);
+    out
 }
 
 /// 整条三次贝塞尔曲线在世界坐标中的轴对齐包围盒。
@@ -88,6 +180,7 @@ pub fn cubic_bounds(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2) -> (Vec2, Vec2) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cubic_to_quads;
 
     #[test]
     fn the_control_points_are_in_the_box_frame() {
@@ -176,5 +269,66 @@ mod tests {
         );
         assert_eq!(lo, Vec2::new(0.0, 0.0));
         assert_eq!(hi, Vec2::new(300.0, 200.0));
+    }
+
+    #[test]
+    fn cubic_to_instances_into_reuses_buffer_and_matches_reference() {
+        let curves = [
+            // 退化为单点。
+            (Vec2::ZERO, Vec2::ZERO, Vec2::ZERO, Vec2::ZERO, 0.05, 2.0),
+            // 直线。
+            (
+                Vec2::new(0.0, 0.0),
+                Vec2::new(10.0, 0.0),
+                Vec2::new(20.0, 0.0),
+                Vec2::new(30.0, 0.0),
+                0.05,
+                1.5,
+            ),
+            // 常见 UI 连线。
+            (
+                Vec2::new(0.0, 0.0),
+                Vec2::new(60.0, 40.0),
+                Vec2::new(140.0, 40.0),
+                Vec2::new(200.0, 0.0),
+                0.5,
+                2.0,
+            ),
+            // 触达硬上限的 S 形曲线。
+            (
+                Vec2::new(0.0, 0.0),
+                Vec2::new(120.0, 200.0),
+                Vec2::new(-60.0, 260.0),
+                Vec2::new(80.0, 400.0),
+                0.05,
+                3.0,
+            ),
+            // 负/极小容差应安全钳制。
+            (
+                Vec2::new(0.0, 0.0),
+                Vec2::new(50.0, 120.0),
+                Vec2::new(150.0, -40.0),
+                Vec2::new(200.0, 80.0),
+                -1.0,
+                2.0,
+            ),
+        ];
+
+        let mut reused = Vec::with_capacity(MAX_SEGMENTS as usize);
+        // 预先塞入脏数据验证清空语义。
+        reused.push(CurveInstance::default());
+        let initial_ptr = reused.as_ptr();
+        let initial_cap = reused.capacity();
+
+        for (p0, p1, p2, p3, tol, width) in curves {
+            let expected: Vec<CurveInstance> = cubic_to_quads(p0, p1, p2, p3, tol)
+                .iter()
+                .map(|seg| CurveInstance::from_quad(seg, width))
+                .collect();
+            cubic_to_instances_into(p0, p1, p2, p3, tol, width, &mut reused);
+            assert_eq!(reused, expected);
+            assert_eq!(reused.as_ptr(), initial_ptr);
+            assert_eq!(reused.capacity(), initial_cap);
+        }
     }
 }
