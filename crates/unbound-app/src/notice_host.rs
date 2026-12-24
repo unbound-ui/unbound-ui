@@ -2338,9 +2338,8 @@ impl ViewBuilder<'_> {
                                     list.container(
                                         mix_key(key, 0x4E48_554E_444F_0009),
                                         RawNodeDesc::container()
-                                            .row()
-                                            .align(unbound_abi::Align::Center)
-                                            .gap(8.0)
+                                            .column()
+                                            .gap(6.0)
                                             .width(Dim::percent(100.0)),
                                         |undo_row| {
                                             undo_row.text(
