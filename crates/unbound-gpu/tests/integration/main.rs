@@ -22,4 +22,5 @@ mod srgb_premul_resolve;
 mod tab_hover_preview_roi_blit;
 mod tile_atlas_contract;
 mod transform_camera_origin;
+mod ui_atlas_and_shader_hook;
 mod uui_1830_indep_regression;

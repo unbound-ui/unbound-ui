@@ -43,6 +43,7 @@ pub mod frame;
 pub mod inspector;
 pub mod live_motion;
 mod memory_ledger;
+pub mod nine_slice;
 pub mod pipeline;
 pub mod pipeline_cache;
 pub mod pixel_history;
@@ -64,6 +65,8 @@ pub mod texture_blur;
 pub mod tile_atlas;
 pub mod timing;
 pub mod tlsf;
+pub mod ui_atlas;
+pub mod ui_shader;
 mod upload_plan;
 pub mod video;
 pub mod vram_inventory;
@@ -230,6 +233,10 @@ pub use inspector::{
     TextureInspectorParams, Win32ExternalSyncBinding, Win32KeyedMutexSync,
     image_aspect_for_sampled_format, is_depth_format, is_srgb_format,
 };
+pub use nine_slice::{
+    MAX_NINE_SLICE_TILES_PER_AXIS, NineSlice, NineSliceEmitParams, NineSliceFillMode,
+    NineSliceInsets, NineSlicePatch, NineSlicePatchRole,
+};
 pub use pipeline::TextureAddressMode as ExternalTextureAddressMode;
 pub use pipeline::{
     EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS, ExplodedPipelineSet, ExternalTextureFilter,
@@ -264,6 +271,16 @@ pub use tile_atlas::{
     THUMBNAIL128_GRID_DIM, THUMBNAIL128_HALO_PX, THUMBNAIL128_TILE_PX, TileAllocOutcome,
     TileAtlasAllocator, TileAtlasConfig, TileAtlasLayout, TileAtlasManager, TileAtlasPagePreset,
     TileCellLocation, TilePageTrimOutcome, compute_tile_cell_uv, validate_tile_rgba8_bytes,
+};
+pub use ui_atlas::{
+    DEFAULT_UI_ATLAS_GUTTER_PX, UiAtlasBinder, UiAtlasError, UiSpriteHandle, UiSpriteId,
+    UiSpriteRegion,
+};
+pub use ui_shader::{
+    CustomUiShaderHook, CustomUiShaderPass, CustomUiShaderPipeline,
+    MAX_UI_SHADER_PUSH_CONSTANT_BYTES, MAX_UI_SHADER_UNIFORM_BYTES, RegisteredUiShader,
+    SPIRV_MAGIC, SPIRV_MIN_HEADER_BYTES, UiShaderBlendMode, UiShaderDesc, UiShaderError,
+    UiShaderId, UiShaderParamBlock, UiShaderRegistry, UiShaderSpirv, validate_spirv_bytes,
 };
 pub use video::{
     DEFAULT_HDR_PEAK_NITS, SDR_REFERENCE_WHITE_NITS, StagingRingScheduler, VideoAsyncStagingRing,
