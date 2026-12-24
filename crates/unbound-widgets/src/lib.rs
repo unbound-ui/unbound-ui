@@ -257,7 +257,7 @@ pub use primitive::{
 };
 pub use progress_telemetry::{
     ETA_UNAVAILABLE, ProgressTelemetry, ProgressTelemetrySnapshot, ProgressUnit, format_count,
-    format_duration_compact, format_eta, format_rate,
+    format_duration_compact, format_eta, format_rate, format_rate_for_locale,
 };
 pub use reorder::{
     DEFAULT_GROUP_FALLBACK_TITLE, DragFinish, DragPhase, DragUpdate, DropPlacement,

@@ -58,6 +58,18 @@ pub(crate) mod catalogs {
             "/i18n_title_bar_actions_labels.rs"
         ));
     }
+    pub(crate) mod progress_telemetry {
+        include!(concat!(
+            env!("OUT_DIR"),
+            "/i18n_progress_telemetry_labels.rs"
+        ));
+    }
+    pub(crate) mod tab_actions_flyout {
+        include!(concat!(
+            env!("OUT_DIR"),
+            "/i18n_tab_actions_flyout_labels.rs"
+        ));
+    }
 }
 
 pub use catalogs::builtin_widget::BuiltinWidgetLabels;
@@ -715,6 +727,38 @@ mod tests {
             assert!(!ps.shortcut_drag_reorder.is_empty());
             assert!(!ps.shortcut_reorder.is_empty());
             assert!(!ps.shortcut_trigger_accessible_name.is_empty());
+
+            let pt = catalogs::progress_telemetry::ProgressTelemetryCatalog::for_locale(locale);
+            assert!(!pt.items_per_sec_suffix.is_empty());
+            let pt_line = pt.fmt_summary_line("12/100", "00:03", "00:21", "4.2/s");
+            assert!(pt_line.contains("12/100"));
+            assert!(pt_line.contains("00:03"));
+            assert!(pt_line.contains("00:21"));
+            assert!(pt_line.contains("4.2/s"));
+
+            let tf = catalogs::tab_actions_flyout::TabActionsFlyoutCatalog::for_locale(locale);
+            assert!(!tf.section_open_tabs.is_empty());
+            assert!(!tf.section_recently_closed.is_empty());
+            assert!(!tf.section_other_workspaces.is_empty());
+            assert!(!tf.turn_off_vertical_tabs.is_empty());
+            assert!(!tf.turn_on_vertical_tabs.is_empty());
+            assert!(!tf.turn_on_hover_preview.is_empty());
+            assert!(!tf.turn_off_hover_preview.is_empty());
+            assert!(!tf.organize_tabs.is_empty());
+            assert!(!tf.manage_workspaces.is_empty());
+            assert!(!tf.search_placeholder.is_empty());
+            assert!(!tf.empty_tabs.is_empty());
+
+            let tba = catalogs::title_bar_actions::TitleBarActionsCatalog::for_locale(locale);
+            assert!(!tba.update_popover_title.is_empty());
+            assert!(!tba.update_popover_check_now.is_empty());
+            assert!(!tba.update_popover_open_page.is_empty());
+            assert!(!tba.update_popover_idle.is_empty());
+            assert!(!tba.update_popover_checking.is_empty());
+            assert!(tba.fmt_update_popover_available("2.4.0").contains("2.4.0"));
+            assert!(tba.fmt_update_popover_downloading(42).contains("42"));
+            assert!(tba.fmt_update_popover_ready("2.4.0").contains("2.4.0"));
+            assert!(tba.fmt_update_popover_error("err").contains("err"));
         }
 
         // 默认英语表与 Default 严格一致

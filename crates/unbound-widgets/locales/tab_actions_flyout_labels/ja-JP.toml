@@ -1,0 +1,13 @@
+# TabActionsFlyoutCatalog (ja-JP) — managed by unbound-i18n-codegen
+
+section_open_tabs = "開いているタブ"
+section_recently_closed = "最近閉じたタブ"
+section_other_workspaces = "その他のワークスペース"
+turn_off_vertical_tabs = "垂直タブをオフにする"
+turn_on_vertical_tabs = "垂直タブをオンにする"
+turn_on_hover_preview = "タブのホバープレビューをオンにする"
+turn_off_hover_preview = "タブのホバープレビューをオフにする"
+organize_tabs = "タブを整理"
+manage_workspaces = "ワークスペースを管理"
+search_placeholder = "タブを検索"
+empty_tabs = "一致するタブがありません"

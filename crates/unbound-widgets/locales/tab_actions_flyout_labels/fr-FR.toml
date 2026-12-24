@@ -1,0 +1,13 @@
+# TabActionsFlyoutCatalog (fr-FR) — managed by unbound-i18n-codegen
+
+section_open_tabs = "Onglets ouverts"
+section_recently_closed = "Fermés récemment"
+section_other_workspaces = "Autres espaces de travail"
+turn_off_vertical_tabs = "Désactiver les onglets verticaux"
+turn_on_vertical_tabs = "Activer les onglets verticaux"
+turn_on_hover_preview = "Activer l'aperçu au survol des onglets"
+turn_off_hover_preview = "Désactiver l'aperçu au survol des onglets"
+organize_tabs = "Organiser les onglets"
+manage_workspaces = "Gérer les espaces de travail"
+search_placeholder = "Rechercher des onglets"
+empty_tabs = "Aucun onglet correspondant"

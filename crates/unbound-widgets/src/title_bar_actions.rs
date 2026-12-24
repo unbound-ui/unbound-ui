@@ -611,67 +611,26 @@ pub fn build_title_bar_update_popover_model(
     locale: Locale,
     state: &TitleBarUpdateState,
 ) -> TitleBarUpdatePopoverModel {
-    let is_zh = matches!(locale, Locale::ZhCn | Locale::ZhTw);
-    let (title, check_now_label, open_page_label) = if is_zh {
-        ("检查更新", "立即检查", "前往更新页") // lang-ok: localized zh UI copy
-    } else {
-        ("Check for updates", "Check now", "Open updates page")
-    };
+    let cat = crate::i18n::catalogs::title_bar_actions::TitleBarActionsCatalog::for_locale(locale);
     let (summary, is_busy) = match state {
-        TitleBarUpdateState::Idle => (
-            if is_zh {
-                "点击下方按钮检查新版本，或前往更新页查看完整发布说明。".to_owned() // lang-ok: localized zh UI copy
-            } else {
-                "Click below to check for updates, or open the updates page for details.".to_owned()
-            },
-            false,
-        ),
-        TitleBarUpdateState::Checking => (
-            if is_zh {
-                "正在检查更新…".to_owned() // lang-ok: localized zh UI copy
-            } else {
-                "Checking for updates...".to_owned()
-            },
-            true,
-        ),
-        TitleBarUpdateState::Available { version } => (
-            if is_zh {
-                format!("发现新版本 {version}，可前往更新页查看详情并安装。") // lang-ok: localized zh UI copy
-            } else {
-                format!("Version {version} is available. Open the updates page to install.")
-            },
-            false,
-        ),
-        TitleBarUpdateState::Downloading { percent } => (
-            if is_zh {
-                format!("正在下载更新（{percent}%）…") // lang-ok: localized zh UI copy
-            } else {
-                format!("Downloading update ({percent}%)...")
-            },
-            true,
-        ),
-        TitleBarUpdateState::ReadyToRestart { version } => (
-            if is_zh {
-                format!("新版本 {version} 已下载就绪，可前往更新页重启安装。") // lang-ok: localized zh UI copy
-            } else {
-                format!("Version {version} is ready to restart and install.")
-            },
-            false,
-        ),
-        TitleBarUpdateState::Error { message } => (
-            if is_zh {
-                format!("检查更新失败：{message}") // lang-ok: localized zh UI copy
-            } else {
-                format!("Update check failed: {message}")
-            },
-            false,
-        ),
+        TitleBarUpdateState::Idle => (cat.update_popover_idle.to_owned(), false),
+        TitleBarUpdateState::Checking => (cat.update_popover_checking.to_owned(), true),
+        TitleBarUpdateState::Available { version } => {
+            (cat.fmt_update_popover_available(version), false)
+        }
+        TitleBarUpdateState::Downloading { percent } => {
+            (cat.fmt_update_popover_downloading(*percent), true)
+        }
+        TitleBarUpdateState::ReadyToRestart { version } => {
+            (cat.fmt_update_popover_ready(version), false)
+        }
+        TitleBarUpdateState::Error { message } => (cat.fmt_update_popover_error(message), false),
     };
     TitleBarUpdatePopoverModel {
-        title: title.to_owned(),
+        title: cat.update_popover_title.to_owned(),
         summary,
-        check_now_label: check_now_label.to_owned(),
-        open_page_label: open_page_label.to_owned(),
+        check_now_label: cat.update_popover_check_now.to_owned(),
+        open_page_label: cat.update_popover_open_page.to_owned(),
         is_busy,
     }
 }
@@ -1335,5 +1294,73 @@ mod tests {
         assert!(update_model.summary.contains("2.3.0"));
         assert!(!update_model.open_page_label.is_empty());
         assert!(!update_model.check_now_label.is_empty());
+    }
+
+    #[test]
+    fn update_popover_model_localizes_all_seven_locales_without_raw_key_leak() {
+        let states = [
+            TitleBarUpdateState::Idle,
+            TitleBarUpdateState::Checking,
+            TitleBarUpdateState::Available {
+                version: "2.4.0".to_owned(),
+            },
+            TitleBarUpdateState::Downloading { percent: 65 },
+            TitleBarUpdateState::ReadyToRestart {
+                version: "2.4.0".to_owned(),
+            },
+            TitleBarUpdateState::Error {
+                message: "timeout".to_owned(),
+            },
+        ];
+
+        for locale in Locale::ALL {
+            for state in &states {
+                let model = build_title_bar_update_popover_model(locale, state);
+                for text in [
+                    model.title.as_str(),
+                    model.summary.as_str(),
+                    model.check_now_label.as_str(),
+                    model.open_page_label.as_str(),
+                ] {
+                    assert!(
+                        !text.trim().is_empty(),
+                        "empty text for {locale:?} {state:?}"
+                    );
+                    for leaked in ["{version}", "{percent}", "{message}", "update_popover_"] {
+                        assert!(
+                            !text.contains(leaked),
+                            "raw key/placeholder `{leaked}` leaked for {locale:?}: {text}"
+                        );
+                    }
+                }
+                match state {
+                    TitleBarUpdateState::Available { version }
+                    | TitleBarUpdateState::ReadyToRestart { version } => {
+                        assert!(model.summary.contains(version));
+                        assert!(!model.is_busy);
+                    }
+                    TitleBarUpdateState::Downloading { percent } => {
+                        assert!(model.summary.contains(&percent.to_string()));
+                        assert!(model.is_busy);
+                    }
+                    TitleBarUpdateState::Error { message } => {
+                        assert!(model.summary.contains(message));
+                        assert!(!model.is_busy);
+                    }
+                    TitleBarUpdateState::Checking => assert!(model.is_busy),
+                    TitleBarUpdateState::Idle => assert!(!model.is_busy),
+                }
+            }
+            if locale != Locale::EnUs {
+                let localized =
+                    build_title_bar_update_popover_model(locale, &TitleBarUpdateState::Idle);
+                let english =
+                    build_title_bar_update_popover_model(Locale::EnUs, &TitleBarUpdateState::Idle);
+                assert_ne!(localized.title, english.title);
+                assert_ne!(localized.summary, english.summary);
+                assert_ne!(localized.check_now_label, english.check_now_label);
+                assert_ne!(localized.open_page_label, english.open_page_label);
+            }
+        }
     }
 }

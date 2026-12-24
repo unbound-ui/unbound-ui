@@ -256,6 +256,16 @@ fn generate_i18n_catalogs(manifest_dir: &Path) {
             "title_bar_actions_labels",
             "i18n_title_bar_actions_labels.rs",
         ),
+        (
+            "ProgressTelemetryCatalog",
+            "progress_telemetry_labels",
+            "i18n_progress_telemetry_labels.rs",
+        ),
+        (
+            "TabActionsFlyoutCatalog",
+            "tab_actions_flyout_labels",
+            "i18n_tab_actions_flyout_labels.rs",
+        ),
     ] {
         CatalogConfig::new(struct_name, locales_root.join(dir_name))
             .locale_type(LocaleType::Builtin)

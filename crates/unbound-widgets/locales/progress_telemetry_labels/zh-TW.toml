@@ -1,0 +1,4 @@
+# ProgressTelemetryCatalog (zh-TW) — managed by unbound-i18n-codegen
+
+items_per_sec_suffix = "項/秒"
+summary_line = "{count} · {rate} · 已用 {elapsed} · 預計剩餘 {eta}"

@@ -172,18 +172,12 @@ impl TabFlyoutSection {
     /// 返回按指定语种本地化的分组展示标题。
     #[must_use]
     pub const fn localized_title(self, locale: crate::Locale) -> &'static str {
-        match locale {
-            crate::Locale::ZhCn => match self {
-                Self::OpenTabs => "打开的标签页",   // lang-ok: localized zh UI copy
-                Self::RecentlyClosed => "最近关闭", // lang-ok: localized zh UI copy
-                Self::OtherWorkspaces => "其他工作区", // lang-ok: localized zh UI copy
-            },
-            crate::Locale::ZhTw => match self {
-                Self::OpenTabs => "開啟的分頁",     // lang-ok: localized zh UI copy
-                Self::RecentlyClosed => "最近關閉", // lang-ok: localized zh UI copy
-                Self::OtherWorkspaces => "其他工作區", // lang-ok: localized zh UI copy
-            },
-            _ => self.title(),
+        let cat =
+            crate::i18n::catalogs::tab_actions_flyout::TabActionsFlyoutCatalog::for_locale(locale);
+        match self {
+            Self::OpenTabs => cat.section_open_tabs,
+            Self::RecentlyClosed => cat.section_recently_closed,
+            Self::OtherWorkspaces => cat.section_other_workspaces,
         }
     }
 
@@ -515,81 +509,39 @@ pub const fn localized_top_action_label(
     hover_preview_suppressed: bool,
     locale: crate::Locale,
 ) -> &'static str {
-    match locale {
-        crate::Locale::ZhCn => match action {
-            TabActionsTopAction::ToggleVerticalTabs => {
-                if vertical_tabs {
-                    "关闭垂直标签页" // lang-ok: localized zh UI copy
-                } else {
-                    "开启垂直标签页" // lang-ok: localized zh UI copy
-                }
+    let cat =
+        crate::i18n::catalogs::tab_actions_flyout::TabActionsFlyoutCatalog::for_locale(locale);
+    match action {
+        TabActionsTopAction::ToggleVerticalTabs => {
+            if vertical_tabs {
+                cat.turn_off_vertical_tabs
+            } else {
+                cat.turn_on_vertical_tabs
             }
-            TabActionsTopAction::ToggleHoverPreview => {
-                if hover_preview_suppressed {
-                    "开启标签页悬停预览" // lang-ok: localized zh UI copy
-                } else {
-                    "关闭标签页悬停预览" // lang-ok: localized zh UI copy
-                }
+        }
+        TabActionsTopAction::ToggleHoverPreview => {
+            if hover_preview_suppressed {
+                cat.turn_on_hover_preview
+            } else {
+                cat.turn_off_hover_preview
             }
-            TabActionsTopAction::OrganizeTabs => "整理标签页", // lang-ok: localized zh UI copy
-            TabActionsTopAction::ManageWorkspaces => "管理工作区", // lang-ok: localized zh UI copy
-        },
-        crate::Locale::ZhTw => match action {
-            TabActionsTopAction::ToggleVerticalTabs => {
-                if vertical_tabs {
-                    "關閉垂直分頁" // lang-ok: localized zh UI copy
-                } else {
-                    "開啟垂直分頁" // lang-ok: localized zh UI copy
-                }
-            }
-            TabActionsTopAction::ToggleHoverPreview => {
-                if hover_preview_suppressed {
-                    "開啟分頁懸停預覽" // lang-ok: localized zh UI copy
-                } else {
-                    "關閉分頁懸停預覽" // lang-ok: localized zh UI copy
-                }
-            }
-            TabActionsTopAction::OrganizeTabs => "整理分頁", // lang-ok: localized zh UI copy
-            TabActionsTopAction::ManageWorkspaces => "管理工作區", // lang-ok: localized zh UI copy
-        },
-        _ => match action {
-            TabActionsTopAction::ToggleVerticalTabs => {
-                if vertical_tabs {
-                    "Turn off vertical tabs"
-                } else {
-                    "Turn on vertical tabs"
-                }
-            }
-            TabActionsTopAction::ToggleHoverPreview => {
-                if hover_preview_suppressed {
-                    "Turn on tab hover preview"
-                } else {
-                    "Turn off tab hover preview"
-                }
-            }
-            TabActionsTopAction::OrganizeTabs => "Organize tabs",
-            TabActionsTopAction::ManageWorkspaces => "Manage workspaces",
-        },
+        }
+        TabActionsTopAction::OrganizeTabs => cat.organize_tabs,
+        TabActionsTopAction::ManageWorkspaces => cat.manage_workspaces,
     }
 }
 
 /// 返回指定语种下搜索框占位文案与空结果文案。
 #[must_use]
 const fn localized_search_placeholder(locale: crate::Locale) -> &'static str {
-    match locale {
-        crate::Locale::ZhCn => "搜索标签页", // lang-ok: localized zh UI copy
-        crate::Locale::ZhTw => "搜尋分頁",   // lang-ok: localized zh UI copy
-        _ => "Search tabs",
-    }
+    crate::i18n::catalogs::tab_actions_flyout::TabActionsFlyoutCatalog::for_locale(locale)
+        .search_placeholder
 }
 
 #[must_use]
 const fn localized_empty_tabs_label(locale: crate::Locale) -> &'static str {
-    match locale {
-        crate::Locale::ZhCn => "无匹配标签页", // lang-ok: localized zh UI copy
-        crate::Locale::ZhTw => "無符合的分頁", // lang-ok: localized zh UI copy
-        _ => "No matching tabs",
-    }
+    crate::i18n::catalogs::tab_actions_flyout::TabActionsFlyoutCatalog::for_locale(locale)
+        .empty_tabs
 }
 
 /// 构造浮层内嵌 `SearchBox` 的标准描述符（`InlineFilter` 模式 + 拼音/双拼支持）。
@@ -2685,5 +2637,71 @@ mod tests {
         );
         assert_eq!(localized_search_placeholder(Locale::ZhCn), "搜索标签页"); // lang-ok: localized zh UI copy
         assert_eq!(localized_empty_tabs_label(Locale::ZhCn), "无匹配标签页"); // lang-ok: localized zh UI copy
+    }
+
+    #[test]
+    fn tab_actions_flyout_localizes_all_seven_locales_without_raw_key_leak() {
+        use crate::Locale;
+
+        assert_eq!(Locale::ALL.len(), 7);
+        for locale in Locale::ALL {
+            let texts = [
+                TabFlyoutSection::OpenTabs.localized_title(locale),
+                TabFlyoutSection::RecentlyClosed.localized_title(locale),
+                TabFlyoutSection::OtherWorkspaces.localized_title(locale),
+                localized_top_action_label(
+                    TabActionsTopAction::ToggleVerticalTabs,
+                    false,
+                    false,
+                    locale,
+                ),
+                localized_top_action_label(
+                    TabActionsTopAction::ToggleVerticalTabs,
+                    true,
+                    false,
+                    locale,
+                ),
+                localized_top_action_label(
+                    TabActionsTopAction::ToggleHoverPreview,
+                    false,
+                    false,
+                    locale,
+                ),
+                localized_top_action_label(
+                    TabActionsTopAction::ToggleHoverPreview,
+                    false,
+                    true,
+                    locale,
+                ),
+                localized_top_action_label(TabActionsTopAction::OrganizeTabs, false, false, locale),
+                localized_top_action_label(
+                    TabActionsTopAction::ManageWorkspaces,
+                    false,
+                    false,
+                    locale,
+                ),
+                localized_search_placeholder(locale),
+                localized_empty_tabs_label(locale),
+            ];
+            for text in texts {
+                assert!(!text.trim().is_empty(), "empty text for {locale:?}");
+                assert!(
+                    !text.contains("section_") && !text.contains("turn_") && !text.contains('{'),
+                    "raw key/placeholder leaked for {locale:?}: {text}"
+                );
+            }
+            if locale != Locale::EnUs {
+                assert_ne!(
+                    TabFlyoutSection::OpenTabs.localized_title(locale),
+                    TabFlyoutSection::OpenTabs.localized_title(Locale::EnUs),
+                    "expected localized open_tabs for {locale:?}"
+                );
+                assert_ne!(
+                    localized_search_placeholder(locale),
+                    localized_search_placeholder(Locale::EnUs),
+                    "expected localized search_placeholder for {locale:?}"
+                );
+            }
+        }
     }
 }

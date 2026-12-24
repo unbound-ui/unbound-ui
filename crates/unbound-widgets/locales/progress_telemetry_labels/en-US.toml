@@ -1,0 +1,4 @@
+# ProgressTelemetryCatalog (en-US) — managed by unbound-i18n-codegen
+
+items_per_sec_suffix = "/s"
+summary_line = "{count} · {rate} · Elapsed {elapsed} · ETA {eta}"

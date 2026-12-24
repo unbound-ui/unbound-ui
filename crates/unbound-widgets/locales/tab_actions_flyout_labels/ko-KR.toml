@@ -1,0 +1,13 @@
+# TabActionsFlyoutCatalog (ko-KR) — managed by unbound-i18n-codegen
+
+section_open_tabs = "열린 탭"
+section_recently_closed = "최근에 닫은 탭"
+section_other_workspaces = "다른 작업 영역"
+turn_off_vertical_tabs = "세로 탭 끄기"
+turn_on_vertical_tabs = "세로 탭 켜기"
+turn_on_hover_preview = "탭 마우스 오버 미리보기 켜기"
+turn_off_hover_preview = "탭 마우스 오버 미리보기 끄기"
+organize_tabs = "탭 정리"
+manage_workspaces = "작업 영역 관리"
+search_placeholder = "탭 검색"
+empty_tabs = "일치하는 탭 없음"
