@@ -1115,16 +1115,11 @@ impl Palette {
     ///
     #[must_use]
     pub fn from_srgb8(kind: ThemeKind, colors: &[(Token, [u8; 4])]) -> Self {
-        let mapped: Vec<(Token, Color)> = colors
-            .iter()
-            .map(|(token, rgba)| {
-                (
-                    *token,
-                    Color::from_srgb8(rgba[0], rgba[1], rgba[2], rgba[3]),
-                )
-            })
-            .collect();
-        Self::new(kind, &mapped)
+        let mut entries = vec![Color::TRANSPARENT; MAX_TOKENS];
+        for (token, rgba) in colors {
+            entries[token.index()] = Color::from_srgb8(rgba[0], rgba[1], rgba[2], rgba[3]);
+        }
+        Self { kind, entries }
     }
 }
 
@@ -1223,6 +1218,16 @@ impl ThemeSet {
     /// `ThemeSet::for_product(ProductPreset::Standard, ..)`，不要再把它当作默认。
     #[must_use]
     pub fn standard() -> Self {
+        Self::standard_ref().clone()
+    }
+
+    /// 返回进程级缓存的只读标准（Material）主题集，避免重复构建与拷贝三张调色板。
+    pub(crate) fn standard_ref() -> &'static Self {
+        static STANDARD: std::sync::OnceLock<ThemeSet> = std::sync::OnceLock::new();
+        STANDARD.get_or_init(Self::build_standard)
+    }
+
+    fn build_standard() -> Self {
         let light = Palette::new(
             ThemeKind::Light,
             &[
@@ -2169,6 +2174,32 @@ impl ThemeLut {
         Self { entries, bytes }
     }
 
+    /// 原地重写 4 KiB RGBA16F 查找表与字节流（确保 `Token::NONE` 恒定透明，零堆分配）。
+    pub(crate) fn update_from_colors(&mut self, colors: &[Color; MAX_TOKENS]) {
+        if self.entries.len() != MAX_TOKENS {
+            self.entries.resize(MAX_TOKENS, [0; 4]);
+        }
+        if self.bytes.len() != LUT_BYTES {
+            self.bytes.resize(LUT_BYTES, 0);
+        }
+        for (idx, color) in colors.iter().enumerate() {
+            let c = if idx == Token::NONE.index() {
+                Color::TRANSPARENT
+            } else {
+                *color
+            };
+            let packed = c.to_rgba16f();
+            self.entries[idx] = packed;
+            let base = idx * 8;
+            for (ch_idx, ch) in packed.iter().enumerate() {
+                let le = ch.to_le_bytes();
+                let off = base + ch_idx * 2;
+                self.bytes[off] = le[0];
+                self.bytes[off + 1] = le[1];
+            }
+        }
+    }
+
     /// 原始 RGBA16F 表项切片。
     #[must_use]
     pub fn entries(&self) -> &[[u16; 4]] {
@@ -2420,6 +2451,9 @@ impl AcrylicRecipe {
         }
         let is_light = matches!(kind, ThemeKind::Light);
         let to_srgb = |c: f32| -> f32 {
+            if !c.is_finite() {
+                return 0.0;
+            }
             let clamped = c.clamp(0.0, 1.0);
             if clamped <= 0.003_130_8 {
                 clamped * 12.92
@@ -3330,5 +3364,56 @@ mod tests {
         );
         let resolved_set = with_hc.resolve_theme_set(builtin_hc);
         assert_eq!(resolved_set.palette(ThemeKind::HighContrast), &custom_hc);
+    }
+
+    #[test]
+    fn acrylic_recipe_sanitizes_non_finite_tint_channels() {
+        let dirty = Color::new(f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::NAN);
+        for kind in [ThemeKind::Light, ThemeKind::Dark] {
+            for preset in [AcrylicPreset::Transient, AcrylicPreset::Pane] {
+                let recipe = AcrylicRecipe::resolve(kind, preset, dirty, true)
+                    .expect("non-solid translucent recipe should resolve");
+                for ch in recipe.tint_color {
+                    assert!(
+                        ch.is_finite() && (0.0..=1.0).contains(&ch),
+                        "acrylic tint_color must stay finite and in [0, 1], got {ch}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn palette_from_srgb8_matches_palette_new_and_lut_updates_in_place() {
+        let pairs = [
+            (Token::SURFACE, [32, 32, 32, 255]),
+            (Token::PRIMARY, [0, 103, 192, 255]),
+            (Token::ON_SURFACE, [255, 255, 255, 255]),
+        ];
+        let pal_fast = Palette::from_srgb8(ThemeKind::Dark, &pairs);
+        let mapped: Vec<(Token, Color)> = pairs
+            .iter()
+            .map(|(t, rgba)| (*t, Color::from_srgb8(rgba[0], rgba[1], rgba[2], rgba[3])))
+            .collect();
+        let pal_ref = Palette::new(ThemeKind::Dark, &mapped);
+        assert_eq!(pal_fast, pal_ref);
+
+        let mut lut = ThemeLut::from_palette(&Palette::new(ThemeKind::Light, &[]));
+        let bytes_ptr_before = lut.bytes().as_ptr();
+        let mut arr = [Color::TRANSPARENT; MAX_TOKENS];
+        arr.copy_from_slice(pal_fast.entries());
+        // 即使槽位 0 传入非透明色，update_from_colors 也必须强制保持 Token::NONE 透明。
+        arr[Token::NONE.index()] = Color::WHITE;
+        lut.update_from_colors(&arr);
+
+        assert_eq!(
+            lut.bytes().as_ptr(),
+            bytes_ptr_before,
+            "update_from_colors must reuse LUT buffer without reallocation"
+        );
+        let expected = ThemeLut::from_palette(&pal_fast);
+        assert_eq!(lut.entries(), expected.entries());
+        assert_eq!(lut.bytes(), expected.bytes());
+        assert_eq!(lut.color(Token::NONE), Color::TRANSPARENT);
     }
 }

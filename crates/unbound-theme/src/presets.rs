@@ -136,7 +136,7 @@ impl ThemeSet {
     /// 根据宿主产品预设与 OKLCH 品牌强调色生成完整 3 主题（Light / Dark / HighContrast）调色板集合。
     #[must_use]
     pub fn for_product(preset: ProductPreset, accent: AccentBrand) -> Self {
-        let base = Self::standard();
+        let standard = Self::standard_ref();
         // Win11、AssetManager 与 RenderWorkbench 统一以 Win11 Fluent 2 调色板与强调色阶梯为底
         // （Mica 透底 + 5% 白薄纱卡片 + 6% 白薄纱控件 + 暗色高明度强调色配深色前景），
         // 仅显式选择 Standard 时沿用 Material 底板。
@@ -144,67 +144,56 @@ impl ThemeSet {
             preset,
             ProductPreset::Win11 | ProductPreset::AssetManager | ProductPreset::RenderWorkbench
         );
-        let (seed_light, seed_dark) = if uses_win11_base {
-            (crate::win11::light(), crate::win11::dark())
+        let mut light_palette = if uses_win11_base {
+            crate::win11::light_ref().clone()
         } else {
-            (
-                base.palette(ThemeKind::Light).clone(),
-                base.palette(ThemeKind::Dark).clone(),
-            )
+            standard.palette(ThemeKind::Light).clone()
         };
-
-        let mut light_entries: Vec<(Token, Color)> = crate::TOKENS
-            .iter()
-            .map(|&t| (t, seed_light.color(t)))
-            .collect();
-        let mut dark_entries: Vec<(Token, Color)> = crate::TOKENS
-            .iter()
-            .map(|&t| (t, seed_dark.color(t)))
-            .collect();
-
-        let set_tok = |list: &mut Vec<(Token, Color)>, tok: Token, col: Color| {
-            if let Some(slot) = list.iter_mut().find(|(t, _)| *t == tok) {
-                slot.1 = col;
-            }
-        };
-
-        let (lp, lh, lpr, lsoft, lon) = if uses_win11_base {
-            crate::win11::accent_ramp(accent, false)
+        let mut dark_palette = if uses_win11_base {
+            crate::win11::dark_ref().clone()
         } else {
-            let (p, h, pr, soft) = accent.light_ramp();
-            (p, h, pr, soft, Color::WHITE)
-        };
-        let (dp, dh, dpr, dsoft, don) = if uses_win11_base {
-            crate::win11::accent_ramp(accent, true)
-        } else {
-            let (p, h, pr, soft) = accent.dark_ramp();
-            (p, h, pr, soft, Color::WHITE)
+            standard.palette(ThemeKind::Dark).clone()
         };
 
         // Win11 体系默认蓝就是 WinUI 自己的强调色阶梯：种子调色板里已是
         // `#005FB8`（浅）/ `#60CDFF`（深），再套 OKLCH 近似反而会让
         // 复选框、开关与滑块偏离原生像素。仅品牌色才需要重算强调色。
         let native_accent = uses_win11_base && accent == crate::AccentBrand::Blue;
-        for (entries, (p, h, pr, soft, on)) in [
-            (&mut light_entries, (lp, lh, lpr, lsoft, lon)),
-            (&mut dark_entries, (dp, dh, dpr, dsoft, don)),
-        ] {
-            if native_accent {
-                continue;
-            }
-            set_tok(entries, Token::PRIMARY, p);
-            set_tok(entries, Token::PRIMARY_HOVER, h);
-            set_tok(entries, Token::PRIMARY_PRESSED, pr);
-            set_tok(entries, Token::PRIMARY_SOFT, soft);
-            set_tok(entries, Token::SELECTION, p.with_alpha(0.22));
-            set_tok(entries, Token::INDETERMINATE_FILL, p);
-            set_tok(entries, Token::PREEDIT_UNDERLINE, p);
-            set_tok(entries, Token::ICON_ACCENT, p);
-            set_tok(entries, Token::ICON_ACCENT_SOFT, p.with_alpha(0.26));
-            if uses_win11_base {
-                set_tok(entries, Token::ON_PRIMARY, on);
+        if !native_accent {
+            let (lp, lh, lpr, lsoft, lon) = if uses_win11_base {
+                crate::win11::accent_ramp(accent, false)
+            } else {
+                let (p, h, pr, soft) = accent.light_ramp();
+                (p, h, pr, soft, Color::WHITE)
+            };
+            let (dp, dh, dpr, dsoft, don) = if uses_win11_base {
+                crate::win11::accent_ramp(accent, true)
+            } else {
+                let (p, h, pr, soft) = accent.dark_ramp();
+                (p, h, pr, soft, Color::WHITE)
+            };
+            for (palette, (p, h, pr, soft, on)) in [
+                (&mut light_palette, (lp, lh, lpr, lsoft, lon)),
+                (&mut dark_palette, (dp, dh, dpr, dsoft, don)),
+            ] {
+                palette.set_color(Token::PRIMARY, p);
+                palette.set_color(Token::PRIMARY_HOVER, h);
+                palette.set_color(Token::PRIMARY_PRESSED, pr);
+                palette.set_color(Token::PRIMARY_SOFT, soft);
+                palette.set_color(Token::SELECTION, p.with_alpha(0.22));
+                palette.set_color(Token::INDETERMINATE_FILL, p);
+                palette.set_color(Token::PREEDIT_UNDERLINE, p);
+                palette.set_color(Token::ICON_ACCENT, p);
+                palette.set_color(Token::ICON_ACCENT_SOFT, p.with_alpha(0.26));
+                if uses_win11_base {
+                    palette.set_color(Token::ON_PRIMARY, on);
+                }
             }
         }
+
+        // 高对比主题也要有品牌色板：高对比抹掉一切半透明，
+        // 若色板留空，「颜色网格」控件在高对比下会画出十个空格子。
+        let mut high_contrast_palette = standard.palette(ThemeKind::HighContrast).clone();
 
         // 10 套品牌色板：每格填入对应品牌的主强调色，供「颜色网格」逐格上色。
         for (idx, brand) in crate::AccentBrand::ALL.iter().enumerate() {
@@ -218,23 +207,10 @@ impl ThemeSet {
             } else {
                 brand.dark_ramp().0
             };
-            set_tok(&mut light_entries, Token::accent_swatch(idx), light);
-            set_tok(&mut dark_entries, Token::accent_swatch(idx), dark);
-        }
-
-        // 高对比主题也要有品牌色板：高对比抹掉一切半透明，
-        // 若色板留空，「颜色网格」控件在高对比下会画出十个空格子。
-        let mut high_contrast_entries: Vec<(Token, Color)> = crate::TOKENS
-            .iter()
-            .map(|&t| (t, base.palette(ThemeKind::HighContrast).color(t)))
-            .collect();
-        for (idx, brand) in crate::AccentBrand::ALL.iter().enumerate() {
-            let ramp = if uses_win11_base {
-                crate::win11::accent_ramp(*brand, false).0
-            } else {
-                brand.light_ramp().0
-            };
-            set_tok(&mut high_contrast_entries, Token::accent_swatch(idx), ramp);
+            let swatch = Token::accent_swatch(idx);
+            light_palette.set_color(swatch, light);
+            dark_palette.set_color(swatch, dark);
+            high_contrast_palette.set_color(swatch, light);
         }
 
         // Win11 底板已提供完整的 Mica 透底（`HEADER_BG` / `NAV_BG` 透明）、
@@ -244,84 +220,53 @@ impl ThemeSet {
             ProductPreset::Win11 | ProductPreset::Standard => {}
             ProductPreset::AssetManager => {
                 // 资产管理场景保留纯中性暗房画布背板，消除偏色对贴图/材质审视的干扰。
-                set_tok(
-                    &mut dark_entries,
-                    Token::SURFACE_SUNKEN,
-                    Color::from_srgb8(18, 18, 20, 255),
-                );
-                set_tok(
-                    &mut dark_entries,
-                    Token::CANVAS_BACKDROP,
-                    Color::from_srgb8(15, 15, 17, 255),
-                );
+                dark_palette.set_color(Token::SURFACE_SUNKEN, Color::from_srgb8(18, 18, 20, 255));
+                dark_palette.set_color(Token::CANVAS_BACKDROP, Color::from_srgb8(15, 15, 17, 255));
             }
             ProductPreset::RenderWorkbench => {
                 // 渲染工作台保留深邃冷灰画布背板与下沉区，同时完整继承 Win11 三层薄纱壳层。
-                set_tok(
-                    &mut dark_entries,
-                    Token::SURFACE_SUNKEN,
-                    Color::from_srgb8(18, 19, 23, 255),
-                );
-                set_tok(
-                    &mut dark_entries,
-                    Token::CANVAS_BACKDROP,
-                    Color::from_srgb8(16, 17, 21, 255),
-                );
+                dark_palette.set_color(Token::SURFACE_SUNKEN, Color::from_srgb8(18, 19, 23, 255));
+                dark_palette.set_color(Token::CANVAS_BACKDROP, Color::from_srgb8(16, 17, 21, 255));
             }
         }
 
-        Self::from_palettes(
-            Palette::new(ThemeKind::Light, &light_entries),
-            Palette::new(ThemeKind::Dark, &dark_entries),
-            Palette::new(ThemeKind::HighContrast, &high_contrast_entries),
-        )
+        Self::from_palettes(light_palette, dark_palette, high_contrast_palette)
     }
 
-    fn apply_accent_ramp_to_palette(
-        palette: &Palette,
+    fn apply_accent_ramp_in_place(
+        palette: &mut Palette,
         ramp: (Color, Color, Color, Color, Color),
-    ) -> Palette {
-        let mut entries: Vec<(Token, Color)> = crate::TOKENS
-            .iter()
-            .map(|&t| (t, palette.color(t)))
-            .collect();
-        let set_tok = |list: &mut Vec<(Token, Color)>, tok: Token, col: Color| {
-            if let Some(slot) = list.iter_mut().find(|(t, _)| *t == tok) {
-                slot.1 = col;
-            }
-        };
+    ) {
         let (p, h, pr, soft, on) = ramp;
-        set_tok(&mut entries, Token::PRIMARY, p);
-        set_tok(&mut entries, Token::ON_PRIMARY, on);
-        set_tok(&mut entries, Token::PRIMARY_HOVER, h);
-        set_tok(&mut entries, Token::PRIMARY_PRESSED, pr);
-        set_tok(&mut entries, Token::PRIMARY_SOFT, soft);
-        set_tok(&mut entries, Token::ACCENT, p);
-        set_tok(&mut entries, Token::ON_ACCENT, on);
-        set_tok(&mut entries, Token::ACCENT_SOFT, soft);
-        set_tok(&mut entries, Token::SELECTION, p.with_alpha(0.22));
-        set_tok(&mut entries, Token::INDETERMINATE_FILL, p);
-        set_tok(&mut entries, Token::PREEDIT_UNDERLINE, p);
-        set_tok(&mut entries, Token::ICON_ACCENT, p);
-        set_tok(&mut entries, Token::ICON_ACCENT_SOFT, p.with_alpha(0.26));
-        Palette::new(palette.kind(), &entries)
+        palette.set_color(Token::PRIMARY, p);
+        palette.set_color(Token::ON_PRIMARY, on);
+        palette.set_color(Token::PRIMARY_HOVER, h);
+        palette.set_color(Token::PRIMARY_PRESSED, pr);
+        palette.set_color(Token::PRIMARY_SOFT, soft);
+        palette.set_color(Token::ACCENT, p);
+        palette.set_color(Token::ON_ACCENT, on);
+        palette.set_color(Token::ACCENT_SOFT, soft);
+        palette.set_color(Token::SELECTION, p.with_alpha(0.22));
+        palette.set_color(Token::INDETERMINATE_FILL, p);
+        palette.set_color(Token::PREEDIT_UNDERLINE, p);
+        palette.set_color(Token::ICON_ACCENT, p);
+        palette.set_color(Token::ICON_ACCENT_SOFT, p.with_alpha(0.26));
     }
 
     /// 在当前主题集上注入操作系统主题强调色，透传至聚焦下划线、主强调与选中指示相关令牌。
     ///
     /// 高对比度调色板保持原样，不破坏无障碍对比度约定。
     #[must_use]
-    pub fn with_system_accent(self, accent_color: Color) -> Self {
-        let light = Self::apply_accent_ramp_to_palette(
-            self.palette(ThemeKind::Light),
+    pub fn with_system_accent(mut self, accent_color: Color) -> Self {
+        Self::apply_accent_ramp_in_place(
+            &mut self.light,
             crate::win11::accent_ramp_from_color(accent_color, false),
         );
-        let dark = Self::apply_accent_ramp_to_palette(
-            self.palette(ThemeKind::Dark),
+        Self::apply_accent_ramp_in_place(
+            &mut self.dark,
             crate::win11::accent_ramp_from_color(accent_color, true),
         );
-        let high_contrast = self.palette(ThemeKind::HighContrast).clone();
-        Self::from_palettes(light, dark, high_contrast)
+        self
     }
 
     /// 使用 Windows 11 原生 `AccentPalette` 主槽位（深色 `Light2`、浅色 `Dark1`）并按 WinUI 3
@@ -329,19 +274,18 @@ impl ThemeSet {
     /// 高对比度调色板保持原样。
     #[must_use]
     pub fn with_win11_accent_palette(
-        self,
+        mut self,
         accent_palette: crate::win11::Win11AccentPalette,
     ) -> Self {
-        let light = Self::apply_accent_ramp_to_palette(
-            self.palette(ThemeKind::Light),
+        Self::apply_accent_ramp_in_place(
+            &mut self.light,
             crate::win11::accent_ramp_from_palette(accent_palette, false),
         );
-        let dark = Self::apply_accent_ramp_to_palette(
-            self.palette(ThemeKind::Dark),
+        Self::apply_accent_ramp_in_place(
+            &mut self.dark,
             crate::win11::accent_ramp_from_palette(accent_palette, true),
         );
-        let high_contrast = self.palette(ThemeKind::HighContrast).clone();
-        Self::from_palettes(light, dark, high_contrast)
+        self
     }
 
     /// 根据宿主产品预设、品牌强调色与可选系统强调色生成完整 3 主题调色板集合。

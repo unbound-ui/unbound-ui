@@ -142,6 +142,16 @@ fn light_base_veil(alpha: u8) -> u8 {
 /// 悬停态统一为「白色 N%」的薄纱，叠在云母背板上得到 Win11 的层叠灰阶。
 #[must_use]
 pub fn dark() -> Palette {
+    dark_ref().clone()
+}
+
+/// 返回进程级缓存的 Win11 深色基础调色板，避免重复计算薄纱换算与堆分配。
+pub(crate) fn dark_ref() -> &'static Palette {
+    static DARK: std::sync::OnceLock<Palette> = std::sync::OnceLock::new();
+    DARK.get_or_init(build_dark)
+}
+
+fn build_dark() -> Palette {
     let mut entries: Vec<(Token, Color)> = vec![
         // ---- 表面与文本 -------------------------------------------------
         (Token::SURFACE, c(32, 32, 32, 255)),
@@ -370,6 +380,16 @@ pub fn dark() -> Palette {
 /// `CardBackgroundFillColorDefault`），描边为 6% 黑色。
 #[must_use]
 pub fn light() -> Palette {
+    light_ref().clone()
+}
+
+/// 返回进程级缓存的 Win11 浅色基础调色板，避免重复计算薄纱换算与堆分配。
+pub(crate) fn light_ref() -> &'static Palette {
+    static LIGHT: std::sync::OnceLock<Palette> = std::sync::OnceLock::new();
+    LIGHT.get_or_init(build_light)
+}
+
+fn build_light() -> Palette {
     let mut entries: Vec<(Token, Color)> = vec![
         (Token::SURFACE, c(243, 243, 243, 255)),
         (Token::SURFACE_RAISED, c(255, 255, 255, 255)),
@@ -648,9 +668,26 @@ pub struct Win11AccentPalette {
     pub dark3: Color,
 }
 
+/// 清理非有限通道或越界 alpha；对合法有限颜色保持按位不变。
+#[inline]
+fn sanitize_palette_color(color: Color) -> Color {
+    let r = if color.r.is_finite() { color.r } else { 0.0 };
+    let g = if color.g.is_finite() { color.g } else { 0.0 };
+    let b = if color.b.is_finite() { color.b } else { 0.0 };
+    let a = if color.a.is_finite() {
+        color.a.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    Color::new(r, g, b, a)
+}
+
 /// 将线性颜色与基准画布色在 sRGB 空间按 `fg_weight` 混合（对齐 WinUI 3 `AccentFillColorSecondary/Tertiary` 90%/80% 规则）。
 fn mix_srgb_with_backdrop(fg: Color, backdrop_srgb: f32, fg_weight: f32) -> Color {
     let to_srgb = |v: f32| {
+        if !v.is_finite() {
+            return 0.0;
+        }
         let v = v.clamp(0.0, 1.0);
         if v <= 0.003_130_8 {
             v * 12.92
@@ -658,15 +695,30 @@ fn mix_srgb_with_backdrop(fg: Color, backdrop_srgb: f32, fg_weight: f32) -> Colo
             1.055 * v.powf(1.0 / 2.4) - 0.055
         }
     };
-    let bg_weight = 1.0 - fg_weight;
-    let r = (to_srgb(fg.r) * fg_weight + backdrop_srgb * bg_weight).clamp(0.0, 1.0);
-    let g = (to_srgb(fg.g) * fg_weight + backdrop_srgb * bg_weight).clamp(0.0, 1.0);
-    let b = (to_srgb(fg.b) * fg_weight + backdrop_srgb * bg_weight).clamp(0.0, 1.0);
+    let fg_w = if fg_weight.is_finite() {
+        fg_weight.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let bg_srgb = if backdrop_srgb.is_finite() {
+        backdrop_srgb.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let bg_weight = 1.0 - fg_w;
+    let r = (to_srgb(fg.r) * fg_w + bg_srgb * bg_weight).clamp(0.0, 1.0);
+    let g = (to_srgb(fg.g) * fg_w + bg_srgb * bg_weight).clamp(0.0, 1.0);
+    let b = (to_srgb(fg.b) * fg_w + bg_srgb * bg_weight).clamp(0.0, 1.0);
+    let alpha = if fg.a.is_finite() {
+        fg.a.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
     Color::new(
         unbound_math::color::srgb_to_linear(r),
         unbound_math::color::srgb_to_linear(g),
         unbound_math::color::srgb_to_linear(b),
-        fg.a,
+        alpha,
     )
 }
 
@@ -693,7 +745,7 @@ pub fn accent_ramp_from_palette(
     };
 
     if dark_mode {
-        let primary = palette.light2;
+        let primary = sanitize_palette_color(palette.light2);
         let hover = mix_srgb_with_backdrop(primary, 32.0 / 255.0, 0.90);
         let pressed = mix_srgb_with_backdrop(primary, 32.0 / 255.0, 0.80);
         let soft = Oklch::new(0.30, (raw_chroma * 0.45).min(0.08), hue, 1.0).to_linear();
@@ -704,7 +756,7 @@ pub fn accent_ramp_from_palette(
         };
         (primary, hover, pressed, soft, on_primary)
     } else {
-        let primary = palette.dark1;
+        let primary = sanitize_palette_color(palette.dark1);
         let hover = mix_srgb_with_backdrop(primary, 243.0 / 255.0, 0.90);
         let pressed = mix_srgb_with_backdrop(primary, 243.0 / 255.0, 0.80);
         let soft = Oklch::new(0.94, (raw_chroma * 0.18).min(0.05), hue, 1.0).to_linear();
@@ -1327,5 +1379,37 @@ mod tests {
             light_op.color(Token::SKELETON_SHIMMER).luminance()
                 > light_op.color(Token::SKELETON_BASE).luminance()
         );
+    }
+
+    #[test]
+    fn accent_ramps_sanitize_nan_inf_and_out_of_bounds_alpha() {
+        let dirty = Color::new(f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 2.5);
+        let dirty_neg_alpha = Color::new(0.2, 0.4, 0.8, -0.75);
+        let dirty_pal = Win11AccentPalette {
+            base: dirty,
+            light1: dirty,
+            light2: dirty,
+            light3: dirty,
+            dark1: dirty_neg_alpha,
+            dark2: dirty_neg_alpha,
+            dark3: dirty_neg_alpha,
+        };
+        for dark_mode in [false, true] {
+            let ramp_pal = accent_ramp_from_palette(dirty_pal, dark_mode);
+            let ramp_col = accent_ramp_from_color(dirty, dark_mode);
+            for col in [
+                ramp_pal.0, ramp_pal.1, ramp_pal.2, ramp_pal.3, ramp_pal.4, ramp_col.0, ramp_col.1,
+                ramp_col.2, ramp_col.3, ramp_col.4,
+            ] {
+                assert!(
+                    col.r.is_finite()
+                        && col.g.is_finite()
+                        && col.b.is_finite()
+                        && col.a.is_finite()
+                        && (0.0..=1.0).contains(&col.a),
+                    "derived accent color must be finite with alpha in [0, 1], got {col:?}"
+                );
+            }
+        }
     }
 }
