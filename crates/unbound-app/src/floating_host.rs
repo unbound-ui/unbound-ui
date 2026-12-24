@@ -174,8 +174,13 @@ impl FloatingHost {
             generation: next_generation,
             last_snap_anchor: None,
         };
-        self.entries.insert(id, state);
-        self.entries.get(&id).expect("刚插入的浮窗状态条目必然存在")
+        match self.entries.entry(id) {
+            std::collections::hash_map::Entry::Occupied(mut occ) => {
+                occ.insert(state);
+                occ.into_mut()
+            }
+            std::collections::hash_map::Entry::Vacant(vac) => vac.insert(state),
+        }
     }
 
     /// 注销并移除指定浮窗的状态记录。
@@ -348,7 +353,11 @@ impl FloatingHost {
             });
         let existing_token = self.drag_proxy.as_ref().and_then(|p| p.launch_token);
         let spawn_pending = existing_window.is_none();
-        self.drag_proxy = Some(DragProxyGhostState {
+        if let Some(win_id) = existing_window {
+            let _ = self.set_outer_rect(win_id, initial_rect);
+            let _ = self.set_visible(win_id, visible);
+        }
+        self.drag_proxy.insert(DragProxyGhostState {
             window_id: existing_window,
             source_window,
             title: title.into(),
@@ -357,14 +366,7 @@ impl FloatingHost {
             spawn_pending,
             purpose,
             launch_token: launch_token.or(existing_token),
-        });
-        if let Some(win_id) = existing_window {
-            let _ = self.set_outer_rect(win_id, initial_rect);
-            let _ = self.set_visible(win_id, visible);
-        }
-        self.drag_proxy
-            .as_ref()
-            .expect("drag proxy state was just inserted")
+        })
     }
 
     /// 按幽灵窗用途筛选所有已注册窗口 ID，实现多类幽灵窗物理隔离查询。

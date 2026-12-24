@@ -99,7 +99,15 @@ mod imp {
                     ensure_private_dir(parent)?;
                 }
             }
-            if fs::symlink_metadata(&path).is_ok() {
+            if let Ok(meta) = fs::symlink_metadata(&path) {
+                use std::os::unix::fs::FileTypeExt;
+                let ft = meta.file_type();
+                if ft.is_symlink() || !ft.is_socket() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("refusing to replace non-socket path: {endpoint}"),
+                    ));
+                }
                 if UnixStream::connect(&path).is_ok() {
                     return Err(io::Error::new(
                         io::ErrorKind::AddrInUse,
@@ -176,8 +184,15 @@ mod imp {
     }
 
     pub(super) fn cleanup_stale_ipc_endpoint(endpoint: &str) {
-        if !endpoint.trim().is_empty() {
-            let _ = fs::remove_file(endpoint);
+        if endpoint.trim().is_empty() {
+            return;
+        }
+        use std::os::unix::fs::FileTypeExt;
+        if let Ok(meta) = fs::symlink_metadata(endpoint) {
+            let ft = meta.file_type();
+            if !ft.is_symlink() && ft.is_socket() {
+                let _ = fs::remove_file(endpoint);
+            }
         }
     }
 }
@@ -830,5 +845,35 @@ mod windows_tests {
         shutdown.store(true, Ordering::Relaxed);
         listener.wake_for_shutdown();
         server.join().expect("join server thread");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_and_bind_refuse_non_socket_files_and_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = std::env::temp_dir().join(format!("unbound-ipc-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let regular = dir.join("regular.txt");
+        std::fs::write(&regular, b"preserve").expect("write regular");
+        let link = dir.join("link.sock");
+        symlink(&regular, &link).expect("create symlink");
+
+        let reg_str = regular.to_string_lossy().to_string();
+        let link_str = link.to_string_lossy().to_string();
+        cleanup_stale_ipc_endpoint(&reg_str);
+        cleanup_stale_ipc_endpoint(&link_str);
+        assert!(regular.exists());
+        assert!(std::fs::symlink_metadata(&link).is_ok());
+
+        assert!(IpcListener::bind(&reg_str).is_err());
+        assert!(IpcListener::bind(&link_str).is_err());
+        assert_eq!(
+            std::fs::read(&regular).expect("regular intact"),
+            b"preserve"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

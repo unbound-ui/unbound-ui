@@ -1575,14 +1575,34 @@ pub fn validate_safe_export_filename(file_name: &str) -> Result<(), RenderCaptur
     }
 }
 
+static CAPTURE_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn reject_symlink_path(path: &Path) -> Result<(), RenderCaptureError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(RenderCaptureError::Io {
+            detail: format!(
+                "refusing to follow symlink capture path: {}",
+                path.display()
+            ),
+        }),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(RenderCaptureError::Io {
+            detail: format!("failed to inspect capture path: {err}"),
+        }),
+    }
+}
+
 /// 确保私有目录存在，并在 Unix 平台强制设置权限 `0700`。
 ///
 /// # Errors
 /// 创建目录或修改权限失败时返回 [`RenderCaptureError::Io`]。
 pub fn ensure_private_dir(dir: &Path) -> Result<(), RenderCaptureError> {
+    reject_symlink_path(dir)?;
     std::fs::create_dir_all(dir).map_err(|err| RenderCaptureError::Io {
         detail: format!("failed to create private capture dir: {err}"),
     })?;
+    reject_symlink_path(dir)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1595,22 +1615,54 @@ pub fn ensure_private_dir(dir: &Path) -> Result<(), RenderCaptureError> {
     Ok(())
 }
 
-/// 以用户私有权限写入导出文件（Unix 平台强制 `0600`）。
+/// 以用户私有权限原子写入导出文件（Unix 平台强制 `0600`，拒绝符号链接目标）。
 ///
 /// # Errors
 /// 写入文件或修改权限失败时返回 [`RenderCaptureError::Io`]。
 pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), RenderCaptureError> {
-    std::fs::write(path, bytes).map_err(|err| RenderCaptureError::Io {
-        detail: format!("failed to write private capture file: {err}"),
-    })?;
+    reject_symlink_path(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let seq = CAPTURE_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".tmp-capture-{}-{seq}", std::process::id()));
+    {
+        use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp_path).map_err(|err| RenderCaptureError::Io {
+            detail: format!("failed to create private capture temp file: {err}"),
+        })?;
+        if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(RenderCaptureError::Io {
+                detail: format!("failed to write private capture file: {err}"),
+            });
+        }
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|err| {
-            RenderCaptureError::Io {
+        if let Err(err) =
+            std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600))
+        {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(RenderCaptureError::Io {
                 detail: format!("failed to chmod 0600 on private capture file: {err}"),
-            }
-        })?;
+            });
+        }
+    }
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(RenderCaptureError::Io {
+            detail: format!("failed to commit private capture file: {err}"),
+        });
     }
     Ok(())
 }
@@ -2389,5 +2441,30 @@ mod tests {
         let adjusted = super::adjust_host_capture_camera(cam, (1200, 1080), [360.0, 0.0]);
         assert!((adjusted.local[0] - 660.0).abs() < 1e-3);
         assert!((adjusted.local[1] - 270.0).abs() < 1e-3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_private_file_and_ensure_private_dir_reject_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir =
+            std::env::temp_dir().join(format!("unbound-capture-symlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let victim = dir.join("victim.bin");
+        std::fs::write(&victim, b"orig").expect("write victim");
+        let file_link = dir.join("out.png");
+        symlink(&victim, &file_link).expect("create file symlink");
+        assert!(super::write_private_file(&file_link, b"new").is_err());
+        assert_eq!(std::fs::read(&victim).expect("victim intact"), b"orig");
+
+        let real_sub = dir.join("real_sub");
+        std::fs::create_dir_all(&real_sub).expect("create sub");
+        let dir_link = dir.join("dir_link");
+        symlink(&real_sub, &dir_link).expect("create dir symlink");
+        assert!(super::ensure_private_dir(&dir_link).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

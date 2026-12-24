@@ -256,23 +256,33 @@ pub fn compute_rotation_snap(raw_deg: f32, shift_held: bool) -> RotationSnapResu
 #[inline]
 #[must_use]
 pub fn compute_step_snap_rotation(current_deg: f32, steps: i32, step_deg: f32) -> (f32, f32) {
-    const EPS: f32 = 1e-3;
+    const EPS: f64 = 1e-3;
     if steps == 0 || !step_deg.is_finite() || step_deg <= 0.0 || !current_deg.is_finite() {
         return (normalize_angle_360(current_deg), 0.0);
     }
     let cur = normalize_angle_360(current_deg);
-    let rem = cur % step_deg;
-    let on_grid = rem <= EPS || (step_deg - rem) <= EPS;
-    let k: i32 = if on_grid {
-        (cur / step_deg).round() as i32 + steps
+    let cur64 = f64::from(cur);
+    let step64 = f64::from(step_deg);
+    let ratio = cur64 / step64;
+    if !ratio.is_finite() || ratio.abs() >= (i64::MAX as f64 / 2.0) {
+        return (cur, 0.0);
+    }
+    let rem = cur64 % step64;
+    let on_grid = rem <= EPS || (step64 - rem) <= EPS;
+    let base_k = if on_grid {
+        ratio.round() as i64
     } else if steps > 0 {
-        (cur / step_deg).floor() as i32 + steps
+        ratio.floor() as i64
     } else {
-        (cur / step_deg).ceil() as i32 + steps
+        ratio.ceil() as i64
     };
-    let raw_target = (k as f32) * step_deg;
-    let applied_delta = raw_target - cur;
-    let target_deg = normalize_angle_360(raw_target);
+    let k = base_k.saturating_add(i64::from(steps));
+    let raw_target = (k as f64) * step64;
+    if !raw_target.is_finite() {
+        return (cur, 0.0);
+    }
+    let applied_delta = (raw_target - cur64) as f32;
+    let target_deg = normalize_angle_360(raw_target.rem_euclid(360.0) as f32);
     (target_deg, applied_delta)
 }
 
@@ -1592,5 +1602,20 @@ mod tests {
         let clamped_max =
             compute_rotated_fit_zoom(content_size, viewport_size, 45.0, true, 0.1, 0.5);
         assert!((clamped_max - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn compute_step_snap_rotation_handles_extreme_steps_and_tiny_step_without_overflow() {
+        let (deg_max, delta_max) = compute_step_snap_rotation(45.0, i32::MAX, 15.0);
+        assert!(deg_max.is_finite() && (0.0..360.0).contains(&deg_max));
+        assert!(delta_max.is_finite());
+
+        let (deg_min, delta_min) = compute_step_snap_rotation(45.0, i32::MIN, 15.0);
+        assert!(deg_min.is_finite() && (0.0..360.0).contains(&deg_min));
+        assert!(delta_min.is_finite());
+
+        let (deg_tiny, delta_tiny) = compute_step_snap_rotation(90.0, 1, f32::MIN_POSITIVE);
+        assert!(deg_tiny.is_finite() && (0.0..360.0).contains(&deg_tiny));
+        assert!(delta_tiny.is_finite());
     }
 }

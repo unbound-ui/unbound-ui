@@ -1090,6 +1090,8 @@ mod tests {
 
     #[test]
     fn tab_target_generates_stable_ids_commands_and_dynamic_submenus() {
+        let _locale_guard =
+            crate::i18n::test_support::GlobalLocaleGuard::with_locale(crate::i18n::Locale::EnUs);
         let (mut ws, gid, slots) = make_workspace_with_tabs(3);
         let cg_id = ws
             .create_color_group(gid, &[slots[0]], "Docs", TabGroupColor::Teal)
@@ -1211,6 +1213,8 @@ mod tests {
 
     #[test]
     fn color_group_header_and_tab_strip_targets_bind_ids_danger_and_commands() {
+        let _locale_guard =
+            crate::i18n::test_support::GlobalLocaleGuard::with_locale(crate::i18n::Locale::EnUs);
         let (mut ws, gid, slots) = make_workspace_with_tabs(2);
         let cg_id = ws
             .create_color_group(gid, &[slots[0]], "Work", TabGroupColor::Blue)
@@ -1285,6 +1289,8 @@ mod tests {
 
     #[test]
     fn disabled_state_matrix_covers_clone_closable_pinned_single_tab_and_history() {
+        let _locale_guard =
+            crate::i18n::test_support::GlobalLocaleGuard::with_locale(crate::i18n::Locale::EnUs);
         let (mut ws, gid, slots) = make_workspace_with_tabs(1);
         ws.policy_mut().allow_nested_workbench = false;
         let _ = ws.set_tab_pinned(gid, slots[0], true);

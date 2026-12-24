@@ -95,9 +95,10 @@ fn current_uid_or_pid() -> u32 {
         .unwrap_or_else(std::process::id)
 }
 
-/// 构造指定应用的发现清单文件路径。
-#[must_use]
-pub fn manifest_path(instances_dir: &Path, app_name: &str, pid: u32) -> PathBuf {
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+static MANIFEST_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn sanitize_manifest_stem(app_name: &str) -> String {
     let sanitized: String = app_name
         .chars()
         .map(|c| {
@@ -108,17 +109,37 @@ pub fn manifest_path(instances_dir: &Path, app_name: &str, pid: u32) -> PathBuf 
             }
         })
         .collect();
-    let stem = if sanitized.is_empty() {
-        "unbound-app"
+    if sanitized.is_empty() {
+        "unbound-app".to_owned()
     } else {
-        sanitized.as_str()
-    };
+        sanitized
+    }
+}
+
+fn reject_if_symlink(path: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing to follow symlink path: {}", path.display()),
+        )),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+/// 构造指定应用的发现清单文件路径。
+#[must_use]
+pub fn manifest_path(instances_dir: &Path, app_name: &str, pid: u32) -> PathBuf {
+    let stem = sanitize_manifest_stem(app_name);
     instances_dir.join(format!("{stem}-{pid}.json"))
 }
 
 /// 确保实例目录存在并设置仅当前用户可访问权限（Unix 下为 `0700`）。
 pub fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+    reject_if_symlink(dir)?;
     fs::create_dir_all(dir)?;
+    reject_if_symlink(dir)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -133,30 +154,45 @@ pub fn write_manifest(
     manifest: &InstanceManifest,
 ) -> std::io::Result<PathBuf> {
     ensure_private_dir(instances_dir)?;
-    let path = manifest_path(instances_dir, &manifest.app_name, manifest.pid);
-    let tmp_path = instances_dir.join(format!(".tmp-{}-{}.json", manifest.app_name, manifest.pid));
+    let stem = sanitize_manifest_stem(&manifest.app_name);
+    let path = instances_dir.join(format!("{stem}-{}.json", manifest.pid));
+    reject_if_symlink(&path)?;
+    let seq = MANIFEST_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_path = instances_dir.join(format!(
+        ".tmp-{stem}-{}-{}-{seq}.json",
+        manifest.pid,
+        std::process::id()
+    ));
     let json = serde_json::to_vec_pretty(manifest).map_err(std::io::Error::other)?;
 
     {
         let mut opts = fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
+        opts.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
         let mut file = opts.open(&tmp_path)?;
-        file.write_all(&json)?;
-        file.sync_all()?;
+        if let Err(err) = file.write_all(&json).and_then(|()| file.sync_all()) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
     }
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
+        if let Err(err) = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600)) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
     }
 
-    fs::rename(&tmp_path, &path)?;
+    if let Err(err) = fs::rename(&tmp_path, &path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
     Ok(path)
 }
 
@@ -248,6 +284,15 @@ pub fn list_active_manifests(
         {
             continue;
         }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink()
+            || !meta.file_type().is_file()
+            || meta.len() > MAX_MANIFEST_BYTES
+        {
+            continue;
+        }
         let Ok(bytes) = fs::read(&path) else {
             continue;
         };
@@ -310,7 +355,9 @@ pub fn select_manifest_with_path(
             pids.join(", ")
         ));
     }
-    let m = manifests.into_iter().next().expect("checked non-empty");
+    let Some(m) = manifests.into_iter().next() else {
+        return Err("no running control plane instance found".to_owned());
+    };
     let p = manifest_path(instances_dir, &m.app_name, m.pid);
     Ok((m, p))
 }
@@ -322,4 +369,58 @@ pub fn select_manifest(
     pid: Option<u32>,
 ) -> Result<InstanceManifest, String> {
     select_manifest_with_path(instances_dir, app_name, pid).map(|(m, _)| m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_manifest(app_name: &str, pid: u32) -> InstanceManifest {
+        InstanceManifest {
+            pid,
+            app_name: app_name.to_owned(),
+            executable: "demo".to_owned(),
+            addr: "127.0.0.1:0".to_owned(),
+            ipc_endpoint: None,
+            token: Some("tok".to_owned()),
+            no_auth: false,
+            headless: true,
+            started_at_ms: 1,
+            windows: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn write_manifest_sanitizes_traversal_app_name_within_instances_dir() {
+        let dir = std::env::temp_dir().join(format!("unbound-disc-trav-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let manifest = sample_manifest("../../escape/app", std::process::id());
+        let written = write_manifest(&dir, &manifest).expect("write sanitized manifest");
+        assert_eq!(written.parent(), Some(dir.as_path()));
+        assert!(written.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_and_list_manifest_reject_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = std::env::temp_dir().join(format!("unbound-disc-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create dir");
+        let victim = dir.join("victim.txt");
+        fs::write(&victim, b"keep").expect("write victim");
+
+        let pid = std::process::id();
+        let target_link = manifest_path(&dir, "demo", pid);
+        symlink(&victim, &target_link).expect("create symlink");
+
+        let manifest = sample_manifest("demo", pid);
+        assert!(write_manifest(&dir, &manifest).is_err());
+        assert_eq!(fs::read(&victim).expect("victim intact"), b"keep");
+        assert!(list_active_manifests(&dir, None).is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

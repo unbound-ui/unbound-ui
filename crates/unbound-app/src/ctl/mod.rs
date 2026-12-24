@@ -940,7 +940,9 @@ fn parse_gesture_args(args: &[String]) -> Result<ParsedGestureCli, String> {
                 dy: dy.unwrap_or(0.0),
             });
         }
-        let win = raw_window.expect("checked above");
+        let Some(win) = raw_window else {
+            return Err("missing required --raw-window value".to_owned());
+        };
         let px = x.ok_or("--raw-window requires `--x <x>`")?;
         let py = y.ok_or("--raw-window requires `--y <y>`")?;
         Ok(SemanticAnchorTarget::RawWindowPoint {

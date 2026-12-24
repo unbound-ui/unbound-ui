@@ -178,6 +178,7 @@ impl TimerQueue {
         period_ms: Option<u64>,
         event: AppEvent,
     ) {
+        self.cancelled.remove(&token.id());
         let seq = self.next_seq;
         self.next_seq = self.next_seq.saturating_add(1);
         self.heap.push(Reverse(TimerEntry {
@@ -191,12 +192,19 @@ impl TimerQueue {
 
     /// 取消定时器。对已触发的 token 调用为空操作。
     pub fn cancel(&mut self, token: TimerToken) {
+        if self.heap.is_empty() {
+            return;
+        }
         self.cancelled.insert(token.id());
     }
 
     /// 返回最早的截止时间，忽略已取消条目。
     #[must_use]
     pub fn next_deadline_ms(&self) -> Option<u64> {
+        let Reverse(top) = self.heap.peek()?;
+        if !self.cancelled.contains(&top.token.id()) {
+            return Some(top.deadline_ms);
+        }
         self.heap
             .iter()
             .filter(|Reverse(entry)| !self.cancelled.contains(&entry.token.id()))
@@ -223,8 +231,8 @@ impl TimerQueue {
             if self.cancelled.remove(&entry.token.id()) {
                 continue;
             }
-            out.push(entry.event.clone());
             if let Some(period) = entry.period_ms {
+                out.push(entry.event.clone());
                 // 延迟的帧绝不能突发补发所有错过的 tick：
                 // 下一次触发从当前时刻起算，而非从错过的槽位起算。
                 let deadline = now_ms.saturating_add(period.max(1));
@@ -237,7 +245,12 @@ impl TimerQueue {
                     period_ms: entry.period_ms,
                     event: entry.event,
                 }));
+            } else {
+                out.push(entry.event);
             }
+        }
+        if self.heap.is_empty() {
+            self.cancelled.clear();
         }
         out
     }
@@ -316,5 +329,22 @@ mod tests {
         let second = queue.next_token();
         assert_ne!(first, second);
         assert_eq!(tokens.get(), 2);
+    }
+
+    #[test]
+    fn cancelled_tokens_do_not_leak_and_rescheduled_token_fires() {
+        let mut queue = TimerQueue::new();
+        let phantom = queue.next_token();
+        queue.cancel(phantom);
+        assert!(queue.cancelled.is_empty());
+
+        let token = queue.set_timeout(100, 50, tick());
+        queue.cancel(token);
+        assert!(queue.due(200).is_empty());
+        assert!(queue.cancelled.is_empty());
+
+        queue.schedule(token, 200, 10, None, tick());
+        assert_eq!(queue.next_deadline_ms(), Some(210));
+        assert_eq!(queue.due(210).len(), 1);
     }
 }

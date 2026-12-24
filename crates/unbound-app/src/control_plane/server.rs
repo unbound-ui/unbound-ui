@@ -128,7 +128,10 @@ impl GatewayState {
     }
 
     pub(crate) fn windows_snapshot(&self) -> Vec<WindowSummary> {
-        let guard = self.windows.lock().expect("windows lock poisoned");
+        let guard = self
+            .windows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut list: Vec<WindowSummary> = guard.values().map(|e| e.summary.clone()).collect();
         list.sort_by_key(|w| (!w.is_main, w.id));
         list
@@ -138,7 +141,10 @@ impl GatewayState {
         &self,
         target: &WindowTarget,
     ) -> Result<GatewayWindowEntry, String> {
-        let guard = self.windows.lock().expect("windows lock poisoned");
+        let guard = self
+            .windows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if guard.is_empty() {
             return Err("no active windows registered in control plane".to_owned());
         }
@@ -479,15 +485,34 @@ struct HttpRequest {
     body: Vec<u8>,
 }
 
+const MAX_HTTP_HEADER_LINE_BYTES: usize = 16 * 1024;
+const MAX_HTTP_HEADERS_TOTAL_BYTES: usize = 64 * 1024;
+const MAX_HTTP_HEADER_COUNT: usize = 128;
+
+fn read_bounded_line<R: std::io::BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>, String> {
+    let mut buf = Vec::new();
+    let mut limited = reader.take(max_bytes as u64 + 1);
+    let read = limited
+        .read_until(b'\n', &mut buf)
+        .map_err(|e| format!("read header failed: {e}"))?;
+    if read == 0 {
+        return Ok(None);
+    }
+    if buf.len() > max_bytes {
+        return Err("HTTP header line too long".to_owned());
+    }
+    let line = String::from_utf8(buf).map_err(|_| "invalid UTF-8 in HTTP header".to_owned())?;
+    Ok(Some(line))
+}
+
 fn read_http_request<R: Read>(stream: &mut R) -> Result<HttpRequest, String> {
     let mut reader = BufReader::new(stream);
-    let mut request_line = String::new();
-    let n = reader
-        .read_line(&mut request_line)
-        .map_err(|e| format!("read request line failed: {e}"))?;
-    if n == 0 {
+    let Some(request_line) = read_bounded_line(&mut reader, MAX_HTTP_HEADER_LINE_BYTES)? else {
         return Err("empty connection".to_owned());
-    }
+    };
     let parts: Vec<&str> = request_line.split_whitespace().collect();
     if parts.len() < 2 {
         return Err("malformed HTTP request line".to_owned());
@@ -496,27 +521,30 @@ fn read_http_request<R: Read>(stream: &mut R) -> Result<HttpRequest, String> {
     let target = parts[1].to_owned();
 
     let mut headers = HashMap::new();
-    loop {
-        let mut line = String::new();
-        let read = reader
-            .read_line(&mut line)
-            .map_err(|e| format!("read header failed: {e}"))?;
-        if read == 0 {
-            break;
+    let mut total_header_bytes = request_line.len();
+    while let Some(line) = read_bounded_line(&mut reader, MAX_HTTP_HEADER_LINE_BYTES)? {
+        total_header_bytes = total_header_bytes.saturating_add(line.len());
+        if total_header_bytes > MAX_HTTP_HEADERS_TOTAL_BYTES {
+            return Err("HTTP headers too large".to_owned());
         }
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
             break;
+        }
+        if headers.len() >= MAX_HTTP_HEADER_COUNT {
+            return Err("too many HTTP headers".to_owned());
         }
         if let Some((k, v)) = trimmed.split_once(':') {
             headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
         }
     }
 
-    let content_length = headers
-        .get("content-length")
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(0);
+    let content_length = match headers.get("content-length") {
+        Some(raw) => raw
+            .parse::<usize>()
+            .map_err(|_| "invalid Content-Length header".to_owned())?,
+        None => 0,
+    };
     if content_length > 16 * 1024 * 1024 {
         return Err("request body too large".to_owned());
     }
@@ -704,7 +732,7 @@ fn handle_connection<S: Read + Write>(
             let steps = state
                 .repro_steps
                 .lock()
-                .expect("repro lock poisoned")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             let bundle = ReproBundle {
                 app_name: state.app_name.clone(),
@@ -2572,5 +2600,27 @@ mod tests {
         assert_eq!(resp["error"]["code"], json!(-32603));
 
         assert!(registry.unregister_provider("unbound-app.ui-control"));
+    }
+
+    #[test]
+    fn read_http_request_rejects_oversized_headers_and_invalid_content_length() {
+        let huge_line = format!(
+            "GET /{} HTTP/1.1\r\n\r\n",
+            "a".repeat(super::MAX_HTTP_HEADER_LINE_BYTES + 16)
+        );
+        let mut cursor = std::io::Cursor::new(huge_line.into_bytes());
+        assert!(super::read_http_request(&mut cursor).is_err());
+
+        let bad_cl = b"POST /status HTTP/1.1\r\nContent-Length: not-a-number\r\n\r\n";
+        let mut cursor = std::io::Cursor::new(&bad_cl[..]);
+        assert!(super::read_http_request(&mut cursor).is_err());
+
+        let mut many_headers = String::from("GET /status HTTP/1.1\r\n");
+        for idx in 0..=super::MAX_HTTP_HEADER_COUNT {
+            many_headers.push_str(&format!("X-H-{idx}: 1\r\n"));
+        }
+        many_headers.push_str("\r\n");
+        let mut cursor = std::io::Cursor::new(many_headers.into_bytes());
+        assert!(super::read_http_request(&mut cursor).is_err());
     }
 }

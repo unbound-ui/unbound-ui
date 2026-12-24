@@ -219,6 +219,7 @@ pub(crate) mod test_support {
     /// 串行化修改全局日期时间格式的 RAII 守卫，离开作用域自动恢复原值。
     pub(crate) struct GlobalDateTimeFormatGuard {
         _lock: MutexGuard<'static, ()>,
+        _locale_guard: crate::i18n::test_support::GlobalLocaleGuard,
         previous: ResolvedDateTimeFormat,
     }
 
@@ -227,9 +228,11 @@ pub(crate) mod test_support {
             let lock = GLOBAL_DATE_TIME_TEST_LOCK
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
+            let locale_guard = crate::i18n::test_support::GlobalLocaleGuard::acquire();
             let previous = global_date_time_format();
             Self {
                 _lock: lock,
+                _locale_guard: locale_guard,
                 previous,
             }
         }
