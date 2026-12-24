@@ -773,7 +773,7 @@ fn path_picker_smart_enter_shift_delete_and_hover_delete_history() {
         ]
     );
 
-    // 4. 历史列表 Shift+Delete 与悬停删除单条历史（删空后自动关闭下拉）
+    // 4. 历史列表 Shift+Delete 与悬停删除单条历史（删空后保持下拉展开以展示撤销缓冲条）
     let mut hist_state = PathPickerCompletionState::new();
     let hist_desc = PathPickerDesc::directory("")
         .with_history_paths(vec![r"C:\Hist\One".to_owned(), r"C:\Hist\Two".to_owned()]);
@@ -790,15 +790,21 @@ fn path_picker_smart_enter_shift_delete_and_hover_delete_history() {
     assert!(hist_state.dropdown_open);
     assert_eq!(hist_state.search.history.len(), 1);
 
-    // 悬停删除最后一条历史：下拉自动收起
+    // 悬停删除最后一条历史：保持下拉展开以展示撤销缓冲条，按 Escape 后关闭下拉
     assert!(hist_state.delete_history_at(&hist_desc, 0));
+    assert!(hist_state.dropdown_open);
+    assert!(hist_state.has_history_undo());
+    assert_eq!(
+        hist_state.drain_events(),
+        vec![PathPickerCompletionEvent::HistoryDeleted(
+            r"C:\Hist\Two".to_owned()
+        )]
+    );
+    assert!(hist_state.handle_key(&hist_desc, "Escape", false, false, false, false, true));
     assert!(!hist_state.dropdown_open);
     assert_eq!(
         hist_state.drain_events(),
-        vec![
-            PathPickerCompletionEvent::HistoryDeleted(r"C:\Hist\Two".to_owned()),
-            PathPickerCompletionEvent::DropdownToggled(false),
-        ]
+        vec![PathPickerCompletionEvent::DropdownToggled(false)]
     );
 }
 
