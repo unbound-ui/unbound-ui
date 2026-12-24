@@ -2708,7 +2708,7 @@ impl CrashRuntime {
         for provider in &self.external_providers {
             all.extend(provider.load_records());
         }
-        all.sort_by(|a, b| b.timestamp_unix_secs.cmp(&a.timestamp_unix_secs));
+        all.sort_by_key(|a| std::cmp::Reverse(a.timestamp_unix_secs));
         all
     }
 }
