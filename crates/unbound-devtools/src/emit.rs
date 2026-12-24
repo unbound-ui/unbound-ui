@@ -6617,7 +6617,64 @@ fn emit_events_and_health_tab(
     }
 }
 
-/// 发射底栏祖先面包屑路径条（`Root > ... > Selected`），支持点击任意祖先节点切换选中并注册可选中跨度。
+/// DevTools 底栏响应式 [`unbound_widgets::ResponsiveStatusBarDesc`] 稳定节点键基址（位于 `DEVTOOLS_KEY_BASE` 保留段内）。
+pub const DEVTOOLS_STATUS_BAR_BASE_ID: u64 = crate::DEVTOOLS_KEY_BASE | 0x0000_0000_9800_0000;
+
+/// 构建 DevTools 底栏响应式状态条描述符（按 `P0`/`P1`/`P2` 优先级随容器宽度折叠）。
+#[must_use]
+pub fn build_devtools_status_bar_desc(
+    rect: Rect,
+    snapshot: &DevToolsSnapshot,
+    state: &DevToolsState,
+    z_chrome: u16,
+) -> unbound_widgets::ResponsiveStatusBarDesc {
+    let fps_tone = if snapshot.perf.fps >= 55.0 {
+        unbound_widgets::StatusBarTone::Success
+    } else if snapshot.perf.fps >= 30.0 {
+        unbound_widgets::StatusBarTone::Warning
+    } else {
+        unbound_widgets::StatusBarTone::Danger
+    };
+    let dock_label = match state.dock {
+        DevToolsDockSide::Right => "Right",
+        DevToolsDockSide::Left => "Left",
+        DevToolsDockSide::Bottom => "Bottom",
+        DevToolsDockSide::Undocked => "Undocked",
+    };
+
+    let items = vec![
+        unbound_widgets::StatusBarItem::new("devtools.nodes", "Nodes")
+            .with_value(snapshot.nodes.len().to_string())
+            .with_priority(unbound_widgets::StatusBarPriority::P0)
+            .with_align(unbound_widgets::StatusBarAlign::End),
+        unbound_widgets::StatusBarItem::new("devtools.fps", "FPS")
+            .with_value(format!("{:.0}", snapshot.perf.fps))
+            .with_priority(unbound_widgets::StatusBarPriority::P1)
+            .with_align(unbound_widgets::StatusBarAlign::End)
+            .with_tone(fps_tone),
+        unbound_widgets::StatusBarItem::new("devtools.viewport", "VP")
+            .with_value(format!(
+                "{:.0}x{:.0}",
+                snapshot.viewport.x, snapshot.viewport.y
+            ))
+            .with_priority(unbound_widgets::StatusBarPriority::P2)
+            .with_align(unbound_widgets::StatusBarAlign::End),
+        unbound_widgets::StatusBarItem::new("devtools.dock", "Dock")
+            .with_value(dock_label)
+            .with_priority(unbound_widgets::StatusBarPriority::P2)
+            .with_align(unbound_widgets::StatusBarAlign::End),
+    ];
+
+    unbound_widgets::ResponsiveStatusBarDesc::new(rect, items)
+        .with_z_index(z_chrome)
+        .with_popover_z_index(DevToolsZLayer::ToolbarDropdown.z())
+        .with_chrome(false, false)
+        .with_hit_layer(DEBUG_LAYER)
+        .with_a11y_label("DevTools status bar")
+        .with_overflow_a11y_label("More DevTools status items")
+}
+
+/// 发射底栏祖先面包屑路径条（`Root > ... > Selected`）与右侧响应式 [`unbound_widgets::StatusBar`] 标准控件。
 fn emit_breadcrumb_bar(
     rect: &Rect,
     snapshot: &DevToolsSnapshot,
@@ -6639,37 +6696,121 @@ fn emit_breadcrumb_bar(
         z_chrome + 1,
     ));
 
-    let selected_key = state
-        .selected_key
-        .or_else(|| snapshot.selected.as_ref().map(|d| d.key));
-    let chain = ancestor_chain_indices(&snapshot.nodes, selected_key);
-    if chain.is_empty() {
-        let strings = &DevToolsStrings::for_locale(state.locale);
+    // 将底栏右侧划分给标准响应式 StatusBar（按 P0/P1/P2 自动折叠并提供 `+N` 溢出 Popover）。
+    let status_w = (rect.size.x * 0.45).clamp(112.0, 340.0).min(rect.size.x);
+    let status_rect = Rect::new(
+        rect.max().x - status_w,
+        rect.origin.y,
+        status_w,
+        rect.size.y,
+    );
+    let status_desc = build_devtools_status_bar_desc(status_rect, snapshot, state, z_chrome);
+    let status_layout = unbound_widgets::emit_responsive_status_bar(
+        out,
+        DEVTOOLS_STATUS_BAR_BASE_ID,
+        &status_desc,
+        &state.status_bar,
+    );
+    for slot in &status_layout.visible_slots {
+        let item = &status_desc.items[slot.item_index];
         emitter.push_plain(
             out,
-            strings.breadcrumb_no_selection,
+            &item.display_text(),
             Rect::new(
-                rect.origin.x + 8.0,
-                rect.origin.y,
-                (rect.size.x - 16.0).max(0.0),
-                rect.size.y,
+                slot.rect.origin.x + 4.0,
+                slot.rect.origin.y,
+                (slot.rect.size.x - 8.0).max(0.0),
+                slot.rect.size.y,
             ),
             10.5,
             400,
             AlignX::Left,
             AlignY::Middle,
-            Token::TEXT_SECONDARY,
+            item.tone.text_token(),
             z_text,
         );
+    }
+    if let Some(btn_rect) = status_layout.overflow_button_rect {
+        let badge = format!(
+            "{}{}",
+            status_desc.overflow_label_prefix,
+            status_layout.overflow_indices.len()
+        );
+        emitter.push_plain(
+            out,
+            &badge,
+            btn_rect,
+            10.5,
+            600,
+            AlignX::Center,
+            AlignY::Middle,
+            if state.status_bar.overflow_open {
+                Token::PRIMARY
+            } else {
+                Token::TEXT_PRIMARY
+            },
+            z_text,
+        );
+    }
+    if state.status_bar.overflow_open {
+        let z_pop_text = status_desc.popover_z_index.saturating_add(2);
+        for &(item_idx, row_rect) in &status_layout.overflow_item_rects {
+            let item = &status_desc.items[item_idx];
+            emitter.push_plain(
+                out,
+                &item.display_text(),
+                Rect::new(
+                    row_rect.origin.x + 8.0,
+                    row_rect.origin.y,
+                    (row_rect.size.x - 16.0).max(0.0),
+                    row_rect.size.y,
+                ),
+                11.0,
+                400,
+                AlignX::Left,
+                AlignY::Middle,
+                item.tone.text_token(),
+                z_pop_text,
+            );
+        }
+    }
+
+    let crumb_max_x = (status_rect.origin.x - 4.0).max(rect.origin.x);
+    let crumb_avail_w = (crumb_max_x - rect.origin.x).max(0.0);
+
+    let selected_key = state
+        .selected_key
+        .or_else(|| snapshot.selected.as_ref().map(|d| d.key));
+    let chain = ancestor_chain_indices(&snapshot.nodes, selected_key);
+    if chain.is_empty() {
+        if crumb_avail_w > 16.0 {
+            let strings = &DevToolsStrings::for_locale(state.locale);
+            emitter.push_plain(
+                out,
+                strings.breadcrumb_no_selection,
+                Rect::new(
+                    rect.origin.x + 8.0,
+                    rect.origin.y,
+                    (crumb_avail_w - 12.0).max(0.0),
+                    rect.size.y,
+                ),
+                10.5,
+                400,
+                AlignX::Left,
+                AlignY::Middle,
+                Token::TEXT_SECONDARY,
+                z_text,
+            );
+        }
         return;
     }
 
-    let max_items = ((rect.size.x / 68.0).floor() as usize).clamp(2, 8);
+    let max_items = ((crumb_avail_w / 68.0).floor() as usize).clamp(1, 8);
     let start_idx = chain.len().saturating_sub(max_items);
     let visible_chain = &chain[start_idx..];
 
     let mut x = rect.origin.x + 6.0;
-    let right_limit = rect.max().x - 6.0;
+    let right_limit = crumb_max_x;
     let btn_h = (rect.size.y - 4.0).max(12.0);
     let btn_y = rect.origin.y + (rect.size.y - btn_h) * 0.5;
 
@@ -9708,5 +9849,63 @@ mod tests {
             !state.is_animating(),
             "DevToolsState must remain idle after panel close/reopen without continuous redraw"
         );
+    }
+
+    #[test]
+    fn devtools_status_bar_collapses_low_priority_items_and_opens_overflow_popover() {
+        let mut snapshot = DevToolsSnapshot {
+            viewport: Vec2::new(1280.0, 800.0),
+            ..DevToolsSnapshot::default()
+        };
+        snapshot.perf.fps = 60.0;
+        let mut state = DevToolsState::new();
+        state.open = true;
+
+        // 宽底栏：P0/P1/P2 全部可见，无 `+N` 溢出按钮
+        let wide_desc = super::build_devtools_status_bar_desc(
+            Rect::new(0.0, 776.0, 420.0, 24.0),
+            &snapshot,
+            &state,
+            100,
+        );
+        let wide_layout = unbound_widgets::compute_status_bar_layout(&wide_desc);
+        assert_eq!(wide_layout.visible_slots.len(), 4);
+        assert!(wide_layout.overflow_indices.is_empty());
+        assert!(wide_layout.overflow_button_rect.is_none());
+
+        // 窄底栏：P2 项（Viewport / Dock）自动折叠进 `+N` 溢出菜单，P0 项保持可见
+        let narrow_desc = super::build_devtools_status_bar_desc(
+            Rect::new(0.0, 776.0, 140.0, 24.0),
+            &snapshot,
+            &state,
+            100,
+        );
+        let narrow_layout = unbound_widgets::compute_status_bar_layout(&narrow_desc);
+        assert!(!narrow_layout.overflow_indices.is_empty());
+        assert!(narrow_layout.overflow_button_rect.is_some());
+
+        // 切换溢出 Popover 打开并验证无障碍节点与 Esc 关闭
+        assert_eq!(
+            state.toggle_status_bar_overflow(),
+            unbound_widgets::StatusBarEvent::OverflowToggled(true)
+        );
+        let mut out = unbound_widgets::WidgetOutput::default();
+        let _ = unbound_widgets::emit_responsive_status_bar(
+            &mut out,
+            super::DEVTOOLS_STATUS_BAR_BASE_ID,
+            &narrow_desc,
+            &state.status_bar,
+        );
+        assert!(
+            out.sub_a11y
+                .iter()
+                .all(|&(id, _)| crate::is_devtools_key(id))
+        );
+        assert!(out.sub_a11y.len() >= 3);
+        assert_eq!(
+            state.dismiss_status_bar_overflow(),
+            unbound_widgets::StatusBarEvent::OverflowDismissed
+        );
+        assert!(!state.status_bar.overflow_open);
     }
 }

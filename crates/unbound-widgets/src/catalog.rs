@@ -5435,6 +5435,9 @@ pub fn _register_text_ctx_emitters() {
     let _ = crate::hotkey_input::emit_hotkey_input_with_text_ctx;
     let _ = crate::kbd::emit_kbd_with_text_ctx;
     let _ = crate::shortcut_bar::emit_shortcut_bar_with_state;
+    let _ = crate::status_bar::emit_responsive_status_bar;
+    let _ = crate::status_bar::emit_responsive_status_bar_overflow_popover;
+    let _ = std::any::TypeId::of::<crate::status_bar::ResponsiveStatusBarDesc>;
     let _ = crate::code_block::emit_code_block_colored;
     let _ = crate::code_editor::emit_code_editor_colored;
     let _ = crate::markdown_text_block::emit_markdown_text_block_colored;

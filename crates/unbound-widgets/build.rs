@@ -67,6 +67,7 @@ fn main() {
         "snapshot",
         "soft_wrap",
         "splitter_bar",
+        "status_bar",
         "style_patch",
         "surface_chrome",
         "surface_fill",

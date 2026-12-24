@@ -5530,6 +5530,8 @@ pub struct DevToolsState {
     pub last_cleared_overrides: Option<(FxHashSet<u64>, FxHashMap<u64, ForcedPseudoStates>)>,
     /// Performance 时间轴水平缩放倍率（BG-04，默认 `1.0`）。
     pub perf_zoom: f32,
+    /// 底栏响应式 [`unbound_widgets::StatusBarState`] 状态（管理 `+N` 溢出 Popover 与悬停项）。
+    pub status_bar: unbound_widgets::StatusBarState,
 }
 
 impl Default for DevToolsState {
@@ -5630,7 +5632,18 @@ impl DevToolsState {
             list_transitions: list_transitions::DevToolsListTransitions::new(),
             last_cleared_overrides: None,
             perf_zoom: 1.0,
+            status_bar: unbound_widgets::StatusBarState::default(),
         }
+    }
+
+    /// 切换底栏响应式状态栏 `+N` 溢出 Popover 展开状态。
+    pub fn toggle_status_bar_overflow(&mut self) -> unbound_widgets::StatusBarEvent {
+        self.status_bar.toggle_overflow()
+    }
+
+    /// 关闭底栏响应式状态栏 `+N` 溢出 Popover（供 `Esc` 与外部点击调用）。
+    pub fn dismiss_status_bar_overflow(&mut self) -> unbound_widgets::StatusBarEvent {
+        self.status_bar.dismiss_overflow()
     }
 
     /// 归一化并返回顶部标签栏当前可见面板列表（去重且至少保留 1 项）。

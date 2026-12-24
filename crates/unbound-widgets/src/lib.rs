@@ -53,6 +53,7 @@ pub mod slot_fixture;
 pub mod snapshot;
 pub mod soft_wrap;
 pub mod splitter_bar;
+pub mod status_bar;
 pub mod style_patch;
 pub mod surface_chrome;
 pub mod surface_fill;
@@ -72,6 +73,15 @@ pub mod workspace_spaces_flyout;
 pub use control_behavior::{
     ActivationKey, ControlBehavior, ControlBehaviorOutcome, ControlPointerInput, KeyTransition,
 };
+pub use status_bar::{
+    ResponsiveStatusBarDesc, STATUS_BAR_DEFAULT_HEIGHT, STATUS_BAR_POPOVER_GAP,
+    STATUS_BAR_POPOVER_MIN_WIDTH, STATUS_BAR_POPOVER_PADDING, STATUS_BAR_POPOVER_ROW_HEIGHT,
+    StatusBarAlign, StatusBarEvent, StatusBarItem, StatusBarLayout, StatusBarPriority,
+    StatusBarSlot, StatusBarState, StatusBarTone, compute_status_bar_layout,
+    emit_responsive_status_bar, emit_responsive_status_bar_overflow_popover, status_bar_item_node,
+    status_bar_overflow_button_node, status_bar_overflow_popover_node, status_bar_root_node,
+};
+
 pub use style_patch::{
     StylePatch, WidgetStyleDefaults, WidgetStyleKind, resolve_four_level_f32,
     resolve_four_level_token, resolve_patch_with_defaults,
