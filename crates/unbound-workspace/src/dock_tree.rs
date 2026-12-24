@@ -577,6 +577,20 @@ mod tests {
     use crate::id::{ColorGroupId, ContentId, SlotId};
     use crate::tree::{SplitNode, SplitOrientation, TabColorGroup, TabGroupColor};
 
+    fn make_split(
+        id: NodeId,
+        orientation: SplitOrientation,
+        children: Vec<LayoutNode>,
+        weights: Vec<f64>,
+    ) -> SplitNode {
+        SplitNode {
+            id,
+            orientation,
+            children,
+            weights,
+        }
+    }
+
     fn sample_complex_layout_node() -> LayoutNode {
         let mut left_group = TabGroupNode::new(
             NodeId(1),
@@ -592,7 +606,7 @@ mod tests {
         ));
         left_group.slots[1].color_group_id = Some(ColorGroupId(1));
 
-        let nested_inner = LayoutNode::Split(SplitNode::new(
+        let nested_inner = LayoutNode::Split(make_split(
             NodeId(20),
             SplitOrientation::Horizontal,
             vec![
@@ -621,7 +635,7 @@ mod tests {
             vec![TabSlot::page(SlotId(14), ContentId(103))],
         ));
 
-        let center_split = LayoutNode::Split(SplitNode::new(
+        let center_split = LayoutNode::Split(make_split(
             NodeId(4),
             SplitOrientation::Vertical,
             vec![center_top, center_bottom],
@@ -633,7 +647,7 @@ mod tests {
             vec![TabSlot::page(SlotId(15), ContentId(104))],
         ));
 
-        LayoutNode::Split(SplitNode::new(
+        LayoutNode::Split(make_split(
             NodeId(6),
             SplitOrientation::Horizontal,
             vec![
@@ -729,7 +743,7 @@ mod tests {
                 NodeId(10 + level),
                 vec![TabSlot::page(SlotId(10 + level), ContentId(10 + level))],
             ));
-            node = LayoutNode::Split(SplitNode::new(
+            node = LayoutNode::Split(make_split(
                 NodeId(100 + level),
                 orientation,
                 vec![node, sibling],
