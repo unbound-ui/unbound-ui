@@ -4181,7 +4181,8 @@ impl UiWidget for CodeEditorDesc {
 
     fn sync_state(&self, state: &mut Self::State) {
         let use_prehighlighted = self.uses_read_only_prehighlighted_slice();
-        state.read_only = self.read_only;
+        let prev_read_only = state.read_only;
+        state.set_read_only(self.read_only);
         if self.font_size.is_finite() && self.font_size > 0.0 {
             state.font_size = self.font_size;
         }
@@ -4269,29 +4270,34 @@ impl UiWidget for CodeEditorDesc {
                 state.active_match = self.active_match;
             }
         } else if self.read_only && !self.lines.is_empty() {
-            let unchanged = state
-                .source
-                .split('\n')
-                .eq(self.lines.iter().map(String::as_str));
-            if !unchanged {
-                state.source = self.lines.join("\n");
-                let max_line = state.line_count().saturating_sub(1);
-                state.cursor_line = self.cursor_line.min(max_line);
-                let max_col = state
-                    .line_str(state.cursor_line)
-                    .map_or(0, |l| l.chars().count());
-                state.cursor_col = self.cursor_col.min(max_col);
-                state.selection = None;
-                state.scroll_x = 0.0;
-                state.scroll_y = 0.0;
-                state.drag_selecting = false;
-                state.drag_anchor = None;
-                state.ime_preedit = None;
-                state.ime_cursor = None;
-                state.search_matches.clear();
-                state.active_match = None;
-                state.highlight_cache.invalidate_from_line(0);
-                state.invalidate_wrap_layout();
+            // 仅在持续只读且从未产生本地编辑时，允许外部通过替换 `lines` 切换展示源码；
+            // 若刚从可编辑态切入只读态或已有本地编辑（`revision > 0`），严格保持缓冲、滚动、光标与选区连续。
+            if prev_read_only && state.revision == 0 {
+                let unchanged = state
+                    .source
+                    .split('\n')
+                    .eq(self.lines.iter().map(String::as_str));
+                if !unchanged {
+                    state.source = self.lines.join("\n");
+                    state.reset_save_point_clean();
+                    let max_line = state.line_count().saturating_sub(1);
+                    state.cursor_line = self.cursor_line.min(max_line);
+                    let max_col = state
+                        .line_str(state.cursor_line)
+                        .map_or(0, |l| l.chars().count());
+                    state.cursor_col = self.cursor_col.min(max_col);
+                    state.selection = None;
+                    state.scroll_x = 0.0;
+                    state.scroll_y = 0.0;
+                    state.drag_selecting = false;
+                    state.drag_anchor = None;
+                    state.ime_preedit = None;
+                    state.ime_cursor = None;
+                    state.search_matches.clear();
+                    state.active_match = None;
+                    state.highlight_cache.invalidate_from_line(0);
+                    state.invalidate_wrap_layout();
+                }
             }
             if self.search_matches_explicit {
                 if state.search_matches != self.search_matches {
