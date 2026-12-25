@@ -15,9 +15,9 @@ use unbound_theme::{
     CornerRadiusScale, CornerRole, CornerSettings, FontSettings, LUT_BYTES, MAX_FONT_SIZE_PX,
     MAX_RADIUS_PX, MAX_SPACING_PX, MAX_TOKENS, MIN_FONT_SIZE_PX, OutlineSettings, Palette,
     ProductPreset, StyleCascade, StyleLayer, StyleTokenLayer, ThemeKind, ThemeLut, ThemeSet,
-    ThemeState, ThemeTransition, Token, ZoomLayers,
-    interpolate_color_oklab, sanitize_font_size_token, sanitize_opacity_token,
-    sanitize_radius_token, sanitize_spacing_token, sanitize_token_color, snap_ui_scale,
+    ThemeState, ThemeTransition, Token, ZoomLayers, interpolate_color_oklab,
+    sanitize_font_size_token, sanitize_opacity_token, sanitize_radius_token,
+    sanitize_spacing_token, sanitize_token_color, snap_ui_scale,
 };
 
 /// 构造包含四层级差异化令牌的测试级联配置。
@@ -62,7 +62,11 @@ fn light_dark_high_contrast_roundtrip_is_bit_identical() {
         ProductPreset::AssetManager,
         ProductPreset::RenderWorkbench,
     ] {
-        for accent in [AccentBrand::Blue, AccentBrand::Emerald, AccentBrand::Crimson] {
+        for accent in [
+            AccentBrand::Blue,
+            AccentBrand::Emerald,
+            AccentBrand::Crimson,
+        ] {
             let set = ThemeSet::for_product(preset, accent);
             let mut state = ThemeState::new(set, ThemeKind::Light);
             let initial_light_bytes = state.lut().bytes().to_vec();
@@ -290,7 +294,10 @@ fn malformed_and_extreme_token_inputs_sanitize_without_panic() {
         ],
     );
     palette.set_color(Token::NONE, Color::new(1.0, 0.0, 0.0, 1.0));
-    palette.set_custom_color(8, Color::new(f32::NEG_INFINITY, 0.5, f32::NAN, f32::INFINITY));
+    palette.set_custom_color(
+        8,
+        Color::new(f32::NEG_INFINITY, 0.5, f32::NAN, f32::INFINITY),
+    );
 
     assert_eq!(palette.color(Token::NONE), Color::TRANSPARENT);
     let lut = ThemeLut::from_palette(&palette);
@@ -349,7 +356,10 @@ fn malformed_and_extreme_token_inputs_sanitize_without_panic() {
         );
     let resolved = cascade.resolve(base_palette);
     assert_eq!(resolved.palette.color(Token::NONE), Color::TRANSPARENT);
-    assert_eq!(resolved.palette.color(Token::PRIMARY), Color::new(0.0, 0.0, 0.5, 1.0));
+    assert_eq!(
+        resolved.palette.color(Token::PRIMARY),
+        Color::new(0.0, 0.0, 0.5, 1.0)
+    );
     assert_eq!(resolved.opacity, 0.8);
     assert_eq!(resolved.spacing, 0.0);
     assert_eq!(resolved.corner_radius, 6.0);
