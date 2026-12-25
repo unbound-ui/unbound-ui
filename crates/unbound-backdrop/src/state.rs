@@ -89,6 +89,21 @@ impl BackdropGenerator {
         image
     }
 
+    /// 当前代次是否已有成功生成的图像等待取走（与失败落盘的 `None` 区分）。
+    #[must_use]
+    pub fn has_ready_image(&self) -> bool {
+        let Some(slot) = &self.slot else {
+            return false;
+        };
+        match slot.lock() {
+            Ok(guard) => matches!(
+                guard.as_ref(),
+                Some((generation, Some(_))) if *generation == self.generation
+            ),
+            Err(_) => false,
+        }
+    }
+
     /// 当前代次是否已有结果等待取走（成功或失败）。
     #[must_use]
     pub fn has_result(&self) -> bool {
