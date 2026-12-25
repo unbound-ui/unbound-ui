@@ -1585,79 +1585,33 @@ pub fn compute_fused_title_bar_layout(
     )
 }
 
-/// 计算带可选自适应内联槽位（如顶栏搜索框）的单窗格壳层融合标题栏几何布局。
+/// 在已知左侧已占用右沿与右侧系统按钮宽的标题栏内，计算空白拖动区与可选内联槽位（含居中与双阈值迟滞）。
 ///
 /// 不变量：
-/// - `tab_strip` 的计算完全独立于 `inline_slot_spec`，避免槽位进出引发标签宽度震荡；
-/// - `tab_strip`、`drag_strip_rect`、`inline_slot_rect` 与 `caption_buttons_rect` 两两面积交集恒为 `0`；
-/// - 槽位停靠时仍保留至少 [`TITLE_BAR_MIN_DRAG_WIDTH`] 的连续空白拖动带。
+/// - 仅读取调用方传入的 `left_occupied_right_x`，绝不反推或改动左侧标签条宽度；
+/// - 槽位停靠时仍保留至少 [`TITLE_BAR_MIN_DRAG_WIDTH`] 的连续空白拖动带；
+/// - 返回 `(drag_strip_rect, inline_slot_rect)`，供融合标签栏、独立 `TabsDesc` 与精简标题栏共享同一裁决真源。
 #[must_use]
-#[expect(clippy::too_many_arguments)]
-pub fn compute_fused_title_bar_layout_with_inline_slot(
+pub fn resolve_title_bar_inline_slot(
     bar_rect: Rect,
-    items: &[WorkspaceTabVisualItem],
-    scroll_x: f32,
-    tab_sizing: TabSizingSettings,
-    allow_add: bool,
-    add_dropdown: bool,
-    show_tab_list_button: bool,
-    left_reserved_width: f32,
+    left_occupied_right_x: f32,
     caption_buttons_width: f32,
     inline_slot_spec: Option<TitleBarInlineSlotSpec>,
-) -> FusedTitleBarLayout {
+) -> (Rect, Option<Rect>) {
     let total_w = bar_rect.size.x.max(0.0);
     let caption_w = caption_buttons_width.max(0.0).min(total_w);
-    let caption_buttons_rect = Rect::new(
-        bar_rect.max().x - caption_w,
-        bar_rect.origin.y,
-        caption_w,
-        bar_rect.size.y,
-    );
+    let caption_left_x = bar_rect.max().x - caption_w;
+    let drag_start_x = left_occupied_right_x.clamp(bar_rect.origin.x, caption_left_x);
+    let full_drag_w = (caption_left_x - drag_start_x).max(0.0);
 
-    // 存在最左侧下拉入口时首标签已被右移，无需为外凹圆角保留 8px 留白，收紧至 4px。
-    let min_left_inset = if show_tab_list_button {
-        4.0
-    } else {
-        SHELL_CHROME_LEFT_INSET
-    };
-    let left_pad = left_reserved_width
-        .max(min_left_inset)
-        .min((total_w - caption_w).max(0.0));
-    let remaining_after_caption = (total_w - caption_w - left_pad).max(0.0);
-    let min_drag = TITLE_BAR_MIN_DRAG_WIDTH.min(remaining_after_caption);
-    let max_tab_strip_w = (remaining_after_caption - min_drag).max(0.0);
-
-    let tab_strip_bounds = Rect::new(
-        bar_rect.origin.x + left_pad,
-        bar_rect.origin.y,
-        max_tab_strip_w,
-        bar_rect.size.y,
-    );
-    let tab_strip = WorkspaceTabStripLayout::compute(
-        tab_strip_bounds,
-        items,
-        scroll_x,
-        tab_sizing,
-        allow_add,
-        add_dropdown,
-        true,
-        show_tab_list_button,
-    );
-
-    // 空白拖动带起始位置严格对齐标签条实际占用右沿。
-    let drag_start_x = tab_strip
-        .occupied_right_x
-        .min(caption_buttons_rect.origin.x);
-    let full_drag_w = (caption_buttons_rect.origin.x - drag_start_x).max(0.0);
-
-    let (drag_strip_rect, inline_slot_rect) = if let Some(spec) = inline_slot_spec {
+    if let Some(spec) = inline_slot_spec {
         let min_w = spec.min_width.max(0.0);
         let preferred_w = spec.preferred_width.max(min_w);
         let enter_buf = spec.enter_buffer.max(0.0);
         let gap = spec.horizontal_gap.max(0.0);
         let right_reserved = spec.right_reserved_width.max(0.0);
 
-        let right_edge = (caption_buttons_rect.origin.x - right_reserved).max(drag_start_x);
+        let right_edge = (caption_left_x - right_reserved).max(drag_start_x);
         let usable_span = (right_edge - drag_start_x).max(0.0);
         let required_min_drag = TITLE_BAR_MIN_DRAG_WIDTH;
 
@@ -1736,7 +1690,74 @@ pub fn compute_fused_title_bar_layout_with_inline_slot(
             ),
             None,
         )
+    }
+}
+
+/// 计算带可选自适应内联槽位（如顶栏搜索框）的单窗格壳层融合标题栏几何布局。
+///
+/// 不变量：
+/// - `tab_strip` 的计算完全独立于 `inline_slot_spec`，避免槽位进出引发标签宽度震荡；
+/// - `tab_strip`、`drag_strip_rect`、`inline_slot_rect` 与 `caption_buttons_rect` 两两面积交集恒为 `0`；
+/// - 槽位停靠时仍保留至少 [`TITLE_BAR_MIN_DRAG_WIDTH`] 的连续空白拖动带。
+#[must_use]
+#[expect(clippy::too_many_arguments)]
+pub fn compute_fused_title_bar_layout_with_inline_slot(
+    bar_rect: Rect,
+    items: &[WorkspaceTabVisualItem],
+    scroll_x: f32,
+    tab_sizing: TabSizingSettings,
+    allow_add: bool,
+    add_dropdown: bool,
+    show_tab_list_button: bool,
+    left_reserved_width: f32,
+    caption_buttons_width: f32,
+    inline_slot_spec: Option<TitleBarInlineSlotSpec>,
+) -> FusedTitleBarLayout {
+    let total_w = bar_rect.size.x.max(0.0);
+    let caption_w = caption_buttons_width.max(0.0).min(total_w);
+    let caption_buttons_rect = Rect::new(
+        bar_rect.max().x - caption_w,
+        bar_rect.origin.y,
+        caption_w,
+        bar_rect.size.y,
+    );
+
+    // 存在最左侧下拉入口时首标签已被右移，无需为外凹圆角保留 8px 留白，收紧至 4px。
+    let min_left_inset = if show_tab_list_button {
+        4.0
+    } else {
+        SHELL_CHROME_LEFT_INSET
     };
+    let left_pad = left_reserved_width
+        .max(min_left_inset)
+        .min((total_w - caption_w).max(0.0));
+    let remaining_after_caption = (total_w - caption_w - left_pad).max(0.0);
+    let min_drag = TITLE_BAR_MIN_DRAG_WIDTH.min(remaining_after_caption);
+    let max_tab_strip_w = (remaining_after_caption - min_drag).max(0.0);
+
+    let tab_strip_bounds = Rect::new(
+        bar_rect.origin.x + left_pad,
+        bar_rect.origin.y,
+        max_tab_strip_w,
+        bar_rect.size.y,
+    );
+    let tab_strip = WorkspaceTabStripLayout::compute(
+        tab_strip_bounds,
+        items,
+        scroll_x,
+        tab_sizing,
+        allow_add,
+        add_dropdown,
+        true,
+        show_tab_list_button,
+    );
+
+    // 空白拖动带起始位置严格对齐标签条实际占用右沿。
+    let drag_start_x = tab_strip
+        .occupied_right_x
+        .min(caption_buttons_rect.origin.x);
+    let (drag_strip_rect, inline_slot_rect) =
+        resolve_title_bar_inline_slot(bar_rect, drag_start_x, caption_w, inline_slot_spec);
 
     FusedTitleBarLayout {
         bar_rect,
@@ -6189,5 +6210,34 @@ mod tests {
         let hidden_out =
             hidden_widget.emit_laid_out(1, bounds, ControlState::default(), &(), &mut text_ctx);
         assert!(!hidden_out.sub_hits.iter().any(|h| h.node == tl_key));
+    }
+
+    #[test]
+    fn resolve_title_bar_inline_slot_respects_left_edge_and_hysteresis() {
+        let bar = Rect::new(0.0, 0.0, 1440.0, TITLE_BAR_FUSED_HEIGHT);
+        let spec_undocked = TitleBarInlineSlotSpec {
+            min_width: 320.0,
+            preferred_width: 480.0,
+            height: 30.0,
+            enter_buffer: 24.0,
+            horizontal_gap: 12.0,
+            right_reserved_width: 132.0,
+            was_docked: false,
+            center_in_bar: true,
+        };
+
+        // 左侧占用 343px（1 标签）：对称居中可用宽充足，允许停靠且严格居中、保留 >= 48px 拖动带。
+        let (drag, slot) = resolve_title_bar_inline_slot(bar, 343.0, 138.0, Some(spec_undocked));
+        let slot = slot.expect("centered slot must dock when left occupied edge is 343px");
+        assert!(((slot.origin.x + slot.size.x * 0.5) - 720.0).abs() < 1e-3);
+        assert!(drag.size.x >= TITLE_BAR_MIN_DRAG_WIDTH - 1e-3);
+        assert!(slot.origin.x >= 343.0 + TITLE_BAR_MIN_DRAG_WIDTH - 1e-3);
+
+        // 左侧占用挤占至 580px：对称居中无法容纳 min_width，必须回落 None 且拖动带覆盖完整剩余区。
+        let (fallback_drag, fallback_slot) =
+            resolve_title_bar_inline_slot(bar, 580.0, 138.0, Some(spec_undocked));
+        assert!(fallback_slot.is_none());
+        assert!((fallback_drag.origin.x - 580.0).abs() < 1e-3);
+        assert!((fallback_drag.max().x - (1440.0 - 138.0)).abs() < 1e-3);
     }
 }

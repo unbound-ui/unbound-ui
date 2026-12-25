@@ -14,7 +14,7 @@ use unbound_input::{
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
-use unbound_theme::Token;
+use unbound_theme::{TabSizingSettings, TabWidthModePreference, Token};
 
 use crate::frame::{NavigationTransitionInfo, infer_horizontal_transition};
 use crate::primitive::{glyphs_with_opacity, instance, outset_outline_radii, surface};
@@ -522,6 +522,21 @@ impl TabsDesc {
         self
     }
 
+    /// 按统一的 [`TabSizingSettings`] 同步标签宽度分配模式与尺寸约束。
+    #[must_use]
+    pub fn with_tab_sizing(self, sizing: TabSizingSettings) -> Self {
+        let s = sizing.sanitized();
+        match s.mode {
+            TabWidthModePreference::Fixed => self
+                .with_width_mode(TabWidthMode::Fixed)
+                .with_tab_width(s.clamped_fixed_width()),
+            TabWidthModePreference::Adaptive => self.with_width_mode(TabWidthMode::Adaptive {
+                min_width: s.min_width,
+                max_width: s.max_width,
+            }),
+        }
+    }
+
     /// 控制 [`TabViewStyle::ShellChrome`] 激活标签页是否绘制 1px 外描边（默认 `false`，无描边无缝融合）。
     #[must_use]
     pub fn with_shell_active_border(mut self, enabled: bool) -> Self {
@@ -706,15 +721,34 @@ impl TabsDesc {
         }
     }
 
+    /// 非溢出态下全部壳层装饰与操作按钮（左留白、左下拉、前置/尾随动作）的总占用宽度。
+    #[must_use]
+    pub fn chrome_overhead_width(&self) -> f32 {
+        self.shell_left_inset()
+            + self.tab_list_slot_width()
+            + self.leading_cluster_width()
+            + self.add_cluster_width()
+    }
+
+    /// 当前全部标签页按展开上限（或固定宽度）完整排布时的理想总宽度（含壳层装饰与操作按钮，不含溢出滚动按钮）。
+    ///
+    /// 供融合标题栏等宿主容器作为唯一真相源计算标签条宽度，避免调用方手算常量导致宽度漂移。
+    #[must_use]
+    pub fn ideal_width(&self) -> f32 {
+        let ideal_tab_w = match self.width_mode {
+            TabWidthMode::Fixed => self.tab_width.max(24.0),
+            TabWidthMode::Adaptive {
+                min_width,
+                max_width,
+            } => max_width.max(min_width.max(24.0)),
+        };
+        self.chrome_overhead_width() + (self.count() as f32) * ideal_tab_w
+    }
+
     /// 不含溢出滚动按钮时的基础标签条可用宽度。
     #[must_use]
     fn base_strip_width(&self) -> f32 {
-        (self.rect.size.x
-            - self.shell_left_inset()
-            - self.tab_list_slot_width()
-            - self.leading_cluster_width()
-            - self.add_cluster_width())
-        .max(0.0)
+        (self.rect.size.x - self.chrome_overhead_width()).max(0.0)
     }
 
     /// 在给定可用宽度下按当前宽度模式计算单标签宽度。
@@ -5022,5 +5056,53 @@ mod tests {
         let stay_pos = Vec2::new(tab0_r.max().x - 6.0, tab0_r.center().y);
         assert_eq!(desc.handle_pointer_move(&mut drag_st, stay_pos, None), None);
         assert_eq!(drag_st.active_index(&desc), 0);
+    }
+
+    #[test]
+    fn ideal_width_and_tab_sizing_match_rendered_tab_width_without_squeeze() {
+        let items = vec![
+            TabItem::new(1, "Alpha"),
+            TabItem::new(2, "Beta"),
+            TabItem::new(3, "Gamma"),
+        ];
+
+        // 默认自适应设置：容器宽度精确等于 ideal_width() 时，每张标签恰好等于 max_width 且零溢出。
+        let adaptive_sizing = TabSizingSettings::default();
+        let mut adaptive = TabsDesc::new(Rect::ZERO, &[])
+            .with_items(items.clone())
+            .with_style(TabViewStyle::ShellChrome)
+            .with_tab_sizing(adaptive_sizing)
+            .with_addable(true)
+            .with_add_dropdown(true)
+            .with_show_tab_list_button(true)
+            .with_overflow_scroll_buttons(true);
+        // 2.0 (left inset) + 32.0 (tab list) + (4.0 + 32.0 + 5.0 + 24.0) (add split) = 99.0
+        assert!((adaptive.chrome_overhead_width() - 99.0).abs() < 1e-4);
+        let ideal_adaptive = adaptive.ideal_width();
+        assert!((ideal_adaptive - (99.0 + 3.0 * TAB_MAX_WIDTH)).abs() < 1e-4);
+        adaptive.rect = Rect::new(0.0, 0.0, ideal_adaptive, TAB_STRIP_HEIGHT);
+        assert!((adaptive.effective_tab_width() - TAB_MAX_WIDTH).abs() < 1e-4);
+        assert!(!adaptive.overflow_scroll_buttons_active());
+
+        // 固定宽度设置：with_tab_sizing 同步至 Fixed + clamped_fixed_width，ideal_width 同样无挤压。
+        let fixed_sizing = TabSizingSettings {
+            mode: TabWidthModePreference::Fixed,
+            fixed_width: 168.0,
+            min_width: 120.0,
+            max_width: 200.0,
+        };
+        let mut fixed = TabsDesc::new(Rect::ZERO, &[])
+            .with_items(items)
+            .with_style(TabViewStyle::ShellChrome)
+            .with_tab_sizing(fixed_sizing)
+            .with_addable(true)
+            .with_add_dropdown(true)
+            .with_show_tab_list_button(true)
+            .with_overflow_scroll_buttons(true);
+        let ideal_fixed = fixed.ideal_width();
+        assert!((ideal_fixed - (99.0 + 3.0 * 168.0)).abs() < 1e-4);
+        fixed.rect = Rect::new(0.0, 0.0, ideal_fixed, TAB_STRIP_HEIGHT);
+        assert!((fixed.effective_tab_width() - 168.0).abs() < 1e-4);
+        assert!(!fixed.overflow_scroll_buttons_active());
     }
 }
