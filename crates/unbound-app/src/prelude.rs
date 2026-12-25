@@ -31,7 +31,8 @@ pub use crate::layout_transition::LayoutTransitionConfig;
 pub use crate::multi_window::{
     BeforeGpuRecoveryHook, BeforeRenderContextHook, BeforeRenderHook, MultiWindowConfig,
     MultiWindowCoordinator, MultiWindowFactory, WindowContext, WindowCreatedHook, WindowGeometry,
-    run_multi_window, run_multi_window_with_config,
+    run_multi_window, run_multi_window_with_config, run_multi_window_with_host,
+    run_multi_window_with_host_config,
 };
 pub use crate::multi_window_workspace_host::MultiWindowWorkspaceHost;
 pub use crate::panel_stack::{
@@ -86,7 +87,8 @@ pub use crate::tray::{
     compute_tray_menu_popup_rect,
 };
 pub use crate::window_runner::{
-    ViewportPassFactory, WindowedRunner, run_windowed, run_windowed_with_hwnd,
+    ViewportPassFactory, WindowedRunOptions, WindowedRunner, run_windowed, run_windowed_with_host,
+    run_windowed_with_hwnd, run_windowed_with_options,
 };
 pub use crate::workspace_delegate::{
     DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext,

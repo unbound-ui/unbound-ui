@@ -39,11 +39,19 @@ pub fn create_devtools_text_engine() -> TextEngine {
     TextEngine::with_cache_budget(DEVTOOLS_TEXT_CACHE_BUDGET_BYTES)
 }
 
+/// 返回独立 DevTools 原生窗口绑定的宿主能力（固定为 [`crate::host_capabilities::HostCapabilities::desktop_app`]）。
+///
+/// 即使宿主主窗口处于 `BareSurface` 裸表面模式，独立 DevTools 辅助窗口仍按单窗粒度享有完整的桌面应用能力。
+#[must_use]
+pub const fn devtools_window_host_capabilities() -> crate::host_capabilities::HostCapabilities {
+    crate::host_capabilities::HostCapabilities::desktop_app()
+}
+
 /// 构造 Chrome 风格独立 DevTools 原生窗口的标准配置（启用系统原生标题栏装饰与自由缩放）。
 #[must_use]
 pub fn devtools_window_config(target_title: &str) -> WindowConfig {
     let title = format_devtools_window_title(target_title);
-    WindowConfig {
+    let config = WindowConfig {
         title,
         width: DEVTOOLS_WINDOW_DEFAULT_WIDTH,
         height: DEVTOOLS_WINDOW_DEFAULT_HEIGHT,
@@ -54,7 +62,8 @@ pub fn devtools_window_config(target_title: &str) -> WindowConfig {
         visible: true,
         role: WindowRole::Standard,
         ..WindowConfig::default()
-    }
+    };
+    devtools_window_host_capabilities().apply_to_window_config(config)
 }
 
 /// 格式化独立 DevTools 窗口标题（`"DevTools - <target_title>"`）。

@@ -308,10 +308,11 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.is_ime_allowed()
     }
 
-    /// 返回当前窗口运行时综合停靠准入状态（显式允许、无不透明覆盖层遮挡且非全屏）。
+    /// 返回当前窗口运行时综合停靠准入状态（宿主能力允许、显式允许、无不透明覆盖层遮挡且非全屏）。
     #[must_use]
     pub fn runtime_accepts_dock_drop(&self) -> bool {
-        self.dock_drop_enabled()
+        self.host_capabilities.cross_window_docking
+            && self.dock_drop_enabled()
             && !self.window_content_overlay().is_occluding_background()
             && !self.is_fullscreen()
     }

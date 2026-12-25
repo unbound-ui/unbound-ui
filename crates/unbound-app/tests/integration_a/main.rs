@@ -22,6 +22,7 @@ mod gesture_session;
 mod global_drag_state_contract;
 #[cfg(feature = "control-plane")]
 mod headless_launch;
+mod host_profile_runner;
 mod icon_motion_runtime;
 mod modal_resize;
 mod outline_system;

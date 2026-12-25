@@ -911,6 +911,8 @@ pub type HeadlessFrameCallback<A> = Box<dyn FnMut(&mut AppRuntime<A>)>;
 
 /// 单窗无头宿主扩展钩子配置（供运行器自动分流与高级调用方复用）。
 pub struct HeadlessSingleWindowHooks<A: Application> {
+    /// 单窗绑定的宿主能力集（默认 `HostCapabilities::desktop_app()`）。
+    pub host_capabilities: crate::host_capabilities::HostCapabilities,
     /// 每帧步进前执行的宿主回调（与 `run_windowed_with_hooks` 的 `on_frame` 同构）。
     pub on_frame: Option<HeadlessFrameCallback<A>>,
     /// UI 线程 `app.*` 控制面扩展处理器。
@@ -928,6 +930,7 @@ pub struct HeadlessSingleWindowHooks<A: Application> {
 impl<A: Application> Default for HeadlessSingleWindowHooks<A> {
     fn default() -> Self {
         Self {
+            host_capabilities: crate::host_capabilities::HostCapabilities::desktop_app(),
             on_frame: None,
             extension: None,
             screenshot: None,
@@ -936,6 +939,32 @@ impl<A: Application> Default for HeadlessSingleWindowHooks<A> {
             smoke_frames: None,
         }
     }
+}
+
+/// 严格按宿主策略与 Kill Switch 启动无头控制面网关：
+/// 绝不将 [`ControlPlanePolicy::Disabled`] 静默覆写为 `Enabled`。
+fn start_headless_control_gateway(
+    config: ControlPlaneConfig,
+    offscreen: bool,
+) -> std::io::Result<ControlPlaneGateway> {
+    if config.policy == ControlPlanePolicy::Disabled {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "control plane disabled by host policy",
+        ));
+    }
+    let mut cfg = config.with_headless(true).with_test_injectors(true);
+    if offscreen {
+        cfg = cfg.with_offscreen(true);
+    }
+    // 仅在策略允许（非 Disabled）时启用网关；Kill Switch 仍由 ControlPlaneGateway::start 内部最高优先级裁决。
+    if cfg.policy == ControlPlanePolicy::Auto && !cfg.should_enable() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "control plane disabled by kill switch or runtime policy",
+        ));
+    }
+    ControlPlaneGateway::start(cfg)
 }
 
 /// 在无窗口后台宿主模式下运行 [`Application`] 并托管控制面网关（`<app> --headless --ctl`）。
@@ -997,7 +1026,11 @@ pub fn run_headless_control_host_with_hooks<A: Application>(
 
     let w = width.max(1);
     let h = height.max(1);
-    let mut runtime = AppRuntime::new(app, Vec2::new(w as f32, h as f32));
+    let mut runtime = AppRuntime::with_host_capabilities(
+        app,
+        Vec2::new(w as f32, h as f32),
+        hooks.host_capabilities,
+    );
 
     if let Some(smoke_frames) = hooks.smoke_frames {
         let frames = smoke_frames.max(1);
@@ -1013,11 +1046,7 @@ pub fn run_headless_control_host_with_hooks<A: Application>(
     }
 
     signal::install_graceful_shutdown_handler();
-    let config = config
-        .with_headless(true)
-        .with_test_injectors(true)
-        .with_policy(ControlPlanePolicy::Enabled);
-    let gateway = ControlPlaneGateway::start(config)?;
+    let gateway = start_headless_control_gateway(config, false)?;
     if !hooks.custom_commands.is_empty() {
         gateway.register_custom_commands(hooks.custom_commands);
     }
@@ -1195,8 +1224,9 @@ fn run_headless_offscreen_control_host<A: Application>(
 
     let w = width.max(1);
     let h = height.max(1);
-    let mut harness = OffscreenTestHarness::try_new(app, w, h)
-        .map_err(|err| std::io::Error::other(format!("offscreen Vulkan init failed: {err}")))?;
+    let mut harness =
+        OffscreenTestHarness::try_new_with_host_capabilities(app, w, h, hooks.host_capabilities)
+            .map_err(|err| std::io::Error::other(format!("offscreen Vulkan init failed: {err}")))?;
 
     if let Some(smoke_frames) = hooks.smoke_frames {
         let frames = smoke_frames.max(1);
@@ -1219,12 +1249,7 @@ fn run_headless_offscreen_control_host<A: Application>(
     let initial_frame = harness.render_frame(0.0).map_err(std::io::Error::other)?;
     let latest_frame = Arc::new(Mutex::new(initial_frame));
 
-    let config = config
-        .with_headless(true)
-        .with_offscreen(true)
-        .with_test_injectors(true)
-        .with_policy(ControlPlanePolicy::Enabled);
-    let gateway = ControlPlaneGateway::start(config)?;
+    let gateway = start_headless_control_gateway(config, true)?;
     if !hooks.custom_commands.is_empty() {
         gateway.register_custom_commands(hooks.custom_commands);
     }
@@ -1380,6 +1405,8 @@ fn run_headless_offscreen_control_host<A: Application>(
 
 /// 多窗无头宿主钩子与冒烟模式配置（与 [`crate::MultiWindowConfig`] 100% 同构）。
 pub struct HeadlessMultiWindowHooks<A: Application> {
+    /// 主窗绑定的宿主能力集（默认 `HostCapabilities::desktop_app()`）。
+    pub host_capabilities: crate::host_capabilities::HostCapabilities,
     /// 每帧渲染前钩子（与桌面多窗路径复用同一份 `BeforeRenderHook`）。
     pub on_before_render: Option<crate::multi_window::BeforeRenderHook<A>>,
     /// 每帧渲染前受管上下文钩子（与桌面多窗路径复用同一份 `BeforeRenderContextHook`）。
@@ -1403,6 +1430,7 @@ pub struct HeadlessMultiWindowHooks<A: Application> {
 impl<A: Application> Default for HeadlessMultiWindowHooks<A> {
     fn default() -> Self {
         Self {
+            host_capabilities: crate::host_capabilities::HostCapabilities::desktop_app(),
             on_before_render: None,
             on_before_render_context: None,
             control_extension: None,
@@ -1469,14 +1497,19 @@ where
 
     #[cfg(feature = "offscreen")]
     let mut harness = if offscreen_enabled {
-        VirtualDesktopHarness::try_new_offscreen(primary_config, factory)
-            .map_err(|err| std::io::Error::other(format!("offscreen Vulkan init failed: {err}")))?
+        VirtualDesktopHarness::try_new_offscreen_with_host(
+            primary_config,
+            hooks.host_capabilities,
+            factory,
+        )
+        .map_err(|err| std::io::Error::other(format!("offscreen Vulkan init failed: {err}")))?
     } else {
-        VirtualDesktopHarness::new(primary_config, factory)
+        VirtualDesktopHarness::new_with_host(primary_config, hooks.host_capabilities, factory)
     };
 
     #[cfg(not(feature = "offscreen"))]
-    let mut harness = VirtualDesktopHarness::new(primary_config, factory);
+    let mut harness =
+        VirtualDesktopHarness::new_with_host(primary_config, hooks.host_capabilities, factory);
 
     // 100% 复用桌面路径的 `on_before_render` 钩子。
     harness.coordinator_mut().on_before_render = hooks.on_before_render;
@@ -1513,11 +1546,7 @@ where
     signal::install_graceful_shutdown_handler();
     let _ = harness.step_frame(1.0 / 60.0);
 
-    let config = config
-        .with_headless(true)
-        .with_test_injectors(true)
-        .with_policy(ControlPlanePolicy::Enabled);
-    let gateway = ControlPlaneGateway::start(config)?;
+    let gateway = start_headless_control_gateway(config, false)?;
     if !hooks.custom_commands.is_empty() {
         gateway.register_custom_commands(hooks.custom_commands);
     }

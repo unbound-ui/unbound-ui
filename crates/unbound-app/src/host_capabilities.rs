@@ -251,6 +251,21 @@ impl HostCapabilities {
         self
     }
 
+    /// 将宿主能力收敛到原生窗口配置 [`WindowConfig`]，同时完整保留调用方 `decorations` 设置。
+    ///
+    /// - 绝不覆写 `config.decorations`；
+    /// - `enable_file_drop` 与 `enable_a11y` 按单调合取（`config.xxx && self.xxx`）收敛，
+    ///   使调用方显式关闭或宿主能力禁用时均生效。
+    #[must_use]
+    pub fn apply_to_window_config(
+        &self,
+        mut config: unbound_platform::WindowConfig,
+    ) -> unbound_platform::WindowConfig {
+        config.enable_file_drop = config.enable_file_drop && self.platform_file_drop;
+        config.enable_a11y = config.enable_a11y && self.platform_a11y;
+        config
+    }
+
     /// 纯函数判定本次启动是否应执行无头自动分流。
     ///
     /// 仅当 `allow_headless_routing == true` 且启动选项显式请求无头模式时返回 `true`。
@@ -564,5 +579,35 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn apply_to_window_config_preserves_decorations_and_monotonically_converges_primitives() {
+        let decorated = unbound_platform::WindowConfig {
+            decorations: true,
+            enable_file_drop: true,
+            enable_a11y: true,
+            ..unbound_platform::WindowConfig::default()
+        };
+        let bare = HostCapabilities::bare_surface().apply_to_window_config(decorated.clone());
+        assert!(bare.decorations);
+        assert!(!bare.enable_file_drop);
+        assert!(!bare.enable_a11y);
+
+        let desktop = HostCapabilities::desktop_app().apply_to_window_config(decorated);
+        assert!(desktop.decorations);
+        assert!(desktop.enable_file_drop);
+        assert!(desktop.enable_a11y);
+
+        let opted_out = unbound_platform::WindowConfig {
+            decorations: false,
+            enable_file_drop: false,
+            enable_a11y: false,
+            ..unbound_platform::WindowConfig::default()
+        };
+        let desktop_opted_out = HostCapabilities::desktop_app().apply_to_window_config(opted_out);
+        assert!(!desktop_opted_out.decorations);
+        assert!(!desktop_opted_out.enable_file_drop);
+        assert!(!desktop_opted_out.enable_a11y);
     }
 }

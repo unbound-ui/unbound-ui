@@ -87,6 +87,18 @@ pub enum WindowAcquireStrategy {
 pub trait MultiWindowFactory<A: Application> {
     /// 当协调器打开或注册编号为 `id` 的窗口时，根据其配置构造应用实例。
     fn create(&mut self, id: WindowId, config: &WindowConfig) -> A;
+
+    /// 可选：按单窗粒度返回该窗口的显式宿主能力覆写。
+    ///
+    /// 返回 `None` 时沿用请求显式绑定的能力或协调器主窗能力（支持混合拓扑，例如
+    /// `BareSurface` 主窗 + `DesktopApp` 次窗/独立调试窗）。
+    fn host_capabilities(
+        &self,
+        _id: WindowId,
+        _config: &WindowConfig,
+    ) -> Option<crate::host_capabilities::HostCapabilities> {
+        None
+    }
 }
 
 impl<A, F> MultiWindowFactory<A> for F
@@ -219,8 +231,8 @@ pub struct WindowContext<A: Application> {
     was_suspended: bool,
     /// 零窗后台常驻与托盘休眠状态机（跟踪当前窗口可见性与 `HideToTray` 恢复意图）。
     residency: crate::WindowResidencyState,
-    /// 当前窗口绑定的浅/深双态应用图标（用于任务栏热切换与启动画面居中大图标）。
-    app_icon: crate::icon::AppIcon,
+    /// 当前窗口绑定的浅/深双态应用图标（`BareSurface` 未显式提供时为 `None`，不注入框架默认图标）。
+    app_icon: Option<crate::icon::AppIcon>,
     /// 最近一次已应用到原生窗口的图标深浅态（避免每帧重复下发 `WM_SETICON`）。
     applied_icon_dark: Option<bool>,
     /// 启动画面浅色大图标已上传的外部 Bindless 纹理槽位。
@@ -264,9 +276,33 @@ impl<A: Application> WindowContext<A> {
         *Self::new_boxed(app, config)
     }
 
+    /// 按显式 [`crate::host_capabilities::HostCapabilities`] 创建独立窗口上下文。
+    #[must_use]
+    pub fn new_with_host_capabilities(
+        app: A,
+        config: &WindowConfig,
+        host_capabilities: crate::host_capabilities::HostCapabilities,
+    ) -> Self {
+        *Self::new_boxed_with_host_capabilities(app, config, host_capabilities)
+    }
+
     /// 直接在堆上构造独立窗口上下文，避免调用方在栈上传递或移动完整 `WindowContext<A>`。
     #[must_use]
     pub fn new_boxed(app: A, config: &WindowConfig) -> Box<Self> {
+        Self::new_boxed_with_host_capabilities(
+            app,
+            config,
+            crate::host_capabilities::HostCapabilities::desktop_app(),
+        )
+    }
+
+    /// 直接在堆上按显式 [`crate::host_capabilities::HostCapabilities`] 构造独立窗口上下文。
+    #[must_use]
+    pub fn new_boxed_with_host_capabilities(
+        app: A,
+        config: &WindowConfig,
+        host_capabilities: crate::host_capabilities::HostCapabilities,
+    ) -> Box<Self> {
         let (w, h) = (config.width.max(1), config.height.max(1));
         let viewport = Vec2::new(w as f32, h as f32);
         let initial_outer_bounds = match config.position {
@@ -275,7 +311,7 @@ impl<A: Application> WindowContext<A> {
             }
             _ => ScreenRect::new(0, 0, w, h),
         };
-        let mut runtime = AppRuntime::new(app, viewport);
+        let mut runtime = AppRuntime::with_host_capabilities(app, viewport, host_capabilities);
         runtime.set_window_outer_bounds(initial_outer_bounds);
         // 若应用在 init() 中已通过 ctx.set_backdrop 显式指定后景材质，则以应用偏好为准，不再被 config.backdrop 覆写。
         if runtime.backdrop().is_none() && config.backdrop.is_some() {
@@ -347,7 +383,9 @@ impl<A: Application> WindowContext<A> {
                 residency.set_visible(config.visible);
                 residency
             },
-            app_icon: crate::icon::AppIcon::framework_default(),
+            app_icon: host_capabilities
+                .default_window_icon
+                .then(crate::icon::AppIcon::framework_default),
             applied_icon_dark: None,
             splash_icon_light_slot: None,
             splash_icon_dark_slot: None,
@@ -1433,7 +1471,7 @@ impl<A: Application> WindowContext<A> {
             renderer: &mut self.renderer,
             surface_alpha: &mut self.surface_alpha,
             swapchain_dirty: &mut self.swapchain_dirty,
-            app_icon: &self.app_icon,
+            app_icon: self.app_icon.as_ref(),
             applied_icon_dark: &mut self.applied_icon_dark,
         }
         .sync_appearance(&self.runtime, &self.theme_driver, window);
@@ -1561,6 +1599,8 @@ pub type BeforeGpuRecoveryHook = Box<dyn FnMut() + 'static>;
 pub struct MultiWindowConfig<A: Application> {
     /// 主窗口初始配置。
     pub primary_config: WindowConfig,
+    /// 主窗口绑定的宿主能力集（次窗默认继承，可通过 `MultiWindowFactory::host_capabilities` 或单窗打开请求覆写）。
+    pub host_capabilities: crate::host_capabilities::HostCapabilities,
     /// 每个主/辅助原生窗口创建完成后的可选回调钩子。
     pub on_window_created: Option<WindowCreatedHook>,
     /// 每扇窗口每帧渲染前的可选回调钩子（用于外部纹理上传与帧前资产同步）。
@@ -1598,11 +1638,33 @@ impl<A: Application> Default for MultiWindowConfig<A> {
 }
 
 impl<A: Application> MultiWindowConfig<A> {
-    /// 基于主窗口配置构造默认多窗口配置。
+    /// 基于主窗口配置构造默认多窗口配置（过渡兼容入口，使用 `DesktopApp` 能力集）。
     #[must_use]
     pub fn new(primary_config: WindowConfig) -> Self {
+        Self::with_host_capabilities(
+            crate::host_capabilities::HostCapabilities::desktop_app(),
+            primary_config,
+        )
+    }
+
+    /// 按显式 [`crate::host_capabilities::HostProfile`] 构造多窗口配置。
+    #[must_use]
+    pub fn with_host(
+        profile: crate::host_capabilities::HostProfile,
+        primary_config: WindowConfig,
+    ) -> Self {
+        Self::with_host_capabilities(profile.capabilities(), primary_config)
+    }
+
+    /// 按显式 [`crate::host_capabilities::HostCapabilities`] 构造多窗口配置。
+    #[must_use]
+    pub fn with_host_capabilities(
+        host_capabilities: crate::host_capabilities::HostCapabilities,
+        primary_config: WindowConfig,
+    ) -> Self {
         Self {
             primary_config,
+            host_capabilities,
             on_window_created: None,
             on_before_render: None,
             on_before_render_context: None,
@@ -1612,7 +1674,8 @@ impl<A: Application> MultiWindowConfig<A> {
             startup_handle: None,
             pipeline_cache_path: None,
             #[cfg(feature = "control-plane")]
-            control_plane_config: ControlPlaneConfig::default(),
+            control_plane_config: ControlPlaneConfig::default()
+                .with_policy(host_capabilities.control_plane_policy),
             #[cfg(feature = "control-plane")]
             control_extension: None,
             #[cfg(feature = "control-plane")]
@@ -1620,6 +1683,37 @@ impl<A: Application> MultiWindowConfig<A> {
             #[cfg(feature = "control-plane")]
             gateway_extension: None,
         }
+    }
+
+    /// 计算经主窗宿主能力收敛后的原生 [`WindowConfig`]（完整保留调用方 `decorations`）。
+    #[must_use]
+    pub fn resolve_primary_window_config(&self) -> WindowConfig {
+        self.host_capabilities
+            .apply_to_window_config(self.primary_config.clone())
+    }
+
+    /// 判断主窗是否应执行桌面专属启动预热。
+    #[must_use]
+    pub const fn should_run_desktop_startup_warmup(&self) -> bool {
+        self.host_capabilities.desktop_startup_warmup
+    }
+
+    /// 按主窗宿主能力裁决本次启动是否应进入无头自动分流。
+    #[must_use]
+    pub const fn should_route_headless(&self, launch: crate::launch::LaunchOptions) -> bool {
+        self.host_capabilities.effective_headless_routing(launch)
+    }
+
+    /// 按主窗宿主能力与启动参数收敛控制面配置。
+    #[cfg(feature = "control-plane")]
+    #[must_use]
+    pub fn resolve_control_plane_config(
+        &self,
+        launch: crate::launch::LaunchOptions,
+    ) -> ControlPlaneConfig {
+        self.control_plane_config
+            .clone()
+            .apply_launch_options_for_host(launch, &self.host_capabilities)
     }
 
     /// 绑定窗口创建完成回调钩子。
@@ -1722,12 +1816,13 @@ impl<A: Application> MultiWindowConfig<A> {
 
 use unbound_platform::FloatingLiveSync;
 
-/// 待创建的原生窗口请求及其可选发起方元数据 `(requester_id, tag)`。
+/// 待创建的原生窗口请求及其可选发起方元数据 `(requester_id, tag)` 与单窗宿主能力覆写。
 #[derive(Clone, Debug)]
 struct PendingWindowRequest {
     config: WindowConfig,
     floating_origin: Option<(WindowId, u64)>,
     defer_show_on_first_frame: bool,
+    host_capabilities: Option<crate::host_capabilities::HostCapabilities>,
 }
 
 impl PendingWindowRequest {
@@ -1736,6 +1831,19 @@ impl PendingWindowRequest {
             config,
             floating_origin: None,
             defer_show_on_first_frame: false,
+            host_capabilities: None,
+        }
+    }
+
+    fn plain_with_host(
+        config: WindowConfig,
+        host_capabilities: crate::host_capabilities::HostCapabilities,
+    ) -> Self {
+        Self {
+            config,
+            floating_origin: None,
+            defer_show_on_first_frame: false,
+            host_capabilities: Some(host_capabilities),
         }
     }
 
@@ -1749,6 +1857,7 @@ impl PendingWindowRequest {
             config,
             floating_origin: Some((requester_id, tag)),
             defer_show_on_first_frame: defer_show,
+            host_capabilities: None,
         }
     }
 }
@@ -1889,12 +1998,13 @@ pub struct MultiWindowCoordinator<A: Application> {
     /// 本轮事件泵末尾待激活并置顶到前台的目标原生窗口 ID 队列。
     pending_window_activations: Vec<WindowId>,
     primary_config: WindowConfig,
+    primary_host_capabilities: crate::host_capabilities::HostCapabilities,
     factory: Box<dyn MultiWindowFactory<A>>,
     on_window_created: Option<WindowCreatedHook>,
     pub(crate) on_before_render: Option<BeforeRenderHook<A>>,
     pub(crate) on_before_render_context: Option<BeforeRenderContextHook<A>>,
     pub(crate) on_before_gpu_recovery: Option<BeforeGpuRecoveryHook>,
-    app_icon: crate::icon::AppIcon,
+    app_icon: Option<crate::icon::AppIcon>,
     primary_splash: crate::splash::SplashConfig,
     primary_startup_handle: Option<crate::splash::StartupHandle>,
     pipeline_cache_path: Option<std::path::PathBuf>,
@@ -2028,9 +2138,26 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .and_then(|ctx| ctx.runtime.canvas_camera())
     }
 
-    /// 创建多窗口协调器并保存主窗口配置与窗口实例工厂。
+    /// 创建多窗口协调器并保存主窗口配置与窗口实例工厂（过渡兼容入口，默认 `DesktopApp`）。
     #[must_use]
     pub fn new<F>(primary_config: WindowConfig, factory: F) -> Self
+    where
+        F: MultiWindowFactory<A> + 'static,
+    {
+        Self::new_with_host(
+            primary_config,
+            crate::host_capabilities::HostCapabilities::desktop_app(),
+            factory,
+        )
+    }
+
+    /// 按显式主窗 [`crate::host_capabilities::HostCapabilities`] 创建多窗口协调器。
+    #[must_use]
+    pub fn new_with_host<F>(
+        primary_config: WindowConfig,
+        primary_host_capabilities: crate::host_capabilities::HostCapabilities,
+        factory: F,
+    ) -> Self
     where
         F: MultiWindowFactory<A> + 'static,
     {
@@ -2056,12 +2183,15 @@ impl<A: Application> MultiWindowCoordinator<A> {
             pending_shield_syncs: FxHashMap::default(),
             pending_window_activations: Vec::new(),
             primary_config,
+            primary_host_capabilities,
             factory: Box::new(factory),
             on_window_created: None,
             on_before_render: None,
             on_before_render_context: None,
             on_before_gpu_recovery: None,
-            app_icon: crate::icon::AppIcon::framework_default(),
+            app_icon: primary_host_capabilities
+                .default_window_icon
+                .then(crate::icon::AppIcon::framework_default),
             primary_splash: crate::splash::SplashConfig::disabled(),
             primary_startup_handle: None,
             pipeline_cache_path: None,
@@ -2407,12 +2537,92 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.window_acquire_strategy = strategy;
     }
 
-    /// 将新窗口打开请求压入待建窗队列（若未显式设置令牌则自动分配 [`WindowLaunchToken`]）。
+    /// 返回主窗口绑定的默认宿主能力集。
+    #[must_use]
+    pub const fn primary_host_capabilities(&self) -> crate::host_capabilities::HostCapabilities {
+        self.primary_host_capabilities
+    }
+
+    /// 查询指定窗口绑定的宿主能力集。
+    #[must_use]
+    pub fn window_host_capabilities(
+        &self,
+        id: WindowId,
+    ) -> Option<crate::host_capabilities::HostCapabilities> {
+        self.registry
+            .get(id)
+            .map(|ctx| *ctx.runtime.host_capabilities())
+    }
+
+    /// 查询指定窗口绑定的宿主预设档位。
+    #[must_use]
+    pub fn window_host_profile(
+        &self,
+        id: WindowId,
+    ) -> Option<crate::host_capabilities::HostProfile> {
+        self.registry.get(id).map(|ctx| ctx.runtime.host_profile())
+    }
+
+    /// 查询指定窗口是否持有待下发的应用图标。
+    #[must_use]
+    pub fn window_has_app_icon(&self, id: WindowId) -> Option<bool> {
+        self.registry.get(id).map(|ctx| ctx.app_icon.is_some())
+    }
+
+    /// 返回当前已注册窗口中是否存在任意启用了跨窗停靠能力的窗口。
+    #[must_use]
+    pub fn has_any_cross_window_docking_window(&self) -> bool {
+        self.registry.iter().any(|slot| {
+            self.registry
+                .get(slot.id)
+                .is_some_and(|ctx| ctx.runtime.host_capabilities().cross_window_docking)
+        })
+    }
+
+    /// 按单窗粒度解析目标窗口的最终宿主能力集与窗口图标。
+    fn resolve_window_host_capabilities(
+        &self,
+        id: WindowId,
+        config: &WindowConfig,
+        explicit_override: Option<crate::host_capabilities::HostCapabilities>,
+    ) -> crate::host_capabilities::HostCapabilities {
+        explicit_override
+            .or_else(|| self.factory.host_capabilities(id, config))
+            .unwrap_or(self.primary_host_capabilities)
+    }
+
+    fn resolve_window_app_icon(
+        &self,
+        host_capabilities: crate::host_capabilities::HostCapabilities,
+    ) -> Option<crate::icon::AppIcon> {
+        if let Some(ref icon) = self.app_icon {
+            return Some(icon.clone());
+        }
+        host_capabilities
+            .default_window_icon
+            .then(crate::icon::AppIcon::framework_default)
+    }
+
+    /// 将新窗口打开请求压入待建窗队列（完整尊重调用方 `decorations`，若未显式设置令牌则自动分配 [`WindowLaunchToken`]）。
     pub fn queue_window(&mut self, mut config: WindowConfig) {
-        config.decorations = false;
         let _ = ensure_launch_token(&mut config);
         self.pending_windows
             .push_back(PendingWindowRequest::plain(config));
+    }
+
+    /// 按显式单窗 [`crate::host_capabilities::HostCapabilities`] 将新窗口打开请求压入待建窗队列。
+    pub fn queue_window_with_host(
+        &mut self,
+        mut config: WindowConfig,
+        host_capabilities: crate::host_capabilities::HostCapabilities,
+    ) {
+        config = host_capabilities.apply_to_window_config(config);
+        let _ = ensure_launch_token(&mut config);
+        self.pending_windows
+            .push_back(PendingWindowRequest::plain_with_host(
+                config,
+                host_capabilities,
+            ));
     }
 
     /// 按 [`WindowLaunchToken`] 从待建窗队列中精确取出对应配置并转入待完成表。
@@ -2456,7 +2666,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .position(|req| req.config.launch_token == Some(token))?;
         let req = self.pending_created_configs.remove(idx)?;
         let config = req.config.clone();
-        self.register_headless_window(id, req.config);
+        if let Some(host_caps) = req.host_capabilities {
+            self.register_headless_window_with_host(id, req.config, host_caps);
+        } else {
+            self.register_headless_window(id, req.config);
+        }
         if let Some((requester_id, tag)) = req.floating_origin {
             if self.registry.get(id).is_some() {
                 self.floating_window_owners.insert(id, requester_id);
@@ -2693,12 +2907,26 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
     /// 无头注册一个窗口上下文（主要用于无头多窗口测试与集成验证）。
     pub fn register_headless_window(&mut self, id: WindowId, config: WindowConfig) {
+        let host_caps = self.resolve_window_host_capabilities(id, &config, None);
+        self.register_headless_window_with_host(id, config, host_caps);
+    }
+
+    /// 按显式单窗 [`crate::host_capabilities::HostCapabilities`] 无头注册一个窗口上下文。
+    pub fn register_headless_window_with_host(
+        &mut self,
+        id: WindowId,
+        config: WindowConfig,
+        host_capabilities: crate::host_capabilities::HostCapabilities,
+    ) {
         if config.role != WindowRole::Standard {
             self.register_headless_floating_window(id, config);
             return;
         }
+        let config = host_capabilities.apply_to_window_config(config);
         let app = self.factory.create(id, &config);
-        let mut ctx = WindowContext::new_boxed(app, &config);
+        let mut ctx =
+            WindowContext::new_boxed_with_host_capabilities(app, &config, host_capabilities);
+        ctx.app_icon = self.resolve_window_app_icon(host_capabilities);
         if let Some(waker) = &self.waker {
             ctx.runtime
                 .set_waker(Arc::new(SignalWaker(Arc::clone(waker))));
@@ -3695,8 +3923,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
     /// 当前是否允许工作区停靠与分屏预览（数据拖拽期间强制屏蔽）。
     #[must_use]
-    pub const fn allows_workspace_docking(&self) -> bool {
-        self.drag_arbitrator.allows_workspace_docking()
+    pub fn allows_workspace_docking(&self) -> bool {
+        self.has_any_cross_window_docking_window()
+            && self.drag_arbitrator.allows_workspace_docking()
     }
 
     /// 返回当前同步中的统一拖拽反馈胶囊规格（若有）。
@@ -5551,7 +5780,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 let mut handled_close_or_hide = false;
                 match cmd {
                     WindowCommand::OpenWindow(mut config) => {
-                        config.decorations = false;
                         let _ = ensure_launch_token(&mut config);
                         self.coordinator
                             .pending_windows
@@ -6499,11 +6727,16 @@ impl<A: Application> MultiWindowCoordinator<A> {
         state: &mut PlatformState,
         window: &NativeWindow,
         config: WindowConfig,
+        explicit_host_capabilities: Option<crate::host_capabilities::HostCapabilities>,
     ) {
         let id = platform_window_id(window);
+        let host_capabilities =
+            self.resolve_window_host_capabilities(id, &config, explicit_host_capabilities);
+        let config = host_capabilities.apply_to_window_config(config);
         let app = self.factory.create(id, &config);
-        let mut ctx = WindowContext::new_boxed(app, &config);
-        ctx.app_icon = self.app_icon.clone();
+        let mut ctx =
+            WindowContext::new_boxed_with_host_capabilities(app, &config, host_capabilities);
+        ctx.app_icon = self.resolve_window_app_icon(host_capabilities);
         if self.configure_primary_splash_for_ctx(&mut ctx, config.role)
             && ctx.deferred_show_on_first_frame
         {
@@ -7113,7 +7346,6 @@ impl<A: Application> MultiWindowCoordinator<A> {
                             }
                         }
                         WindowCommand::OpenWindow(mut config) => {
-                            config.decorations = false;
                             let _ = ensure_launch_token(&mut config);
                             self.coordinator
                                 .pending_windows
@@ -8610,7 +8842,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         self.startup_trace
             .mark(crate::startup_trace::StartupMilestone::WindowCreated);
         let config = self.primary_config.clone();
-        self.attach_window_gpu(state, window, config);
+        self.attach_window_gpu(state, window, config, Some(self.primary_host_capabilities));
     }
 
     fn window_created(&mut self, state: &mut PlatformState, window: &NativeWindow) {
@@ -8681,7 +8913,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             .unwrap_or_else(|| PendingWindowRequest::plain(self.primary_config.clone()));
         let new_id = platform_window_id(window);
         let defer_ghost_show = req.defer_show_on_first_frame;
-        self.attach_window_gpu(state, window, req.config);
+        self.attach_window_gpu(state, window, req.config, req.host_capabilities);
         if defer_ghost_show && let Some(ctx) = self.registry.get_mut(new_id) {
             let now = Instant::now();
             ctx.deferred_show_on_first_frame = true;
@@ -10274,8 +10506,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         let splash_overlay = if let Some(splash_ctrl) = ctx.splash.as_mut() {
                             if splash_ctrl.is_active() {
                                 if ctx.splash_icon_light_slot.is_none() {
-                                    if let Some(frame) =
-                                        ctx.app_icon.best_frame_for_theme(256, false)
+                                    if let Some(frame) = ctx
+                                        .app_icon
+                                        .as_ref()
+                                        .and_then(|icon| icon.best_frame_for_theme(256, false))
                                     {
                                         let desc = unbound_gpu::ManagedExternalTextureDesc::new(
                                             frame.width,
@@ -10290,10 +10524,15 @@ impl<A: Application> MultiWindowCoordinator<A> {
                                     }
                                 }
                                 if ctx.splash_icon_dark_slot.is_none()
-                                    && ctx.app_icon.has_dark_variant()
+                                    && ctx
+                                        .app_icon
+                                        .as_ref()
+                                        .is_some_and(crate::icon::AppIcon::has_dark_variant)
                                 {
-                                    if let Some(frame) =
-                                        ctx.app_icon.best_frame_for_theme(256, true)
+                                    if let Some(frame) = ctx
+                                        .app_icon
+                                        .as_ref()
+                                        .and_then(|icon| icon.best_frame_for_theme(256, true))
                                     {
                                         let desc = unbound_gpu::ManagedExternalTextureDesc::new(
                                             frame.width,
@@ -10770,6 +11009,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                                     self.startup_trace
                                         .mark(crate::startup_trace::StartupMilestone::FirstPresent);
                                     if !self.post_present_warmup_triggered
+                                        && self.primary_host_capabilities.desktop_startup_warmup
                                         && !self.startup_trace.exit_after_first_present()
                                     {
                                         self.post_present_warmup_triggered = true;
@@ -11024,7 +11264,41 @@ impl<A: Application> MultiWindowCoordinator<A> {
     }
 }
 
-/// 启动多窗口共享设备应用的顶层入口函数。
+/// 按显式 [`crate::host_capabilities::HostProfile`] 启动多窗口共享设备应用（推荐显式入口）。
+///
+/// # Errors
+/// 平台窗口创建或事件循环初始化失败时返回 [`PlatformError`]。
+pub fn run_multi_window_with_host<A, F>(
+    profile: crate::host_capabilities::HostProfile,
+    primary_config: WindowConfig,
+    factory: F,
+) -> Result<(), PlatformError>
+where
+    A: Application + 'static,
+    F: MultiWindowFactory<A> + 'static,
+{
+    run_multi_window_with_host_config(
+        MultiWindowConfig::with_host(profile, primary_config),
+        factory,
+    )
+}
+
+/// 按显式宿主配置启动多窗口共享设备应用。
+///
+/// # Errors
+/// 平台窗口创建或事件循环初始化失败时返回 [`PlatformError`]。
+pub fn run_multi_window_with_host_config<A, F>(
+    config: MultiWindowConfig<A>,
+    factory: F,
+) -> Result<(), PlatformError>
+where
+    A: Application + 'static,
+    F: MultiWindowFactory<A> + 'static,
+{
+    run_multi_window_with_config(config, factory)
+}
+
+/// 启动多窗口共享设备应用的顶层入口函数（过渡兼容入口，默认 `DesktopApp`）。
 ///
 /// # Errors
 /// 平台窗口创建或事件循环初始化失败时返回 [`PlatformError`]。
@@ -11041,7 +11315,7 @@ where
 /// # Errors
 /// 平台窗口创建或事件循环初始化失败时返回 [`PlatformError`]。
 pub fn run_multi_window_with_config<A, F>(
-    mut config: MultiWindowConfig<A>,
+    config: MultiWindowConfig<A>,
     factory: F,
 ) -> Result<(), PlatformError>
 where
@@ -11052,26 +11326,23 @@ where
     startup_trace.mark(crate::startup_trace::StartupMilestone::MainEntry);
 
     let launch = crate::launch::launch_options();
-    if launch.is_headless() {
+    if config.should_route_headless(launch) {
         return run_multi_window_headless(config, factory, launch, startup_trace);
     }
 
-    config.primary_config.decorations = false;
-    let resolved_icon = config
-        .app_icon
-        .unwrap_or_else(crate::icon::AppIcon::framework_default);
-    let initial_dark = unbound_platform::system_prefers_dark_mode().unwrap_or(false);
-    let mut primary_config =
-        resolved_icon.apply_to_window_config_for_theme(config.primary_config.clone(), initial_dark);
-    // 启动期并发重叠：统一收口字体库冷启、Windows GPU 预热、DComp 策略与零白屏延迟显窗。
-    let warmup = crate::startup_warmup::prepare_startup_warmup_with_trace(
-        startup_trace,
-        &mut primary_config,
-        "Unbound Multi-Window App",
-        config.pipeline_cache_path.clone(),
-    );
-
-    let mut coordinator = MultiWindowCoordinator::new(primary_config.clone(), factory);
+    let host_capabilities = config.host_capabilities;
+    let resolved_icon = config.app_icon.or_else(|| {
+        host_capabilities
+            .default_window_icon
+            .then(crate::icon::AppIcon::framework_default)
+    });
+    let mut primary_config = host_capabilities.apply_to_window_config(config.primary_config);
+    if let Some(ref icon) = resolved_icon {
+        let initial_dark = unbound_platform::system_prefers_dark_mode().unwrap_or(false);
+        primary_config = icon.apply_to_window_config_for_theme(primary_config, initial_dark);
+    }
+    let mut coordinator =
+        MultiWindowCoordinator::new_with_host(primary_config.clone(), host_capabilities, factory);
     coordinator.on_window_created = config.on_window_created;
     coordinator.on_before_render = config.on_before_render;
     coordinator.on_before_render_context = config.on_before_render_context;
@@ -11080,14 +11351,27 @@ where
     coordinator.primary_splash = config.splash;
     coordinator.primary_startup_handle = config.startup_handle;
     coordinator.pipeline_cache_path = config.pipeline_cache_path;
-    coordinator.primary_deferred_show = warmup.deferred_show;
-    coordinator.startup_trace = warmup.startup_trace;
-    coordinator.preloaded_gpu = warmup.preloaded_gpu;
-    coordinator.preloaded_gpu_ready = warmup.preloaded_gpu_ready;
-    coordinator.preloaded_font_db = warmup.preloaded_font_db;
+    if host_capabilities.desktop_startup_warmup {
+        // 启动期并发重叠：统一收口字体库冷启、Windows GPU 预热、DComp 策略与零白屏延迟显窗。
+        let warmup = crate::startup_warmup::prepare_startup_warmup_with_trace(
+            startup_trace,
+            &mut primary_config,
+            "Unbound Multi-Window App",
+            coordinator.pipeline_cache_path.clone(),
+        );
+        coordinator.primary_deferred_show = warmup.deferred_show;
+        coordinator.startup_trace = warmup.startup_trace;
+        coordinator.preloaded_gpu = warmup.preloaded_gpu;
+        coordinator.preloaded_gpu_ready = warmup.preloaded_gpu_ready;
+        coordinator.preloaded_font_db = warmup.preloaded_font_db;
+    } else {
+        coordinator.startup_trace = startup_trace;
+    }
     #[cfg(feature = "control-plane")]
     {
-        coordinator.control_config = config.control_plane_config;
+        coordinator.control_config = config
+            .control_plane_config
+            .apply_launch_options_for_host(launch, &host_capabilities);
         coordinator.control_extension = config.control_extension;
         coordinator.control_custom_commands = config.custom_commands;
         coordinator.control_gateway_extension = config.gateway_extension;
@@ -11133,8 +11417,11 @@ where
             let _ = unbound_text::global_shared_font_db();
         });
 
-        let mut harness =
-            crate::testing::VirtualDesktopHarness::new(config.primary_config.clone(), factory);
+        let mut harness = crate::testing::VirtualDesktopHarness::new_with_host(
+            config.primary_config.clone(),
+            config.host_capabilities,
+            factory,
+        );
         harness.coordinator_mut().on_before_render = config.on_before_render;
         harness.coordinator_mut().on_before_render_context = config.on_before_render_context;
         startup_trace.mark(crate::startup_trace::StartupMilestone::WindowCreated);
@@ -11205,7 +11492,9 @@ where
     }
     #[cfg(feature = "control-plane")]
     {
-        let ctl_cfg = config.control_plane_config.apply_launch_options(launch);
+        let ctl_cfg = config
+            .control_plane_config
+            .apply_launch_options_for_host(launch, &config.host_capabilities);
         match launch.mode {
             crate::launch::LaunchMode::HeadlessService => {
                 crate::control_plane::run_headless_service_host(
@@ -11222,6 +11511,7 @@ where
                 config.primary_config.width = w;
                 config.primary_config.height = h;
                 let hooks = crate::control_plane::HeadlessMultiWindowHooks {
+                    host_capabilities: config.host_capabilities,
                     on_before_render: config.on_before_render,
                     on_before_render_context: config.on_before_render_context,
                     control_extension: config.control_extension,
@@ -11257,8 +11547,11 @@ where
                 launch.resolve_viewport(config.primary_config.width, config.primary_config.height);
             config.primary_config.width = w;
             config.primary_config.height = h;
-            let mut harness =
-                crate::testing::VirtualDesktopHarness::new(config.primary_config, factory);
+            let mut harness = crate::testing::VirtualDesktopHarness::new_with_host(
+                config.primary_config,
+                config.host_capabilities,
+                factory,
+            );
             harness.coordinator_mut().on_before_render = config.on_before_render;
             harness.coordinator_mut().on_before_render_context = config.on_before_render_context;
             for _ in 0..2 {
