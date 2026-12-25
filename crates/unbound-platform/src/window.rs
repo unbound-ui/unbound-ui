@@ -467,7 +467,17 @@ pub struct WindowConfig {
     pub corner_preference: WindowCornerPreference,
     /// 无边框窗口是否扩展 1px 顶边 DWM 阴影帧（默认 `true`；幽灵窗默认 `false`）。
     pub borderless_shadow: bool,
-    /// 是否将重型原生宿主集成（Win32 OLE Drop 注册与 AccessKit A11y 树挂载）延迟至首帧呈现并显窗后执行。
+    /// 是否向操作系统注册外部文件拖放接收（如 Win32 OLE `IDropTarget` / `DragAcceptFiles`、
+    /// X11 `XdndAware` 与 Wayland `wl_data_device` 拖放接受；默认 `true`）。
+    ///
+    /// 关闭时平台层在窗口初始化与延迟挂载阶段均不注册系统级文件拖放回调；
+    /// 幽灵覆盖层（[`WindowRole::Ghost`]）无论此开关取值均不接收外部文件拖放。
+    pub enable_file_drop: bool,
+    /// 是否为该窗口装配平台无障碍桥接（如 Win32 UI Automation 子类化适配器与 Linux AT-SPI 桥接；默认 `true`）。
+    ///
+    /// 关闭时平台层在窗口初始化与事件循环阶段均不创建或泵送无障碍子树。
+    pub enable_a11y: bool,
+    /// 是否将重型原生宿主集成（Win32 OLE Drop 注册）延迟至首帧呈现并显窗后执行。
     ///
     /// 当 `visible == false`（零白屏延迟显窗）时平台层会自动延迟挂载，无需显式开启此项。
     pub defer_post_present_integrations: bool,
@@ -507,6 +517,8 @@ impl Default for WindowConfig {
             dark_window_icon: None,
             corner_preference: WindowCornerPreference::Default,
             borderless_shadow: true,
+            enable_file_drop: true,
+            enable_a11y: true,
             defer_post_present_integrations: false,
             win32_no_redirection_bitmap: false,
         }
@@ -521,7 +533,21 @@ impl WindowConfig {
         self
     }
 
-    /// 控制是否将 Win32 OLE Drop 与 AccessKit A11y 等重型集成推迟至首帧呈现后挂载。
+    /// 控制是否向操作系统注册外部文件拖放接收。
+    #[must_use]
+    pub const fn with_file_drop(mut self, enabled: bool) -> Self {
+        self.enable_file_drop = enabled;
+        self
+    }
+
+    /// 控制是否为该窗口装配平台无障碍桥接。
+    #[must_use]
+    pub const fn with_a11y(mut self, enabled: bool) -> Self {
+        self.enable_a11y = enabled;
+        self
+    }
+
+    /// 控制是否将 Win32 OLE Drop 等重型集成推迟至首帧呈现后挂载。
     #[must_use]
     pub const fn with_defer_post_present_integrations(mut self, defer: bool) -> Self {
         self.defer_post_present_integrations = defer;
@@ -725,6 +751,7 @@ impl WindowConfig {
         self.resizable = false;
         self.corner_preference = WindowCornerPreference::DoNotRound;
         self.borderless_shadow = false;
+        self.enable_file_drop = false;
         self
     }
 
@@ -738,6 +765,7 @@ impl WindowConfig {
         self.resizable = false;
         self.corner_preference = WindowCornerPreference::DoNotRound;
         self.borderless_shadow = false;
+        self.enable_file_drop = false;
         self
     }
 
@@ -2181,6 +2209,26 @@ mod tests {
             WindowCornerPreference::DoNotRound
         );
         assert!(!ghost_purpose.borderless_shadow);
+        assert!(!ghost.enable_file_drop);
+        assert!(!ghost_purpose.enable_file_drop);
+    }
+
+    #[test]
+    fn window_config_file_drop_and_a11y_flags_default_enabled_and_support_explicit_toggle() {
+        let default_cfg = WindowConfig::default();
+        assert!(default_cfg.enable_file_drop);
+        assert!(default_cfg.enable_a11y);
+        assert!(default_cfg.decorations);
+
+        let toggled = WindowConfig::default()
+            .with_file_drop(false)
+            .with_a11y(false);
+        assert!(!toggled.enable_file_drop);
+        assert!(!toggled.enable_a11y);
+
+        let reenabled = toggled.with_file_drop(true).with_a11y(true);
+        assert!(reenabled.enable_file_drop);
+        assert!(reenabled.enable_a11y);
     }
 
     #[test]

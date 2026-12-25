@@ -139,11 +139,12 @@ pub const fn is_alt_space_sys_command(wparam_raw: usize, lparam_raw: isize) -> b
 /// 判定 Win32 窗口是否必须在 `ShowWindow` 之前挂载轻量子类化 UIA 适配器。
 ///
 /// `accesskit_windows::SubclassingAdapter` 依赖显窗前子类化以捕获 `WM_GETOBJECT`（显窗后
-/// `IsWindowVisible` 为真会导致挂载永久失败），且惰性激活在辅助技术接入前几乎零开销，
-/// 因此无论是否开启极速启动延迟挂载，均必须在显窗前完成挂载。
+/// `IsWindowVisible` 为真会导致挂载永久失败），且惰性激活在辅助技术接入前几乎零开销；
+/// 当 `WindowConfig::enable_a11y` 为 `true` 时，无论是否开启极速启动延迟挂载均在显窗前完成挂载；
+/// 当 `WindowConfig::enable_a11y` 为 `false` 时跳过无障碍桥接初始化。
 #[must_use]
-pub const fn should_attach_win32_a11y_before_show(_config: &WindowConfig) -> bool {
-    true
+pub const fn should_attach_win32_a11y_before_show(config: &WindowConfig) -> bool {
+    crate::backend::should_enable_window_a11y(config)
 }
 
 /// 首帧后延迟能力挂载状态机（纯状态抽象，便于跨平台 L1 单测覆盖）。
@@ -274,13 +275,14 @@ pub(crate) mod style_bits {
     }
 }
 
-/// 判定指定窗口角色是否允许注册系统文件拖放（`DragAcceptFiles`）。
+/// 判定指定窗口配置是否允许注册系统文件拖放（OLE `RegisterDragDrop` / `DragAcceptFiles`）。
 ///
-/// 幽灵覆盖层绝不接收外部文件拖放，避免透明层拦截底层窗口或桌面的拖放操作。
+/// 幽灵覆盖层绝不接收外部文件拖放，避免透明层拦截底层窗口或桌面的拖放操作；
+/// 其余窗口严格遵循 [`WindowConfig::enable_file_drop`] 显式开关。
 #[must_use]
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) const fn should_accept_file_drops(role: crate::floating::WindowRole) -> bool {
-    !matches!(role, crate::floating::WindowRole::Ghost)
+pub(crate) const fn should_accept_file_drops(config: &WindowConfig) -> bool {
+    crate::backend::should_register_file_drop(config)
 }
 
 /// 计算隐藏创建的初始最大化窗口在首帧渲染前应预置的工作区几何与需保留的常规外框。
@@ -1343,6 +1345,7 @@ mod win32 {
         /// 缓存的窗口所在显示器句柄（`HMONITOR`），用于 `WM_MOVE` / `WM_WINDOWPOSCHANGED` 跨屏检测。
         last_monitor: std::cell::Cell<isize>,
         is_ghost: bool,
+        accept_file_drops: bool,
         mouse_down_inside: std::cell::Cell<bool>,
         nc_mouse_down_or_sizemove: std::cell::Cell<bool>,
         pressed_mouse_mask: std::cell::Cell<usize>,
@@ -2772,6 +2775,10 @@ mod win32 {
             }
             WM_DROPFILES => {
                 let hdrop = HDROP(wparam.0 as *mut c_void);
+                if !data.accept_file_drops {
+                    unsafe { DragFinish(hdrop) };
+                    return LRESULT(0);
+                }
                 let mut pt = POINT::default();
                 let pos = if unsafe { DragQueryPoint(hdrop, &mut pt) }.as_bool() {
                     let scale = crate::win32_window::win32::scale_factor(hwnd.0 as isize);
@@ -2966,6 +2973,7 @@ mod win32 {
             )),
             last_monitor: std::cell::Cell::new(0),
             is_ghost: config.role == crate::floating::WindowRole::Ghost,
+            accept_file_drops: should_accept_file_drops(config),
             mouse_down_inside: std::cell::Cell::new(false),
             nc_mouse_down_or_sizemove: std::cell::Cell::new(false),
             pressed_mouse_mask: std::cell::Cell::new(0),
@@ -3019,7 +3027,7 @@ mod win32 {
         {
             user_data.session_notification_registered.set(true);
         }
-        let accept_file_drops = should_accept_file_drops(config.role);
+        let accept_file_drops = should_accept_file_drops(config);
         let defer_integrations = crate::backend::should_defer_post_present_integrations(config);
         // 幽灵覆盖窗不作为跨程序拖放目标；隐藏态延迟显窗则将 OLE Drop 推迟至首帧呈现后挂载。
         if accept_file_drops && !defer_integrations {
@@ -3371,6 +3379,7 @@ mod win32 {
             )),
             last_monitor: std::cell::Cell::new(0),
             is_ghost: true,
+            accept_file_drops: false,
             mouse_down_inside: std::cell::Cell::new(false),
             nc_mouse_down_or_sizemove: std::cell::Cell::new(false),
             pressed_mouse_mask: std::cell::Cell::new(0),
@@ -4773,16 +4782,26 @@ mod style_tests {
     }
 
     #[test]
-    fn ghost_windows_skip_file_drops_and_passthrough_nchittest() {
-        assert!(should_accept_file_drops(
-            crate::floating::WindowRole::Standard
-        ));
-        assert!(should_accept_file_drops(
-            crate::floating::WindowRole::FloatingIsland
-        ));
-        assert!(!should_accept_file_drops(
-            crate::floating::WindowRole::Ghost
-        ));
+    fn ghost_windows_and_disabled_flag_skip_file_drops_and_passthrough_nchittest() {
+        let standard = WindowConfig::default();
+        let floating = WindowConfig::default().floating_island();
+        let ghost = WindowConfig::default().ghost();
+        let ghost_forced_true = WindowConfig {
+            role: crate::floating::WindowRole::Ghost,
+            enable_file_drop: true,
+            ..WindowConfig::default()
+        };
+        let disabled_standard = WindowConfig::default().with_file_drop(false);
+        let disabled_floating = WindowConfig::default()
+            .floating_island()
+            .with_file_drop(false);
+
+        assert!(should_accept_file_drops(&standard));
+        assert!(should_accept_file_drops(&floating));
+        assert!(!should_accept_file_drops(&ghost));
+        assert!(!should_accept_file_drops(&ghost_forced_true));
+        assert!(!should_accept_file_drops(&disabled_standard));
+        assert!(!should_accept_file_drops(&disabled_floating));
 
         assert_eq!(win32_nchittest_passthrough(true), Some(-1));
         assert_eq!(win32_nchittest_passthrough(false), None);
@@ -5301,15 +5320,41 @@ mod deferred_integration_tests {
     }
 
     #[test]
-    fn win32_a11y_always_attaches_before_show_even_when_deferred_or_hidden() {
+    fn win32_a11y_attaches_before_show_only_when_enabled() {
         let deferred_cfg = WindowConfig::default().with_defer_post_present_integrations(true);
         let hidden_cfg = WindowConfig {
             visible: false,
             ..WindowConfig::default()
         };
+        let disabled_cfg = WindowConfig::default().with_a11y(false);
+        let disabled_deferred_cfg = WindowConfig::default()
+            .with_a11y(false)
+            .with_defer_post_present_integrations(true);
+
         assert!(should_defer_post_present_integrations(&deferred_cfg));
         assert!(should_defer_post_present_integrations(&hidden_cfg));
         assert!(should_attach_win32_a11y_before_show(&deferred_cfg));
         assert!(should_attach_win32_a11y_before_show(&hidden_cfg));
+        assert!(!should_attach_win32_a11y_before_show(&disabled_cfg));
+        assert!(!should_attach_win32_a11y_before_show(
+            &disabled_deferred_cfg
+        ));
+    }
+
+    #[test]
+    fn disabled_file_drop_skips_deferred_drop_registration_after_reveal() {
+        let cfg = WindowConfig {
+            visible: false,
+            enable_file_drop: false,
+            ..WindowConfig::default()
+        };
+        let accept_file_drops = super::should_accept_file_drops(&cfg);
+        assert!(!accept_file_drops);
+        assert!(should_defer_post_present_integrations(&cfg));
+
+        let mut state = DeferredWindowIntegrations::new(accept_file_drops, true);
+        assert_eq!(state.poll_attach_after_reveal(false), None);
+        assert_eq!(state.poll_attach_after_reveal(true), Some(false));
+        assert_eq!(state.poll_attach_after_reveal(true), None);
     }
 }

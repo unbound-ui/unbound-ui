@@ -87,8 +87,9 @@ pub use backend::{
     Win32NcMinButtonAction, Win32SizeTransition, apply_content_shield_live_sync,
     apply_floating_live_sync, classify_power_broadcast, classify_wts_session_change,
     enqueue_win32_size_event, is_alt_space_sys_command, resolve_win32_nc_min_button_action,
-    should_check_locale_format_for_message, should_suppress_mouse_leave,
-    should_swallow_sys_command, should_swallow_sys_key_up, update_cached_date_time_format,
+    should_check_locale_format_for_message, should_enable_window_a11y, should_register_file_drop,
+    should_suppress_mouse_leave, should_swallow_sys_command, should_swallow_sys_key_up,
+    update_cached_date_time_format,
 };
 pub use child_window_host::{
     ActiveChildSnapshot, AirspaceCoordinationPlan, AirspaceSyncAction, ChildAirspaceCoordinator,

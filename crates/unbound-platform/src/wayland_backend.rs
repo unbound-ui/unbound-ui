@@ -834,7 +834,8 @@ struct ToplevelEntry {
     pending_events: Vec<PlatformEvent>,
     outputs: Vec<wl_output::WlOutput>,
     cursor_logical: (f64, f64),
-    a11y: crate::a11y_platform::PlatformA11y,
+    accept_file_drops: bool,
+    a11y: Option<crate::a11y_platform::PlatformA11y>,
 }
 
 /// 根据 Wayland 窗口当前进入的 `wl_output` 刷新率列表与主屏兜底值解析窗口有效刷新率（Hz）。
@@ -1120,11 +1121,14 @@ impl WaylandState {
         }
 
         self.surface_to_window.insert(surface_proto_id, id);
-        let a11y_wake = self.wake_signal.clone();
-        let a11y = crate::a11y_platform::PlatformA11y::for_linux(
-            id as u64,
-            Some(Arc::new(move || a11y_wake.signal())),
-        );
+        let accept_file_drops = crate::backend::should_register_file_drop(config);
+        let a11y = crate::backend::should_enable_window_a11y(config).then(|| {
+            let a11y_wake = self.wake_signal.clone();
+            crate::a11y_platform::PlatformA11y::for_linux(
+                id as u64,
+                Some(Arc::new(move || a11y_wake.signal())),
+            )
+        });
         self.windows.push(ToplevelEntry {
             id,
             sctk_window,
@@ -1143,6 +1147,7 @@ impl WaylandState {
             pending_events: Vec::new(),
             outputs: Vec::new(),
             cursor_logical: (0.0, 0.0),
+            accept_file_drops,
             a11y,
         });
         Ok(self.windows.len() - 1)
@@ -2309,7 +2314,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandState {
                 let proto_id = surface.id().protocol_id();
                 state.focused_surface_id = Some(proto_id);
                 if let Some(entry) = state.window_by_surface_mut(proto_id) {
-                    entry.a11y.set_focus(true);
+                    if let Some(a11y) = entry.a11y.as_mut() {
+                        a11y.set_focus(true);
+                    }
                     entry
                         .pending_events
                         .push(PlatformEvent::ActiveChanged(true));
@@ -2328,7 +2335,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandState {
                     if let Some(ev) = ime_cancel {
                         entry.pending_events.push(PlatformEvent::Ime(ev));
                     }
-                    entry.a11y.set_focus(false);
+                    if let Some(a11y) = entry.a11y.as_mut() {
+                        a11y.set_focus(false);
+                    }
                     entry
                         .pending_events
                         .push(PlatformEvent::ActiveChanged(false));
@@ -2493,8 +2502,16 @@ impl DataDeviceHandler for WaylandState {
         self.dnd_offer_has_uri_list = false;
         self.dnd_last_pos = pos;
         self.dnd_last_hover_state = None;
+        let accepts_file_drops = self
+            .window_by_surface_mut(proto_id)
+            .is_some_and(|entry| entry.accept_file_drops);
         if let Some(dd) = &self.data_device {
             if let Some(offer) = dd.data().drag_offer() {
+                if !accepts_file_drops {
+                    offer.accept_mime_type(offer.serial, None);
+                    offer.set_actions(DndAction::empty(), DndAction::empty());
+                    return;
+                }
                 let has_uri = offer.with_mime_types(|mimes| {
                     mimes.iter().any(|m| m == crate::linux_dnd::URI_LIST_MIME)
                 });
@@ -3324,24 +3341,24 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                 wl.windows[idx].throttle.on_frame_requested(frame_now);
                 let entry = &mut wl.windows[idx];
                 entry.state.pacer.clear_pending_frame();
-                let sz = entry.native_window.inner_size();
-                entry
-                    .a11y
-                    .set_window_bounds(crate::a11y_linux::A11yWindowBounds::new(
+                if let Some(a11y) = entry.a11y.as_mut() {
+                    let sz = entry.native_window.inner_size();
+                    a11y.set_window_bounds(crate::a11y_linux::A11yWindowBounds::new(
                         0.0,
                         0.0,
                         f64::from(sz.width),
                         f64::from(sz.height),
                     ));
-                if crate::a11y_platform::pump_platform_a11y(
-                    &mut app,
-                    &mut entry.a11y,
-                    &mut entry.state,
-                    &entry.native_window,
-                ) == Flow::Exit
-                {
-                    wl.exit_requested = true;
-                    break;
+                    if crate::a11y_platform::pump_platform_a11y(
+                        &mut app,
+                        a11y,
+                        &mut entry.state,
+                        &entry.native_window,
+                    ) == Flow::Exit
+                    {
+                        wl.exit_requested = true;
+                        break;
+                    }
                 }
                 if app.frame(&mut entry.state, &entry.native_window) == Flow::Exit {
                     wl.exit_requested = true;

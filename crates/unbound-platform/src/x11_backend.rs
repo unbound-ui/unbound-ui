@@ -1437,7 +1437,8 @@ struct X11ToplevelEntry {
     cursor_local: (f64, f64),
     last_pointer_root: (i16, i16),
     last_crtc_id: Option<u32>,
-    a11y: crate::a11y_platform::PlatformA11y,
+    accept_file_drops: bool,
+    a11y: Option<crate::a11y_platform::PlatformA11y>,
 }
 
 struct X11PopupEntry {
@@ -2228,14 +2229,17 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             AtomEnum::ATOM,
             &[atoms.wm_delete_window],
         );
-        // 宣告支持 XDND v5 跨应用文件拖入
-        let _ = conn.change_property32(
-            PropMode::REPLACE,
-            xid,
-            atoms.xdnd_aware,
-            AtomEnum::ATOM,
-            &[5u32],
-        );
+        let accept_file_drops = crate::backend::should_register_file_drop(cfg);
+        if accept_file_drops {
+            // 宣告支持 XDND v5 跨应用文件拖入
+            let _ = conn.change_property32(
+                PropMode::REPLACE,
+                xid,
+                atoms.xdnd_aware,
+                AtomEnum::ATOM,
+                &[5u32],
+            );
+        }
         if !cfg.decorations || cfg.role != WindowRole::Standard {
             set_motif_borderless(&conn, &atoms, xid);
         }
@@ -2311,11 +2315,13 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         );
         state.pacer.set_high_res_timer_available(true);
         state.pacer.set_display_refresh_hz(initial_refresh_hz);
-        let a11y_wake = wake_signal.clone();
-        let a11y = crate::a11y_platform::PlatformA11y::for_linux(
-            u64::from(xid),
-            Some(Arc::new(move || a11y_wake.signal())),
-        );
+        let a11y = crate::backend::should_enable_window_a11y(cfg).then(|| {
+            let a11y_wake = wake_signal.clone();
+            crate::a11y_platform::PlatformA11y::for_linux(
+                u64::from(xid),
+                Some(Arc::new(move || a11y_wake.signal())),
+            )
+        });
         Ok(X11ToplevelEntry {
             xid,
             is_ghost: cfg.role == WindowRole::Ghost,
@@ -2332,6 +2338,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             cursor_local: (0.0, 0.0),
             last_pointer_root: (0, 0),
             last_crtc_id: initial_crtc_id,
+            accept_file_drops,
             a11y,
         })
     };
@@ -2427,7 +2434,9 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                 }
                 X11Event::FocusIn(ev) => {
                     if let Some(entry) = windows.iter_mut().find(|w| w.xid == ev.event) {
-                        entry.a11y.set_focus(true);
+                        if let Some(a11y) = entry.a11y.as_mut() {
+                            a11y.set_focus(true);
+                        }
                         entry
                             .pending_events
                             .push(PlatformEvent::ActiveChanged(true));
@@ -2448,7 +2457,9 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                         {
                             entry.shared.mouse_captured.store(false, Ordering::Release);
                         }
-                        entry.a11y.set_focus(false);
+                        if let Some(a11y) = entry.a11y.as_mut() {
+                            a11y.set_focus(false);
+                        }
                         entry
                             .pending_events
                             .push(PlatformEvent::ActiveChanged(false));
@@ -2684,10 +2695,13 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                             entry.pending_events.push(PlatformEvent::CloseRequested);
                         }
                     } else if ev.type_ == atoms.xdnd_enter {
-                        xdnd_source_window = Some(d[0]);
                         xdnd_last_pos = None;
                         xdnd_last_hover_state = None;
-                        if let Some(entry) = windows.iter_mut().find(|w| w.xid == ev.window) {
+                        if let Some(entry) = windows
+                            .iter_mut()
+                            .find(|w| w.xid == ev.window && w.accept_file_drops)
+                        {
+                            xdnd_source_window = Some(d[0]);
                             let modifiers = entry.state.modifiers;
                             entry.pending_events.push(PlatformEvent::FileHover(
                                 crate::window::PlatformFileDropEvent::new(
@@ -2696,13 +2710,18 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                                     modifiers,
                                 ),
                             ));
+                        } else {
+                            xdnd_source_window = None;
                         }
                     } else if ev.type_ == atoms.xdnd_position {
                         let source = d[0];
-                        xdnd_source_window = Some(source);
                         let root_x = ((d[2] >> 16) & 0xFFFF) as i16;
                         let root_y = (d[2] & 0xFFFF) as i16;
-                        if let Some(entry) = windows.iter_mut().find(|w| w.xid == ev.window) {
+                        let accepted = if let Some(entry) = windows
+                            .iter_mut()
+                            .find(|w| w.xid == ev.window && w.accept_file_drops)
+                        {
+                            xdnd_source_window = Some(source);
                             let pos = conn
                                 .translate_coordinates(root, ev.window, root_x, root_y)
                                 .ok()
@@ -2730,7 +2749,10 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                                     ),
                                 ));
                             }
-                        }
+                            true
+                        } else {
+                            false
+                        };
                         let status = ClientMessageEvent {
                             response_type: x11rb::protocol::xproto::CLIENT_MESSAGE_EVENT,
                             format: 32,
@@ -2739,10 +2761,10 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                             type_: atoms.xdnd_status,
                             data: ClientMessageData::from([
                                 ev.window,
-                                1u32, // 接受拖放
+                                u32::from(accepted),
                                 0,
                                 0,
-                                atoms.xdnd_action_copy,
+                                if accepted { atoms.xdnd_action_copy } else { 0 },
                             ]),
                         };
                         let _ = conn.send_event(false, source, EventMask::NO_EVENT, status);
@@ -2750,18 +2772,26 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                         xdnd_source_window = None;
                         xdnd_last_pos = None;
                         xdnd_last_hover_state = None;
-                        if let Some(entry) = windows.iter_mut().find(|w| w.xid == ev.window) {
+                        if let Some(entry) = windows
+                            .iter_mut()
+                            .find(|w| w.xid == ev.window && w.accept_file_drops)
+                        {
                             entry.pending_events.push(PlatformEvent::FileHoverCancelled);
                         }
                     } else if ev.type_ == atoms.xdnd_drop {
-                        let ts = d[2];
-                        let _ = conn.convert_selection(
-                            ev.window,
-                            atoms.xdnd_selection,
-                            atoms.uri_list,
-                            atoms.xdnd_prop,
-                            ts,
-                        );
+                        if windows
+                            .iter()
+                            .any(|w| w.xid == ev.window && w.accept_file_drops)
+                        {
+                            let ts = d[2];
+                            let _ = conn.convert_selection(
+                                ev.window,
+                                atoms.xdnd_selection,
+                                atoms.uri_list,
+                                atoms.xdnd_prop,
+                                ts,
+                            );
+                        }
                     } else if ev.type_ == atoms.xdnd_status {
                         let target_win = d[0];
                         let accepted = (d[1] & 1) != 0;
@@ -3771,24 +3801,24 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             }
             if should_render {
                 entry.state.pacer.clear_pending_frame();
-                let rect = entry.native_window.client_rect_on_screen();
-                entry
-                    .a11y
-                    .set_window_bounds(crate::a11y_linux::A11yWindowBounds::new(
+                if let Some(a11y) = entry.a11y.as_mut() {
+                    let rect = entry.native_window.client_rect_on_screen();
+                    a11y.set_window_bounds(crate::a11y_linux::A11yWindowBounds::new(
                         f64::from(rect.x),
                         f64::from(rect.y),
                         f64::from(rect.width),
                         f64::from(rect.height),
                     ));
-                if crate::a11y_platform::pump_platform_a11y(
-                    &mut app,
-                    &mut entry.a11y,
-                    &mut entry.state,
-                    &entry.native_window,
-                ) == Flow::Exit
-                {
-                    exit_requested = true;
-                    break;
+                    if crate::a11y_platform::pump_platform_a11y(
+                        &mut app,
+                        a11y,
+                        &mut entry.state,
+                        &entry.native_window,
+                    ) == Flow::Exit
+                    {
+                        exit_requested = true;
+                        break;
+                    }
                 }
                 if app.frame(&mut entry.state, &entry.native_window) == Flow::Exit {
                     exit_requested = true;
