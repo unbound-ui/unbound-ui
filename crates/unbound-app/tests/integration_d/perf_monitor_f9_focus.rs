@@ -102,7 +102,14 @@ fn f9_overlay_dynamic_landmark_f6_entry_roving_and_focus_ring() {
     h.tab();
     h.assert_focused(Some(CHILD_A_KEY));
 
-    let (_, consumed) = h.key_tap(AppKey::F(9), Modifiers::default());
+    let (_, consumed) = h.key_tap(
+        AppKey::Character('o'),
+        Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
     assert!(
         consumed,
         "F9 must be consumed to toggle performance monitor"
@@ -222,7 +229,14 @@ fn f9_overlay_roving_keyboard_controls_all_actions() {
     let baseline_world_nodes = h.host_world_node_count();
 
     // 开启 F9 浮层并通过 F6 切入。
-    h.key_tap(AppKey::F(9), Modifiers::default());
+    h.key_tap(
+        AppKey::Character('o'),
+        Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
     h.settle_frame();
     h.key_tap(AppKey::F(6), Modifiers::default());
     h.settle_frame();
@@ -339,7 +353,14 @@ fn f9_overlay_escape_restores_host_focus_and_keeps_overlay_open() {
         h.assert_focused(Some(CHILD_B_KEY));
 
         // 开启 F9 浮层，通过 F6 切入并在浮层内漫游至其他控制项。
-        h.key_tap(AppKey::F(9), Modifiers::default());
+        h.key_tap(
+            AppKey::Character('o'),
+            Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Modifiers::default()
+            },
+        );
         h.settle_frame();
         h.key_tap(AppKey::F(6), Modifiers::default());
         h.settle_frame();
@@ -373,7 +394,14 @@ fn f9_overlay_click_through_emits_zero_focus_nodes_and_full_passthrough() {
     let baseline_world_nodes = h.host_world_node_count();
 
     // 开启 F9 并切入 click_through == true。
-    h.key_tap(AppKey::F(9), Modifiers::default());
+    h.key_tap(
+        AppKey::Character('o'),
+        Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
     h.runtime_mut().performance_mut().click_through = true;
     h.runtime_mut().request_full_rebuild();
     h.settle_frame();
@@ -498,7 +526,14 @@ fn f9_overlay_backdrop_and_solid_surface_survival_without_host_pollution() {
     assert_eq!(h.runtime().host_backdrop_count(), 0);
 
     // 开启 F9 浮层（Acrylic 模式）。
-    h.key_tap(AppKey::F(9), Modifiers::default());
+    h.key_tap(
+        AppKey::Character('o'),
+        Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
     let report = h.runtime_mut().frame(0.016);
     assert!(
         !report.backdrops.is_empty(),
@@ -557,7 +592,14 @@ fn f9_overlay_backdrop_and_solid_surface_survival_without_host_pollution() {
 #[test]
 fn f9_overlay_z_order_monotonic_above_topmost_and_below_focus_ring() {
     let mut h = new_harness(false);
-    h.key_tap(AppKey::F(9), Modifiers::default());
+    h.key_tap(
+        AppKey::Character('o'),
+        Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
     h.settle_frame();
     h.key_tap(AppKey::F(6), Modifiers::default());
     h.settle_frame();
@@ -684,7 +726,14 @@ fn f9_overlay_top_dock_avoids_title_bar_safe_insets_ltr_rtl_and_no_chrome() {
     let title_bar_height = 56.0;
     let mut h = KeyboardA11yHarness::new(CustomChromeApp { title_bar_height }, 1280, 800);
     h.settle_frame();
-    h.key_tap(AppKey::F(9), Modifiers::default());
+    h.key_tap(
+        AppKey::Character('o'),
+        Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
     h.settle_frame();
 
     for corner in [
@@ -719,7 +768,14 @@ fn f9_overlay_pointer_hover_consumes_clicks_and_drag_clamps_with_blur_downgrade(
     h.runtime_mut()
         .context_mut()
         .set_surface_style(SurfaceStyle::Acrylic);
-    h.key_tap(AppKey::F(9), Modifiers::default());
+    h.key_tap(
+        AppKey::Character('o'),
+        Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
     h.settle_frame();
 
     let vp = Rect::new(0.0, 0.0, 1280.0, 800.0);
@@ -797,7 +853,14 @@ fn f9_overlay_tooltip_hover_z_order_passthrough_and_click_through_zero() {
     // 聚焦宿主 A 并开启 F9 浮层。
     h.tab();
     h.assert_focused(Some(CHILD_A_KEY));
-    h.key_tap(AppKey::F(9), Modifiers::default());
+    h.key_tap(
+        AppKey::Character('o'),
+        Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
     h.settle_frame();
 
     let all_control_keys = [

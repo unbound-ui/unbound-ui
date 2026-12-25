@@ -71,11 +71,12 @@ impl Default for ScaleOsdConfig {
 }
 
 impl ScaleOsdConfig {
-    /// 创建已禁用缩放浮层的配置（保留其余默认参数）。
+    /// 创建已禁用缩放浮层与 `Ctrl+滚轮` 全局缩放的配置（保留其余默认参数）。
     #[must_use]
     pub fn disabled() -> Self {
         Self {
             enabled: false,
+            ctrl_wheel_zoom: false,
             ..Self::default()
         }
     }
@@ -686,7 +687,14 @@ mod tests {
 
         let disabled = ScaleOsdConfig::disabled();
         assert!(!disabled.enabled);
+        assert!(
+            !disabled.ctrl_wheel_zoom,
+            "ScaleOsdConfig::disabled() must also disable ctrl_wheel_zoom"
+        );
         assert_eq!(disabled.anchor, RectAnchor::Center);
+        let disabled_with_wheel = ScaleOsdConfig::disabled().with_ctrl_wheel_zoom(true);
+        assert!(!disabled_with_wheel.enabled);
+        assert!(disabled_with_wheel.ctrl_wheel_zoom);
 
         let custom = ScaleOsdConfig::default()
             .with_anchor(RectAnchor::BottomRight)

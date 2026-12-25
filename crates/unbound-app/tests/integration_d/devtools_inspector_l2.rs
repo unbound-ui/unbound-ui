@@ -238,12 +238,26 @@ fn devtools_hotkeys_decoupled_from_performance_monitor() {
     assert!(!harness.runtime().is_performance_monitor_active());
 
     // 3. F9 仅开启/关闭 PerformanceMonitor，DevTools 始终保持关闭。
-    harness.key_tap(AppKey::F(9), Modifiers::default());
+    harness.key_tap(
+        AppKey::Character('o'),
+        Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
     harness.step_frames(1, 1.0 / 60.0);
     assert!(harness.runtime().is_performance_monitor_active());
     assert!(!harness.runtime().inspector().enabled());
 
-    harness.key_tap(AppKey::F(9), Modifiers::default());
+    harness.key_tap(
+        AppKey::Character('o'),
+        Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
     harness.step_frames(1, 1.0 / 60.0);
     assert!(!harness.runtime().is_performance_monitor_active());
     assert!(!harness.runtime().inspector().enabled());

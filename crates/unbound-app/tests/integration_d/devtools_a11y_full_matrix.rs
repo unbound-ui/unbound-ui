@@ -691,7 +691,14 @@ fn matrix_f9_perf_monitor_coexistence_with_devtools_both_modes_and_zero_ui_world
     h.tab();
     h.assert_focused(Some(CHILD_A_KEY));
 
-    let (_, f9_consumed) = h.key_tap(AppKey::F(9), Modifiers::default());
+    let (_, f9_consumed) = h.key_tap(
+        AppKey::Character('o'),
+        Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
     assert!(
         f9_consumed,
         "F9 must toggle independent performance monitor"
@@ -808,7 +815,14 @@ fn matrix_3d_exploded_view_hud_coexistence_with_devtools_and_f9_both_modes() {
 
         // 同时开启 DevTools（双态）、F9 性能监测器与 3D 爆炸视图。
         h.open_devtools(mode);
-        let (_, f9_consumed) = h.key_tap(AppKey::F(9), Modifiers::default());
+        let (_, f9_consumed) = h.key_tap(
+            AppKey::Character('o'),
+            Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Modifiers::default()
+            },
+        );
         assert!(f9_consumed, "{mode:?}: F9 must toggle performance monitor");
         h.runtime_mut().set_exploded_view_enabled(true);
         let _ = h.runtime_mut().tick(0.3);

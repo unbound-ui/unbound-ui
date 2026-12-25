@@ -9462,7 +9462,7 @@ mod tests {
             .expect("tree context menu must include ToggleExplodedView");
         assert!(exploded_item.enabled);
         assert_eq!(exploded_item.label, en_strings.menu_toggle_exploded_view);
-        assert!(exploded_item.label.contains("Ctrl+Shift+E"));
+        assert!(!exploded_item.label.contains("Ctrl+Shift+E"));
         state.locale = Locale::ZhCn;
         state.refresh_context_menu_labels();
         let zh_strings = &DevToolsStrings::for_locale(Locale::ZhCn);
@@ -9473,7 +9473,7 @@ mod tests {
             .find(|item| item.action == DevToolsContextAction::ToggleExplodedView)
             .expect("refreshed tree context menu must preserve ToggleExplodedView");
         assert_eq!(exploded_item_zh.label, zh_strings.menu_toggle_exploded_view);
-        assert!(exploded_item_zh.label.contains("Ctrl+Shift+E"));
+        assert!(!exploded_item_zh.label.contains("Ctrl+Shift+E"));
         state.locale = Locale::EnUs;
         state.refresh_context_menu_labels();
         assert!(!state.exploded_view_active);

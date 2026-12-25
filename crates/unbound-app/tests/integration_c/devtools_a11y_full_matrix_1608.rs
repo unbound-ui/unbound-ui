@@ -662,7 +662,14 @@ fn full_matrix_exploded_3d_hud_and_f9_perf_monitor_coexistence() {
     // 1. 先聚焦宿主按钮 A，按 F9 开启非穿透性能监测浮层并验证动态地标注册与 F6 切入。
     h.tab();
     h.assert_focused(Some(HOST_BTN_A_KEY));
-    let (_, f9_consumed) = h.key_tap(AppKey::F(9), Modifiers::default());
+    let (_, f9_consumed) = h.key_tap(
+        AppKey::Character('o'),
+        Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
     assert!(f9_consumed, "F9 must toggle standalone performance monitor");
     h.settle_frame();
     assert!(
