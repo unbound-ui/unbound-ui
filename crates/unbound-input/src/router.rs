@@ -238,7 +238,9 @@ impl Router {
     /// 用于 DevTools 等高优先级覆盖层在短路指针移动事件时保持 `last_position`
     /// 与当前真实指针坐标一致，避免后续 `set_regions` 重放陈旧宿主坐标。
     pub fn set_last_position(&mut self, pos: Vec2) {
-        self.last_position = Some(pos);
+        if pos.is_finite() {
+            self.last_position = Some(pos);
+        }
     }
 
     /// 指针状态，供需要原始捕获/拖拽标志的手势使用。
@@ -315,7 +317,14 @@ impl Router {
     /// 返回的路径按从顶层到底层排序，宿主可沿其向上查找最近的可滚动祖先
     /// 并执行滚动。3D 爆炸模式下保持 `last_position` 为原始屏幕坐标并按层可见性拾取。
     pub fn wheel(&mut self, delta: Vec2, point: Vec2) -> Vec<&HitRegion> {
-        self.last_wheel = delta;
+        let safe_delta = Vec2::new(
+            if delta.x.is_finite() { delta.x } else { 0.0 },
+            if delta.y.is_finite() { delta.y } else { 0.0 },
+        );
+        self.last_wheel = safe_delta;
+        if !point.is_finite() {
+            return Vec::new();
+        }
         self.last_position = Some(point);
         if let Some(resolver) = self.exploded_resolver.as_ref() {
             let stack =
@@ -382,7 +391,9 @@ impl Router {
         button: PointerButton,
         now: f64,
     ) -> Option<PointerEvent> {
-        self.last_position = Some(position);
+        if position.is_finite() {
+            self.last_position = Some(position);
+        }
         if let Some(resolver) = self.exploded_resolver.as_ref() {
             let res = resolve_exploded_pointer_parts(
                 &self.regions,
@@ -450,6 +461,9 @@ impl Router {
     /// - 3D 爆炸模式下 `position` 为原始屏幕坐标：捕获中在锁定层做单平面求交，非捕获时做单次
     ///   3D 射线求交，派发的 `Move`/`DragStart`/`Drag` 坐标均为 2D 宿主逻辑坐标。
     pub fn pointer_move(&mut self, position: Vec2) -> Option<PointerEvent> {
+        if !position.is_finite() {
+            return None;
+        }
         self.last_position = Some(position);
         if let Some(resolver) = self.exploded_resolver.as_ref() {
             let (event_pos, top_hit) = if self.pointer.capture().is_some() {
@@ -556,7 +570,9 @@ impl Router {
         button: PointerButton,
         now: f64,
     ) -> Vec<PointerEvent> {
-        self.last_position = Some(position);
+        if position.is_finite() {
+            self.last_position = Some(position);
+        }
         let pressed = self.pointer.pressed();
         let (event_pos, pre_resolved_hover) =
             if let Some(resolver) = self.exploded_resolver.as_ref() {
@@ -719,6 +735,9 @@ impl Router {
     ///
     ///
     pub fn refresh_at(&mut self, position: Vec2) {
+        if !position.is_finite() {
+            return;
+        }
         self.last_position = Some(position);
         if self.pointer.capture().is_none() {
             let top_hit = self.resolve_hover_at(position);
