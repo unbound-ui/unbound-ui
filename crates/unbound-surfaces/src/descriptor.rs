@@ -137,7 +137,7 @@ impl BuiltinSurfaceDescriptor {
             title: SurfaceLocalizedText::descriptor_perf_center_title(),
             description: SurfaceLocalizedText::descriptor_perf_center_desc(),
             icon: FluentIcon::Pulse,
-            suggested_shortcut: Some("F9"),
+            suggested_shortcut: Some("Ctrl+Shift+O"),
         }
     }
 

@@ -9049,8 +9049,8 @@ mod tests {
         for locale in [Locale::EnUs, Locale::ZhCn] {
             let strings = &DevToolsStrings::for_locale(locale);
             assert!(
-                strings.tooltip_exploded_view.contains("Ctrl+Shift+E"),
-                "exploded view tooltip for {locale:?} must include Ctrl+Shift+E hint"
+                !strings.tooltip_exploded_view.contains("Ctrl+Shift+E"),
+                "exploded view tooltip for {locale:?} must not hardcode removed Ctrl+Shift+E hint"
             );
         }
     }

@@ -297,7 +297,7 @@ fn exploded_lock_free_gestures_undocked_hud_and_non_invasive_keyboard() {
     assert!((rt.exploded_view().camera.yaw_deg - iso_yaw).abs() < 1e-3);
     assert!((rt.exploded_view().camera.pitch_deg - iso_pitch).abs() < 1e-3);
 
-    // 5. Ctrl+Shift+E 切换退出爆炸视图
+    // 5. EXPLODED_VIEW_TOGGLE 默认无热键绑定（Ctrl+Shift+E 不应误退出），通过 Escape 安全退出爆炸视图
     let _ = rt.key(
         AppKey::Character('e'),
         true,
@@ -307,6 +307,18 @@ fn exploded_lock_free_gestures_undocked_hud_and_non_invasive_keyboard() {
             ..Modifiers::default()
         },
     );
+    assert!(
+        rt.is_exploded_view_active(),
+        "EXPLODED_VIEW_TOGGLE must be unbound by default so Ctrl+Shift+E does not exit"
+    );
+    // 步骤 3 点击顶部 HUD 胶囊中心可能触发下拉菜单或拾取模式，连续 Escape 逐层退栈至退出爆炸视图
+    for _ in 0..3 {
+        if !rt.is_exploded_view_active() {
+            break;
+        }
+        let _ = rt.key(AppKey::Escape, true, Modifiers::default());
+        let _ = rt.key(AppKey::Escape, false, Modifiers::default());
+    }
     assert!(!rt.is_exploded_view_active());
 }
 

@@ -211,7 +211,14 @@ fn telemetry_three_tier_modes_and_consumer_decoupling() {
     assert!(!harness.runtime().performance().is_active());
 
     // 6. 验证 F9 浮层与 DevTools Performance 消费者叠加共存及各自独立退出。
-    harness.key_tap(AppKey::F(9), Modifiers::default());
+    harness.key_tap(
+        AppKey::Character('o'),
+        Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
     harness.step_frames(1, 1.0 / 60.0);
     assert_eq!(harness.runtime().performance().mode(), TelemetryMode::Live);
     assert!(
@@ -252,7 +259,14 @@ fn telemetry_three_tier_modes_and_consumer_decoupling() {
             .contains_consumer(TelemetryConsumer::DevToolsPerf)
     );
 
-    harness.key_tap(AppKey::F(9), Modifiers::default());
+    harness.key_tap(
+        AppKey::Character('o'),
+        Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
     harness.step_frames(1, 1.0 / 60.0);
     assert_eq!(harness.runtime().performance().mode(), TelemetryMode::Off);
     assert!(!harness.runtime().performance().is_active());
@@ -292,7 +306,14 @@ fn observer_effect_isolation_excludes_devtools_and_f9_overlay() {
     harness.click(perf_tab_pos);
     harness.step_frames(1, 1.0 / 60.0);
 
-    harness.key_tap(AppKey::F(9), Modifiers::default());
+    harness.key_tap(
+        AppKey::Character('o'),
+        Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
     harness.step_frames(1, 1.0 / 60.0);
 
     assert!(harness.runtime().inspector().enabled());

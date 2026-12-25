@@ -208,7 +208,7 @@ fn register_builtin_commands_exposes_completed_nav_reorder_and_host_catalog() {
         (builtin_commands::INLINE_RENAME, "F2"),
         (builtin_commands::PASSWORD_TOGGLE_REVEAL, "Alt+F8"),
         (builtin_commands::DEVTOOLS_TOGGLE, "F12"),
-        (builtin_commands::PERF_MONITOR_TOGGLE, "F9"),
+        (builtin_commands::PERF_MONITOR_TOGGLE, "Ctrl+Shift+O"),
     ] {
         assert_eq!(
             rt.shortcut_label_for(cmd_id).as_deref(),
@@ -216,4 +216,9 @@ fn register_builtin_commands_exposes_completed_nav_reorder_and_host_catalog() {
             "builtin command {cmd_id} should resolve expected label"
         );
     }
+    assert_eq!(
+        rt.shortcut_label_for(builtin_commands::EXPLODED_VIEW_TOGGLE),
+        None,
+        "EXPLODED_VIEW_TOGGLE should have no default shortcut binding"
+    );
 }

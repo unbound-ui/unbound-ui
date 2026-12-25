@@ -482,14 +482,12 @@ fn host_exploded_view_and_devtools_commands_rebind_and_unbind() {
     press(&mut rt, AppKey::F(11), alt);
     assert!(!rt.devtools_state_mut().open);
 
-    // 2. EXPLODED_VIEW_TOGGLE 默认 Ctrl+Shift+E 打开并关闭。
+    // 2. EXPLODED_VIEW_TOGGLE 默认无快捷键绑定：Ctrl+Shift+E 不再触发爆炸视图。
     assert!(!rt.exploded_view_mut().is_active());
-    press(&mut rt, AppKey::Character('e'), ctrl_shift);
-    assert!(rt.exploded_view_mut().is_active());
     press(&mut rt, AppKey::Character('e'), ctrl_shift);
     assert!(!rt.exploded_view_mut().is_active());
 
-    // 3. 动态改键 EXPLODED_VIEW_TOGGLE -> Alt+F10：旧键 Ctrl+Shift+E 失效，新键生效。
+    // 3. 动态改键 EXPLODED_VIEW_TOGGLE -> Alt+F10：支持用户自定义重绑打开并关闭。
     assert!(rt.apply_keymap_override(
         CommandId::new(builtin_commands::EXPLODED_VIEW_TOGGLE),
         InputSequence::single(InputChord::function(10).with_alt()),
@@ -509,6 +507,15 @@ fn host_exploded_view_and_devtools_commands_rebind_and_unbind() {
     assert!(rt.exploded_view_mut().is_active());
     press(&mut rt, AppKey::Escape, Modifiers::default());
     assert!(!rt.exploded_view_mut().is_active());
+
+    // 5. PERF_MONITOR_TOGGLE 默认由 F9 迁移至 Ctrl+Shift+O：F9 不再触发，Ctrl+Shift+O 正常切换。
+    assert!(!rt.performance().is_overlay_visible());
+    press(&mut rt, AppKey::F(9), Modifiers::default());
+    assert!(!rt.performance().is_overlay_visible());
+    press(&mut rt, AppKey::Character('o'), ctrl_shift);
+    assert!(rt.performance().is_overlay_visible());
+    press(&mut rt, AppKey::Character('o'), ctrl_shift);
+    assert!(!rt.performance().is_overlay_visible());
 }
 
 #[test]

@@ -582,9 +582,15 @@ fn scoped_3d_viewport_and_hud_keys_and_bare_r_isolation() {
     );
 
     // 7b. 严格隔离：F9 性能监测器浮层聚焦时，裸 `R` / `]` / `S` 绝不触发 3D 操作。
-    let _ = h
-        .runtime_mut()
-        .key(AppKey::F(9), true, Modifiers::default());
+    let _ = h.runtime_mut().key(
+        AppKey::Character('o'),
+        true,
+        Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
     h.settle_frame();
     let perf_pause_key = pause_button_key(MANAGED_PERF_MONITOR_KEY);
     h.runtime_mut().focus_node(Some(perf_pause_key));
@@ -618,9 +624,15 @@ fn scoped_3d_viewport_and_hud_keys_and_bare_r_isolation() {
         h.runtime().exploded_view().solo_layer.is_none(),
         "bare S in F9 performance monitor must not toggle 3D Solo"
     );
-    let _ = h
-        .runtime_mut()
-        .key(AppKey::F(9), true, Modifiers::default());
+    let _ = h.runtime_mut().key(
+        AppKey::Character('o'),
+        true,
+        Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
     h.settle_frame();
 
     // 8. 全局 `Alt+R` 在宿主按钮聚焦时仍可正常复位相机。

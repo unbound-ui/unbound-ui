@@ -415,6 +415,15 @@ fn ctrl_wheel_canvas_and_3d_viewport_priority_and_config_toggle() {
     let _ = rt_canvas.wheel(Vec2::new(800.0, 450.0), Vec2::new(0.0, 1.0));
     assert!((rt_canvas.context().ui_scale - 1.25).abs() < 1e-4);
     assert!(!rt_canvas.context().is_scale_osd_visible());
+
+    // 5. ScaleOsdConfig::disabled() 同步关闭 ctrl_wheel_zoom：普通区域 Ctrl+滚轮不再缩放全局 UI 也不唤醒浮层。
+    rt_canvas
+        .context_mut()
+        .set_scale_osd_config(ScaleOsdConfig::disabled());
+    assert!(!rt_canvas.context().scale_osd_config().ctrl_wheel_zoom);
+    let _ = rt_canvas.wheel(Vec2::new(800.0, 450.0), Vec2::new(0.0, 1.0));
+    assert!((rt_canvas.context().ui_scale - 1.25).abs() < 1e-4);
+    assert!(!rt_canvas.context().is_scale_osd_visible());
 }
 
 #[test]
