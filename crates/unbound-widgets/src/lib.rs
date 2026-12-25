@@ -2029,12 +2029,14 @@ pub use viewport_2d::{
     emit_viewport_2d, emit_viewport_2d_with_shaper,
 };
 pub use viewport_stage::{
-    CanvasViewportSpec, CanvasWorldKind, DividerTarget, InteractionPolicy, MAX_STAGE_PANES,
-    STAGE_MAX_WEIGHT, STAGE_MIN_PANE_HEIGHT_DP, STAGE_MIN_PANE_WIDTH_DP, STAGE_MIN_WEIGHT,
-    STAGE_NARROW_FOCUS_THRESHOLD_DP, STAGE_SIBLING_OVERLAP_TOLERANCE_PX, SolvedDivider,
-    SolvedPaneRect, SolvedStageLayout, StageAxis, StageBand, StageLayout, StagePaneId, StagePreset,
-    ViewportBackdropEffect, ViewportEffect, ViewportFilterMode, ViewportStage, ViewportTilingMode,
-    compute_overview_red_box,
+    CanvasViewportSpec, CanvasWorldKind, DividerPath, DividerTarget, InteractionPolicy,
+    MAX_STAGE_PANES, STAGE_MAX_WEIGHT, STAGE_MIN_PANE_HEIGHT_DP, STAGE_MIN_PANE_WIDTH_DP,
+    STAGE_MIN_WEIGHT, STAGE_NARROW_FOCUS_THRESHOLD_DP, STAGE_SIBLING_OVERLAP_TOLERANCE_PX,
+    SolvedDivider, SolvedPaneRect, SolvedStageLayout, SolvedWipeOverlay, SplitChild, SplitNode,
+    StageAxis, StageBand, StageLayout, StagePaneId, StagePreset, ViewportBackdropEffect,
+    ViewportEffect, ViewportFilterMode, ViewportStage, ViewportTilingMode, WIPE_OVERLAY_DEFAULT_Z,
+    WipeDragController, WipeDragStep, WipeOverlaySpec, compute_overview_red_box,
+    paint_wipe_overlay,
 };
 
 // ---------------------------------------------------------------------------

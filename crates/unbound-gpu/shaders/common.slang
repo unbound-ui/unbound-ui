@@ -72,6 +72,7 @@ public static const uint IMAGE_FLAG_LINEAR_SOURCE      = (1u << 13);
 public static const uint IMAGE_FLAG_SUBRECT_TILE       = (1u << 14);
 public static const uint IMAGE_FLAG_EXTENDED_INSPECTOR = (1u << 15);
 public static const uint IMAGE_FLAG_COMPARE_DIFF       = (1u << 16);
+public static const uint IMAGE_FLAG_TRANSPARENT_BORDER = (1u << 17);
 
 // 64B 双纹理视觉对比差值枚举与标志位（镜像 Rust `unbound_gpu::data` / `compare_diff`）。
 public static const uint COMPARE_MODE_WIPE         = 0u;
@@ -99,6 +100,7 @@ public static const uint COMPARE_FLAG_VERTICAL_WIPE         = (1u << 4);
 public static const uint COMPARE_FLAG_SECOND_LINEAR_SOURCE  = (1u << 5);
 public static const uint COMPARE_FLAG_PRIMARY_LINEAR_SOURCE = (1u << 6);
 public static const uint COMPARE_FLAG_SCREEN_SPACE_WIPE     = (1u << 7);
+public static const uint COMPARE_FLAG_WIPE_CLIP_RECT        = (1u << 8);
 
 public static const float COMPARE_REL_EPSILON         = 1.0e-4;
 public static const float COMPARE_ALPHA_CHECKER_LIGHT = 0.78;

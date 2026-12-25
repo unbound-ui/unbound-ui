@@ -34,6 +34,7 @@ fn resolve_compare_diff_binding(
     frame_count: u64,
     binding: crate::CompareDiffBinding,
     primary_is_linear_float: bool,
+    wipe_surface_rect: Rect,
 ) -> Option<unbound_gpu::GpuCompareDiffParams> {
     let (second_slot, second_is_linear_float) = match binding.secondary {
         crate::CompareSecondarySource::ExternalTexture(handle) => {
@@ -48,6 +49,19 @@ fn resolve_compare_diff_binding(
         }
     };
     let mut params = binding.params;
+    if params.mode == unbound_gpu::CompareMode::Wipe
+        && params.screen_space_wipe
+        && params.wipe_clip_rect.is_none()
+        && wipe_surface_rect.width() > 0.0
+        && wipe_surface_rect.height() > 0.0
+    {
+        params.wipe_clip_rect = Some([
+            wipe_surface_rect.origin.x,
+            wipe_surface_rect.origin.y,
+            wipe_surface_rect.size.x,
+            wipe_surface_rect.size.y,
+        ]);
+    }
     if primary_is_linear_float {
         params.primary_linear_source = true;
         params.linear_diff_space = true;
@@ -286,6 +300,7 @@ impl<A: Application> AppRuntime<A> {
                         self.frame_count,
                         binding,
                         is_linear_float,
+                        draw_rect,
                     )
                 {
                     let cmp_idx =
@@ -332,6 +347,7 @@ impl<A: Application> AppRuntime<A> {
         desc.filter = ext.filter;
         desc.interactive = ext.interactive;
         desc.sample_uv = sample_uv;
+        desc.transparent_border_uv = ext.transparent_border_uv;
         desc.z = ZResolver::resolve_leaf_with_headroom(entry.z_base, entry.depth_z, ext.z, 1);
         desc.hdr_inspector = ext.hdr_inspector;
         desc.no_aa = ext.no_aa;
@@ -364,6 +380,7 @@ impl<A: Application> AppRuntime<A> {
                 self.frame_count,
                 binding,
                 is_linear_float,
+                draw_rect,
             )
         {
             let cmp_idx = push_compare_diff_entry(&mut self.compare_diff_params, gpu_params);
@@ -630,6 +647,7 @@ impl<A: Application> AppRuntime<A> {
                         self.frame_count,
                         binding,
                         false,
+                        rect,
                     )
                 {
                     let cmp_idx =
@@ -717,6 +735,7 @@ impl<A: Application> AppRuntime<A> {
                     self.frame_count,
                     binding,
                     false,
+                    rect,
                 )
             {
                 let cmp_idx = push_compare_diff_entry(&mut self.compare_diff_params, gpu_params);

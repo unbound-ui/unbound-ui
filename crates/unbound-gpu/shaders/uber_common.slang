@@ -1033,6 +1033,31 @@ float3 compare_apply_color_map(
     return compare_false_color_log_colormap(magnitude);
 }
 
+// 统一求解卷帘归一化坐标：支持子视口局部裁剪矩形（`COMPARE_FLAG_WIPE_CLIP_RECT`，
+// 逻辑坐标下归一化，与 DPI 解耦）、整窗屏幕空间及图元局部 UV 三级路径。
+float compute_compare_wipe_coord(float2 local_uv, float2 frag_xy, CompareDiffParams cmp) {
+    bool vertical_wipe = (cmp.flags & COMPARE_FLAG_VERTICAL_WIPE) != 0u;
+    bool screen_space_wipe = (cmp.flags & COMPARE_FLAG_SCREEN_SPACE_WIPE) != 0u;
+    bool wipe_clip_rect = (cmp.flags & COMPARE_FLAG_WIPE_CLIP_RECT) != 0u;
+    if (wipe_clip_rect) {
+        float dpi = (!isnan(pc.dpi_scale) && !isinf(pc.dpi_scale) && pc.dpi_scale > 1e-4)
+            ? pc.dpi_scale
+            : 1.0;
+        float2 logical_xy = frag_xy / dpi;
+        float axis_pos = vertical_wipe ? logical_xy.y : logical_xy.x;
+        float origin = (!isnan(cmp.threshold) && !isinf(cmp.threshold)) ? cmp.threshold : 0.0;
+        float extent = (!isnan(cmp.checker_size) && !isinf(cmp.checker_size) && cmp.checker_size > 1e-4)
+            ? cmp.checker_size
+            : 1.0;
+        return clamp((axis_pos - origin) / extent, 0.0, 1.0);
+    }
+    if (screen_space_wipe) {
+        float2 wipe_uv = clamp(frag_xy / max(pc.viewport_size, float2(1.0)), float2(0.0), float2(1.0));
+        return vertical_wipe ? wipe_uv.y : wipe_uv.x;
+    }
+    return vertical_wipe ? local_uv.y : local_uv.x;
+}
+
 // 返回显示域 sRGB [0.0, 1.0] RGBA（与 Rust `evaluate_compare_texels` 严格对齐）。
 float4 evaluate_compare_diff(
     float4 primary_rgba,
@@ -1057,10 +1082,7 @@ float4 evaluate_compare_diff(
         float split = (isnan(cmp.split_or_alpha) || isinf(cmp.split_or_alpha))
             ? 0.5
             : clamp(cmp.split_or_alpha, 0.0, 1.0);
-        float2 wipe_uv = screen_space_wipe
-            ? clamp(frag_xy / max(pc.viewport_size, float2(1.0)), float2(0.0), float2(1.0))
-            : local_uv;
-        float coord = vertical_wipe ? wipe_uv.y : wipe_uv.x;
+        float coord = compute_compare_wipe_coord(local_uv, frag_xy, cmp);
         float4 chosen = (coord < split) ? a : b;
         return compare_display_channel_isolated(chosen, linear_diff_space, cmp.channel_mode);
     }
@@ -1174,10 +1196,7 @@ float4 evaluate_compare_with_inspector(
         float split = (isnan(cmp.split_or_alpha) || isinf(cmp.split_or_alpha))
             ? 0.5
             : clamp(cmp.split_or_alpha, 0.0, 1.0);
-        float2 wipe_uv = screen_space_wipe
-            ? clamp(frag_xy / max(pc.viewport_size, float2(1.0)), float2(0.0), float2(1.0))
-            : local_uv;
-        float coord = vertical_wipe ? wipe_uv.y : wipe_uv.x;
+        float coord = compute_compare_wipe_coord(local_uv, frag_xy, cmp);
         bool pick_a = coord < split;
         chosen = pick_a ? a : b;
         chosen_raw = pick_a ? primary_raw : second_raw;
@@ -1404,39 +1423,69 @@ public UberFragOut evaluate_uber_fragment<let IS_EXPLODED_3D : bool>(
                 }
                 float2 uv_lo = min(pl.p0, pl.p1);
                 float2 uv_hi = max(pl.p0, pl.p1);
-                t = sample_image_filtered(
-                    layer,
-                    uv,
-                    uv_lo,
-                    uv_hi,
-                    filter_mode,
-                    halo_uv,
-                    address_mode,
-                    subrect_tile,
-                    tile_grid_dx,
-                    tile_grid_dy,
-                    explicit_mip,
-                    mip_level,
-                    linear_input || extended_inspector || compare_diff
-                );
-                if (extended_inspector && (ext_params.flags & INSPECTOR_FLAG_DIAG_ENABLED) != 0u) {
-                    raw_texel = sample_image_raw_texel(
+                bool transparent_border = (pl.flags & IMAGE_FLAG_TRANSPARENT_BORDER) != 0u || compare_diff;
+                bool primary_in_bounds = !transparent_border
+                    || (!isnan(uv.x) && !isinf(uv.x) && !isnan(uv.y) && !isinf(uv.y)
+                        && uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0);
+
+                // 提前加载双源对比参数并在 COMPARE_MODE_WIPE 路径做单边条件采样剪枝，将卷帘纹理采样带宽减半。
+                bool need_primary = true;
+                bool need_second = false;
+                if (compare_diff) {
+                    cmp_params = load_compare_diff_params(pc.scratch_bda4, pl.pad2);
+                    if (cmp_params.mode == COMPARE_MODE_WIPE) {
+                        float split = (isnan(cmp_params.split_or_alpha) || isinf(cmp_params.split_or_alpha))
+                            ? 0.5
+                            : clamp(cmp_params.split_or_alpha, 0.0, 1.0);
+                        float coord = compute_compare_wipe_coord(tile, frag_coord.xy, cmp_params);
+                        need_primary = coord < split;
+                        need_second = !need_primary;
+                    } else {
+                        need_second = true;
+                    }
+                }
+
+                if (need_primary && primary_in_bounds) {
+                    float2 primary_sample_uv = transparent_border ? clamp(uv, float2(0.0), float2(1.0)) : uv;
+                    float2 primary_uv_lo = transparent_border ? float2(0.0) : uv_lo;
+                    float2 primary_uv_hi = transparent_border ? float2(1.0) : uv_hi;
+                    t = sample_image_filtered(
                         layer,
-                        uv,
-                        uv_lo,
-                        uv_hi,
+                        primary_sample_uv,
+                        primary_uv_lo,
+                        primary_uv_hi,
+                        filter_mode,
+                        halo_uv || transparent_border,
                         address_mode,
                         subrect_tile,
                         tile_grid_dx,
                         tile_grid_dy,
                         explicit_mip,
-                        mip_level
+                        mip_level,
+                        linear_input || extended_inspector || compare_diff
                     );
+                    if (extended_inspector && (ext_params.flags & INSPECTOR_FLAG_DIAG_ENABLED) != 0u) {
+                        raw_texel = sample_image_raw_texel(
+                            layer,
+                            primary_sample_uv,
+                            primary_uv_lo,
+                            primary_uv_hi,
+                            address_mode,
+                            subrect_tile,
+                            tile_grid_dx,
+                            tile_grid_dy,
+                            explicit_mip,
+                            mip_level
+                        );
+                    } else {
+                        raw_texel = t;
+                    }
                 } else {
-                    raw_texel = t;
+                    t = float4(0.0);
+                    raw_texel = float4(0.0);
                 }
-                if (compare_diff) {
-                    cmp_params = load_compare_diff_params(pc.scratch_bda4, pl.pad2);
+
+                if (need_second) {
                     // 副源 B 与主源 A 同步应用预旋转变换，杜绝单边旋转错位。
                     float2 second_tile = rotate_ccw90
                         ? float2(1.0 - tile.y, tile.x)
@@ -1448,39 +1497,42 @@ public UberFragOut evaluate_uber_fragment<let IS_EXPLODED_3D : bool>(
                         && !isnan(second_uv.y) && !isinf(second_uv.y)
                         && second_uv.x >= 0.0 && second_uv.x <= 1.0
                         && second_uv.y >= 0.0 && second_uv.y <= 1.0;
-                    float2 clamped_second_uv = clamp(second_uv, float2(0.0), float2(1.0));
-                    float4 sampled_second = sample_image_filtered(
-                        cmp_params.second_texture_slot,
-                        clamped_second_uv,
-                        float2(0.0),
-                        float2(1.0),
-                        filter_mode,
-                        true,
-                        IMAGE_ADDRESS_CLAMP_TO_EDGE,
-                        false,
-                        float2(0.0),
-                        float2(0.0),
-                        explicit_mip,
-                        mip_level,
-                        true
-                    );
-                    second_t = second_in_bounds ? sampled_second : float4(0.0);
-                    if (extended_inspector && (ext_params.flags & INSPECTOR_FLAG_DIAG_ENABLED) != 0u) {
-                        float4 fetched_second = sample_image_raw_texel(
+                    if (second_in_bounds) {
+                        float2 clamped_second_uv = clamp(second_uv, float2(0.0), float2(1.0));
+                        second_t = sample_image_filtered(
                             cmp_params.second_texture_slot,
                             clamped_second_uv,
                             float2(0.0),
                             float2(1.0),
+                            filter_mode,
+                            true,
                             IMAGE_ADDRESS_CLAMP_TO_EDGE,
                             false,
                             float2(0.0),
                             float2(0.0),
                             explicit_mip,
-                            mip_level
+                            mip_level,
+                            true
                         );
-                        second_raw_texel = second_in_bounds ? fetched_second : float4(0.0);
+                        if (extended_inspector && (ext_params.flags & INSPECTOR_FLAG_DIAG_ENABLED) != 0u) {
+                            second_raw_texel = sample_image_raw_texel(
+                                cmp_params.second_texture_slot,
+                                clamped_second_uv,
+                                float2(0.0),
+                                float2(1.0),
+                                IMAGE_ADDRESS_CLAMP_TO_EDGE,
+                                false,
+                                float2(0.0),
+                                float2(0.0),
+                                explicit_mip,
+                                mip_level
+                            );
+                        } else {
+                            second_raw_texel = second_t;
+                        }
                     } else {
-                        second_raw_texel = second_t;
+                        second_t = float4(0.0);
+                        second_raw_texel = float4(0.0);
                     }
                 }
             } else {

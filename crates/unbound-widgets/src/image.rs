@@ -198,6 +198,11 @@ pub struct ImageDesc {
     /// 该子矩形替换填充模式算出的采样区域，但不会改变目标几何：
     /// 调用方仍可通过 `fit` 控制图像在包围盒中的位置与尺寸。
     pub sample_uv: Option<Rect>,
+    /// 当 `sample_uv` 超出 `[0.0, 1.0]` 时是否保持越界范围并令 GPU 返回透明边界（默认 `false`）。
+    ///
+    /// 用于正交双源投影等 `zoom < 1.0` 留边场景：禁用 CPU 侧 `[0, 1]` 钳制并置位
+    /// `IMAGE_FLAG_TRANSPARENT_BORDER`，避免硬件 `ClampToEdge` 将边缘纹素涂抹到留白区域。
+    pub transparent_border_uv: bool,
     /// 四角独立圆角半径：左上、右上、右下、左下。
     pub radius: [f32; 4],
     /// 边框宽度；`0.0` 表示不绘制边框。
@@ -262,6 +267,7 @@ impl ImageDesc {
             },
             fit: ObjectFit::Cover,
             sample_uv: None,
+            transparent_border_uv: false,
             // 默认按 WinUI `ControlCornerRadius` 取 4px，调用方可另设 8px（`OverlayCornerRadius`）。
             radius: [IMAGE_RADIUS; 4],
             border_width: 0.0,
@@ -508,6 +514,13 @@ impl ImageDesc {
         self.no_aa = no_aa;
         self
     }
+
+    /// 设置是否在 `sample_uv` 越界时保留原始 UV 并启用 GPU 透明边界采样（`IMAGE_FLAG_TRANSPARENT_BORDER`）。
+    #[must_use]
+    pub const fn with_transparent_border_uv(mut self, enabled: bool) -> Self {
+        self.transparent_border_uv = enabled;
+        self
+    }
 }
 
 /// 绑定了身份标识的图像。
@@ -579,7 +592,21 @@ fn emit_image_inner(
         Some(image) => {
             let rotate_ccw90 = image.rotate_ccw90 || desc.pre_rotated_cw90;
             let fit = fit_image(desc.rect, image.size, desc.fit);
-            let sample = desc.sample_uv.map_or(fit.uv, clamp_unit_uv);
+            let sample = match desc.sample_uv {
+                Some(uv)
+                    if desc.transparent_border_uv
+                        && uv.origin.x.is_finite()
+                        && uv.origin.y.is_finite()
+                        && uv.size.x.is_finite()
+                        && uv.size.y.is_finite()
+                        && uv.size.x > 0.0
+                        && uv.size.y > 0.0 =>
+                {
+                    uv
+                }
+                Some(uv) => clamp_unit_uv(uv),
+                None => fit.uv,
+            };
             // 顺时针 90° 预旋转纹理需先把逻辑采样矩形映射回存储 UV 空间，再由着色器逆旋还原。
             let mapped_sample = if rotate_ccw90 {
                 Rect::new(
@@ -646,7 +673,8 @@ fn emit_image_inner(
                 desc.filter,
                 false,
             )
-            .with_image_rotate_ccw90(rotate_ccw90);
+            .with_image_rotate_ccw90(rotate_ccw90)
+            .with_image_transparent_border(desc.transparent_border_uv);
             if let Some(hdr) = desc.hdr_inspector {
                 let idx = u32::try_from(inspector_params.len()).unwrap_or(u32::MAX);
                 inspector_params.push(hdr.to_gpu_params());
@@ -1208,5 +1236,18 @@ mod tests {
                 & unbound_gpu::data::PrimFlags::NO_AA.bits(),
             0
         );
+    }
+
+    #[test]
+    fn transparent_border_uv_preserves_oob_rect_and_sets_gpu_flag() {
+        let oob = Rect::new(-0.5, -0.25, 2.0, 1.5);
+        let desc = ImageDesc::new(box_rect(), Vec2::new(100.0, 100.0), 4)
+            .with_fit(ObjectFit::Fill)
+            .with_sample_uv(oob)
+            .with_transparent_border_uv(true);
+        let out = emit_image(16, &desc, ControlState::default());
+        assert_eq!(out.payloads[0].p0, [-0.5, -0.25]);
+        assert_eq!(out.payloads[0].p1, [1.5, 1.25]);
+        assert!(out.payloads[0].image_transparent_border());
     }
 }

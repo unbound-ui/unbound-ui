@@ -46,6 +46,13 @@ pub enum StageCameraInput {
         /// 缩放乘数。
         factor: f32,
     },
+    /// 以指针相对视口中心的偏移为锚点缩放，保持锚点下的图像纹素屏幕位置不动。
+    ZoomAt {
+        /// 缩放乘数。
+        factor: f32,
+        /// 锚点相对视口中心的屏幕偏移（`pointer - viewport_rect.center()`）。
+        anchor_offset: Vec2,
+    },
     /// 设置绝对缩放倍率（自动钳制至 `[DEFAULT_MIN_SYNC_ZOOM, DEFAULT_MAX_SYNC_ZOOM]`）。
     SetZoom {
         /// 目标缩放倍率。
@@ -94,6 +101,56 @@ impl SyncedPaneCamera {
             flip_x: false,
             flip_y: false,
         }
+    }
+
+    /// 以相对视口中心的屏幕偏移 `anchor_offset` 为锚点执行缩放，返回实际缩放比（`new_zoom / old_zoom`）。
+    ///
+    /// 依据正交屏幕空间不变式 `(anchor_offset - center) / zoom = const`，
+    /// 对任意旋转与镜像均严格保持指针下方图像纹素不动。
+    pub fn zoom_at_offset(&mut self, factor: f32, anchor_offset: Vec2) -> f32 {
+        let old_zoom = clamp_sync_zoom(self.zoom);
+        let safe_factor = if factor.is_finite() && factor > 0.0 {
+            factor
+        } else {
+            1.0
+        };
+        let new_zoom = clamp_sync_zoom(old_zoom * safe_factor);
+        let ratio = if old_zoom > 1e-6 {
+            new_zoom / old_zoom
+        } else {
+            1.0
+        };
+        let safe_anchor = if anchor_offset.x.is_finite() && anchor_offset.y.is_finite() {
+            anchor_offset
+        } else {
+            Vec2::ZERO
+        };
+        let safe_center = if self.center.x.is_finite() && self.center.y.is_finite() {
+            self.center
+        } else {
+            Vec2::ZERO
+        };
+        self.zoom = new_zoom;
+        self.center = safe_anchor - (safe_anchor - safe_center) * ratio;
+        ratio
+    }
+
+    /// 以窗口/画布坐标 `pointer` 在 `viewport_rect` 内执行鼠标锚点缩放。
+    pub fn zoom_at(&mut self, factor: f32, pointer: Vec2, viewport_rect: Rect) -> f32 {
+        self.zoom_at_offset(factor, anchor_offset_in_viewport(pointer, viewport_rect))
+    }
+}
+
+/// 将指针坐标换算为相对视口中心的屏幕偏移（非法浮点输入回退为零向量）。
+#[inline]
+#[must_use]
+pub fn anchor_offset_in_viewport(pointer: Vec2, viewport_rect: Rect) -> Vec2 {
+    let center = viewport_rect.center();
+    let offset = pointer - center;
+    if offset.x.is_finite() && offset.y.is_finite() {
+        offset
+    } else {
+        Vec2::ZERO
     }
 }
 
@@ -224,6 +281,28 @@ impl CameraSyncGroup {
         }
     }
 
+    /// 以鼠标锚点缩放并按当前联动策略广播至同组 N 个窗格，返回发生变更的视口 ID 列表。
+    pub fn zoom_at(
+        &self,
+        source_pane_id: u64,
+        factor: f32,
+        pointer: Vec2,
+        viewport_rect: Rect,
+        alt_held: bool,
+        panes: &mut [SyncedPaneCamera],
+    ) -> Vec<u64> {
+        let anchor_offset = anchor_offset_in_viewport(pointer, viewport_rect);
+        self.apply_input(
+            source_pane_id,
+            StageCameraInput::ZoomAt {
+                factor,
+                anchor_offset,
+            },
+            alt_held,
+            panes,
+        )
+    }
+
     /// 应用一条相机联动输入事件，返回发生变更的视口 ID 列表。
     pub fn apply_input(
         &self,
@@ -266,23 +345,39 @@ impl CameraSyncGroup {
             return Vec::new();
         };
         let old_zoom = clamp_sync_zoom(panes[src_idx].zoom);
-        let (new_zoom, pan_delta) = match input {
+        let (new_zoom, pan_delta, zoom_anchor) = match input {
             StageCameraInput::ZoomBy { factor } => {
                 let f = if factor.is_finite() && factor > 0.0 {
                     factor
                 } else {
                     1.0
                 };
-                (clamp_sync_zoom(old_zoom * f), Vec2::ZERO)
+                (clamp_sync_zoom(old_zoom * f), Vec2::ZERO, None)
             }
-            StageCameraInput::SetZoom { zoom } => (clamp_sync_zoom(zoom), Vec2::ZERO),
+            StageCameraInput::ZoomAt {
+                factor,
+                anchor_offset,
+            } => {
+                let f = if factor.is_finite() && factor > 0.0 {
+                    factor
+                } else {
+                    1.0
+                };
+                let anchor = if anchor_offset.x.is_finite() && anchor_offset.y.is_finite() {
+                    anchor_offset
+                } else {
+                    Vec2::ZERO
+                };
+                (clamp_sync_zoom(old_zoom * f), Vec2::ZERO, Some(anchor))
+            }
+            StageCameraInput::SetZoom { zoom } => (clamp_sync_zoom(zoom), Vec2::ZERO, None),
             StageCameraInput::PanBy { delta } => {
                 let d = if delta.x.is_finite() && delta.y.is_finite() {
                     delta
                 } else {
                     Vec2::ZERO
                 };
-                (old_zoom, d)
+                (old_zoom, d, None)
             }
             StageCameraInput::DragOverviewRedBox { .. } => unreachable!(),
         };
@@ -299,23 +394,42 @@ impl CameraSyncGroup {
             if !is_source && (!broadcast || self.overview_pane_id == Some(pane.pane_id)) {
                 continue;
             }
+            let prev_pane_zoom = clamp_sync_zoom(pane.zoom);
             let target_zoom = match input {
                 StageCameraInput::SetZoom { .. } => new_zoom,
-                StageCameraInput::ZoomBy { .. } => match self.scale_space {
-                    SyncScaleSpace::NormalizedFit => clamp_sync_zoom(pane.zoom * zoom_ratio),
-                    SyncScaleSpace::PhysicalOneToOne => {
-                        if is_source {
-                            new_zoom
-                        } else {
-                            clamp_sync_zoom(pane.zoom * zoom_ratio)
+                StageCameraInput::ZoomBy { .. } | StageCameraInput::ZoomAt { .. } => {
+                    match self.scale_space {
+                        SyncScaleSpace::NormalizedFit => {
+                            clamp_sync_zoom(prev_pane_zoom * zoom_ratio)
+                        }
+                        SyncScaleSpace::PhysicalOneToOne => {
+                            if is_source {
+                                new_zoom
+                            } else {
+                                clamp_sync_zoom(prev_pane_zoom * zoom_ratio)
+                            }
                         }
                     }
-                },
-                StageCameraInput::PanBy { .. } => clamp_sync_zoom(pane.zoom),
+                }
+                StageCameraInput::PanBy { .. } => prev_pane_zoom,
                 StageCameraInput::DragOverviewRedBox { .. } => unreachable!(),
             };
+            if let Some(anchor) = zoom_anchor {
+                let pane_ratio = if prev_pane_zoom > 1e-6 {
+                    target_zoom / prev_pane_zoom
+                } else {
+                    1.0
+                };
+                let safe_center = if pane.center.x.is_finite() && pane.center.y.is_finite() {
+                    pane.center
+                } else {
+                    Vec2::ZERO
+                };
+                pane.center = anchor - (anchor - safe_center) * pane_ratio;
+            } else {
+                pane.center += pan_delta;
+            }
             pane.zoom = target_zoom;
-            pane.center += pan_delta;
             touched.push(pane.pane_id);
         }
         touched
@@ -337,6 +451,45 @@ pub struct OrthoDualSourceProjection {
     pub flip_y: bool,
     /// 有效缩放倍率（相对 `Contain` 适配基准）。
     pub effective_zoom: f32,
+    /// 配套纹理控件应使用的对象拟合契约（恒为 [`unbound_widgets::ObjectFit::Fill`]）。
+    ///
+    /// `uv_rect` 已编码完整的等比 `Contain` 缩放与视口宽高比；若下游继续使用
+    /// `ObjectFit::Contain` 会叠加二次等比缩放，导致 `zoom < 1.0` 时画面错位与缩放失真。
+    pub recommended_object_fit: unbound_widgets::ObjectFit,
+    /// 是否需要开启 GPU 透明边界采样（`IMAGE_FLAG_TRANSPARENT_BORDER`）。
+    ///
+    /// 当 `uv_rect` 任一边界超出 `[0.0, 1.0]`（例如 `zoom < 1.0` 或平移出画）时为 `true`，
+    /// 防止采样器 `ClampToEdge` 将边缘像素拉伸涂抹到留白区。
+    pub transparent_border_uv: bool,
+    /// 未旋转图像 `[0, 1]` 有效内容映射到视口局部像素坐标系中的矩形。
+    pub content_rect_in_viewport: Rect,
+}
+
+impl OrthoDualSourceProjection {
+    /// 判断当前投影是否存在超出 `[0.0, 1.0]` 纹理范围的留边区域。
+    #[must_use]
+    pub fn has_oob_margin(&self) -> bool {
+        const EPS: f32 = 1e-4;
+        self.uv_rect.origin.x < -EPS
+            || self.uv_rect.origin.y < -EPS
+            || self.uv_rect.max().x > 1.0 + EPS
+            || self.uv_rect.max().y > 1.0 + EPS
+    }
+
+    /// 将正交双源 UV、透明边界与 `ObjectFit::Fill` 契约一次性写入 [`crate::ExternalTextureDesc`]。
+    #[must_use]
+    pub fn apply_to_external_texture(
+        &self,
+        mut desc: crate::ExternalTextureDesc,
+    ) -> crate::ExternalTextureDesc {
+        desc.fit = self.recommended_object_fit;
+        desc.sample_uv = Some(self.uv_rect);
+        desc.transparent_border_uv = self.transparent_border_uv;
+        desc.rotation = self.rotation_rad;
+        desc.flip_x = self.flip_x;
+        desc.flip_y = self.flip_y;
+        desc
+    }
 }
 
 /// 按规范正交视图逆矩阵求解任意缩放（含 `zoom <= 1.0` 留边）、旋转与镜像下的纹理采样投影。
@@ -390,6 +543,19 @@ pub fn compute_ortho_dual_source_uv(
         uv_w,
         uv_h,
     );
+    const EPS: f32 = 1e-4;
+    let transparent_border_uv = uv_rect.origin.x < -EPS
+        || uv_rect.origin.y < -EPS
+        || uv_rect.max().x > 1.0 + EPS
+        || uv_rect.max().y > 1.0 + EPS;
+    let content_w = iw * pixel_scale;
+    let content_h = ih * pixel_scale;
+    let content_rect_in_viewport = Rect::new(
+        vw * 0.5 + safe_center.x - content_w * 0.5,
+        vh * 0.5 + safe_center.y - content_h * 0.5,
+        content_w,
+        content_h,
+    );
 
     OrthoDualSourceProjection {
         uv_rect,
@@ -398,6 +564,9 @@ pub fn compute_ortho_dual_source_uv(
         flip_x,
         flip_y,
         effective_zoom,
+        recommended_object_fit: unbound_widgets::ObjectFit::Fill,
+        transparent_border_uv,
+        content_rect_in_viewport,
     }
 }
 
@@ -514,5 +683,89 @@ mod tests {
         );
         assert!((rot_proj.center_uv.x - 0.5).abs() < 1e-4);
         assert!((rot_proj.center_uv.y - 0.6).abs() < 1e-4);
+        assert_eq!(
+            proj.recommended_object_fit,
+            unbound_widgets::ObjectFit::Fill
+        );
+        assert!(proj.transparent_border_uv);
+        assert!(proj.has_oob_margin());
+        assert!((proj.content_rect_in_viewport.size.x - 400.0).abs() < 1e-3);
+        assert!((proj.content_rect_in_viewport.origin.x - 200.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn anchor_zoom_pins_texel_under_pointer_across_rotations_and_flips() {
+        let viewport = Rect::new(100.0, 50.0, 800.0, 600.0);
+        let image_size = [1600.0, 900.0];
+        let pointer = Vec2::new(660.0, 210.0);
+
+        // 采样屏幕点映射到图像 UV 的辅助函数（与正交逆投影一致）。
+        let sample_uv_at_pointer = |cam: &SyncedPaneCamera| -> Vec2 {
+            let proj = compute_ortho_dual_source_uv(
+                cam.zoom,
+                cam.center,
+                cam.rotation_deg,
+                cam.flip_x,
+                cam.flip_y,
+                [viewport.size.x, viewport.size.y],
+                image_size,
+            );
+            let local = pointer - viewport.center();
+            let fit = (viewport.size.x / image_size[0])
+                .min(viewport.size.y / image_size[1])
+                .max(1e-6);
+            let inv = apply_ortho_view_inverse(local, cam.rotation_deg, cam.flip_x, cam.flip_y);
+            let scale = fit * proj.effective_zoom;
+            Vec2::new(
+                proj.center_uv.x + inv.x / (image_size[0] * scale),
+                proj.center_uv.y + inv.y / (image_size[1] * scale),
+            )
+        };
+
+        for &(rot, fx, fy) in &[
+            (0.0, false, false),
+            (90.0, false, false),
+            (180.0, true, false),
+            (270.0, true, true),
+            (37.5, false, true),
+        ] {
+            let mut cam = SyncedPaneCamera {
+                pane_id: 1,
+                zoom: 1.5,
+                center: Vec2::new(24.0, -18.0),
+                rotation_deg: rot,
+                flip_x: fx,
+                flip_y: fy,
+            };
+            let before = sample_uv_at_pointer(&cam);
+            cam.zoom_at(2.25, pointer, viewport);
+            let after_in = sample_uv_at_pointer(&cam);
+            assert!(
+                (before.x - after_in.x).abs() < 1e-4 && (before.y - after_in.y).abs() < 1e-4,
+                "zoom in shifted texel at rot={rot} fx={fx} fy={fy}: before={before:?} after={after_in:?}"
+            );
+            cam.zoom_at(0.3, pointer, viewport);
+            let after_out = sample_uv_at_pointer(&cam);
+            assert!(
+                (before.x - after_out.x).abs() < 1e-4 && (before.y - after_out.y).abs() < 1e-4,
+                "zoom out shifted texel at rot={rot} fx={fx} fy={fy}: before={before:?} after={after_out:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn n_pane_sync_group_broadcasts_anchor_zoom_to_all_nine_panes() {
+        let mut panes: Vec<SyncedPaneCamera> = (1..=9).map(SyncedPaneCamera::new).collect();
+        let group = CameraSyncGroup::new(CameraSyncMode::Synced);
+        let viewport = Rect::new(0.0, 0.0, 400.0, 400.0);
+        let pointer = Vec2::new(300.0, 150.0);
+
+        let touched = group.zoom_at(5, 2.0, pointer, viewport, false, &mut panes);
+        assert_eq!(touched.len(), 9);
+        for pane in &panes {
+            assert!((pane.zoom - 2.0).abs() < 1e-5);
+            assert!((pane.center.x - (-100.0)).abs() < 1e-4);
+            assert!((pane.center.y - 50.0).abs() < 1e-4);
+        }
     }
 }
