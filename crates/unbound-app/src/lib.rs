@@ -124,6 +124,7 @@ pub mod form;
 pub mod gesture;
 pub mod gesture_session;
 pub mod guest_bridge;
+pub mod host_capabilities;
 pub mod i18n;
 pub mod icon;
 pub mod icon_motion;
@@ -379,6 +380,7 @@ pub use gesture_session::{
     GestureTermination,
 };
 pub use guest_bridge::GuestAppAdapter;
+pub use host_capabilities::{HostCapabilities, HostProfile};
 pub use i18n::{
     AUTO_LOCALE_TAG, I18nBundle, LayoutDirection, Locale, LocalizedText, format_number,
     global_locale, is_rtl_tag, normalize_bcp47_tag, set_global_locale,

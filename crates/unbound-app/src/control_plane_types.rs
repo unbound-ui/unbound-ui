@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// 控制面启用策略。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ControlPlanePolicy {
     /// 自动策略：Release 默认关闭，除非存在 `--ctl`、`UNBOUND_CTL=1`；Debug/测试默认开启（除非 `--no-ctl` 或 `UNBOUND_CTL=0`）。
     #[default]
@@ -85,4 +85,78 @@ pub struct CustomControlInfo {
     pub state: serde_json::Value,
     /// 该控件支持的语义动作名称列表（供 `app.control.action` 调用）。
     pub actions: Vec<String>,
+}
+
+/// 判定用户级全局 Kill Switch 是否激活。
+///
+/// 当 `UNBOUND_CONTROL_PLANE` 为 `off` / `0` / `false`（忽略大小写与首尾空白）
+/// 或 `UNBOUND_CTL` 为 `0` / `false` / `off`（忽略大小写与首尾空白）时返回 `true`。
+#[must_use]
+pub fn is_kill_switch_active(env_control_plane: Option<&str>, env_ctl: Option<&str>) -> bool {
+    let is_off_value = |val: &str| {
+        let trimmed = val.trim();
+        trimmed == "0"
+            || trimmed.eq_ignore_ascii_case("off")
+            || trimmed.eq_ignore_ascii_case("false")
+    };
+    env_control_plane.is_some_and(is_off_value) || env_ctl.is_some_and(is_off_value)
+}
+
+/// 纯函数判定控制面最终是否启用（综合策略、编译模式、命令行参数、环境变量与全局 Kill Switch）。
+///
+/// 用户级 Kill Switch（`UNBOUND_CONTROL_PLANE=off|0|false` 或 `UNBOUND_CTL=0|false|off`）
+/// 优先级最高，即使 `policy == ControlPlanePolicy::Enabled` 也会无条件返回 `false`。
+#[must_use]
+pub fn resolve_effective_enabled(
+    policy: ControlPlanePolicy,
+    is_debug: bool,
+    args: &[String],
+    env_control_plane: Option<&str>,
+    env_ctl: Option<&str>,
+) -> bool {
+    if is_kill_switch_active(env_control_plane, env_ctl) {
+        return false;
+    }
+    if let Some(val) = env_control_plane {
+        let trimmed = val.trim();
+        if (trimmed == "1"
+            || trimmed.eq_ignore_ascii_case("on")
+            || trimmed.eq_ignore_ascii_case("true"))
+            && policy != ControlPlanePolicy::Disabled
+        {
+            return true;
+        }
+    }
+    resolve_enabled_policy(policy, is_debug, args, env_ctl)
+}
+
+/// 纯函数判定控制面是否开启（便于单测独立验证 Release 默认关闭策略）。
+#[must_use]
+pub fn resolve_enabled_policy(
+    policy: ControlPlanePolicy,
+    is_debug: bool,
+    args: &[String],
+    env_ctl: Option<&str>,
+) -> bool {
+    match policy {
+        ControlPlanePolicy::Enabled => true,
+        ControlPlanePolicy::Disabled => false,
+        ControlPlanePolicy::Auto => {
+            if args.iter().any(|a| a == "--no-ctl") {
+                return false;
+            }
+            if let Some(val) = env_ctl {
+                if val == "0" || val.eq_ignore_ascii_case("false") {
+                    return false;
+                }
+                if val == "1" || val.eq_ignore_ascii_case("true") {
+                    return true;
+                }
+            }
+            if args.iter().any(|a| a == "--ctl") {
+                return true;
+            }
+            is_debug
+        }
+    }
 }

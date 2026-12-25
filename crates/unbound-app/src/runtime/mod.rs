@@ -2625,12 +2625,40 @@ pub struct AppRuntime<A: Application> {
     pub(crate) text_input_last_committed: FxHashMap<u64, String>,
     /// 最近一次通过 `FocusCause::Programmatic` 发起的聚焦请求键（用于抑制已有值 `PathPicker` 的自动全选）。
     pub(crate) last_programmatic_focus_key: Option<u64>,
+    /// 宿主能力唯一事实源（构建期注入的只读运行时配置基座）。
+    pub(crate) host_capabilities: crate::host_capabilities::HostCapabilities,
 }
 
 impl<A: Application> AppRuntime<A> {
     /// 构建运行时并初始化应用状态。
     pub fn new(app: A, viewport: Vec2) -> Self {
         Self::with_tray_backend(app, viewport, unbound_platform::default_tray_backend())
+    }
+
+    /// 使用显式宿主能力基座构建运行时并初始化应用状态。
+    pub fn with_host_capabilities(
+        app: A,
+        viewport: Vec2,
+        host_capabilities: crate::host_capabilities::HostCapabilities,
+    ) -> Self {
+        Self::with_tray_backend_and_host_capabilities(
+            app,
+            viewport,
+            unbound_platform::default_tray_backend(),
+            host_capabilities,
+        )
+    }
+
+    /// 返回当前运行时持有的只读宿主能力表（跨子系统唯一事实源）。
+    #[must_use]
+    pub const fn host_capabilities(&self) -> &crate::host_capabilities::HostCapabilities {
+        &self.host_capabilities
+    }
+
+    /// 返回当前运行时绑定的宿主形态预设。
+    #[must_use]
+    pub const fn host_profile(&self) -> crate::host_capabilities::HostProfile {
+        self.host_capabilities.profile
     }
 
     /// 安装后台任务与托管系统托盘用于唤醒休眠事件循环的唤醒器。

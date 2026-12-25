@@ -32,6 +32,7 @@ use crate::{AppRuntime, Application};
 
 pub use crate::control_plane_types::{
     CommandRisk, ControlCommandSpec, ControlPlanePolicy, ControlPlaneTransport, CustomControlInfo,
+    is_kill_switch_active, resolve_effective_enabled, resolve_enabled_policy,
 };
 
 pub use bridge::{
@@ -212,10 +213,49 @@ impl ControlPlaneConfig {
     }
 
     /// 将进程启动选项 [`crate::launch::LaunchOptions`] 合并到当前控制面配置中（ADR-0082）。
+    ///
+    /// [`ControlPlanePolicy::Disabled`] 严格生效，不会被 `--headless` 或 `--ctl` 静默覆写。
     #[must_use]
     pub const fn apply_launch_options(mut self, launch: crate::launch::LaunchOptions) -> Self {
         if launch.is_headless() {
+            if matches!(self.policy, ControlPlanePolicy::Auto) {
+                self.policy = ControlPlanePolicy::Enabled;
+            }
+            self.headless = true;
+            self.allow_test_injectors = true;
+        } else if launch.ctl && matches!(self.policy, ControlPlanePolicy::Auto) {
             self.policy = ControlPlanePolicy::Enabled;
+        }
+        if launch.offscreen {
+            self.offscreen = true;
+        }
+        if launch.ctl_no_auth {
+            self.no_auth = true;
+        }
+        if launch.ctl_http {
+            self = self.with_http_loopback(true);
+        }
+        if launch.ctl_test_injectors {
+            self.allow_test_injectors = true;
+        }
+        self
+    }
+
+    /// 结合宿主能力 [`crate::host_capabilities::HostCapabilities`] 与启动选项合并控制面配置。
+    ///
+    /// 若 `capabilities.allow_headless_routing` 为 `false`，无头启动参数不会升级控制面策略；
+    /// 若 `capabilities.control_plane_policy` 为 [`ControlPlanePolicy::Disabled`]，则禁止被任何启动参数覆写。
+    #[must_use]
+    pub const fn apply_launch_options_for_host(
+        mut self,
+        launch: crate::launch::LaunchOptions,
+        capabilities: &crate::host_capabilities::HostCapabilities,
+    ) -> Self {
+        self.policy = capabilities.control_plane_policy;
+        if capabilities.effective_headless_routing(launch) {
+            if matches!(self.policy, ControlPlanePolicy::Auto) {
+                self.policy = ControlPlanePolicy::Enabled;
+            }
             self.headless = true;
             self.allow_test_injectors = true;
         } else if launch.ctl && matches!(self.policy, ControlPlanePolicy::Auto) {
@@ -269,80 +309,6 @@ impl ControlPlaneConfig {
             env_control_plane.as_deref(),
             env_ctl.as_deref(),
         )
-    }
-}
-
-/// 判定用户级全局 Kill Switch 是否激活。
-///
-/// 当 `UNBOUND_CONTROL_PLANE` 为 `off` / `0` / `false`（忽略大小写与首尾空白）
-/// 或 `UNBOUND_CTL` 为 `0` / `false` / `off`（忽略大小写与首尾空白）时返回 `true`。
-#[must_use]
-pub fn is_kill_switch_active(env_control_plane: Option<&str>, env_ctl: Option<&str>) -> bool {
-    let is_off_value = |val: &str| {
-        let trimmed = val.trim();
-        trimmed == "0"
-            || trimmed.eq_ignore_ascii_case("off")
-            || trimmed.eq_ignore_ascii_case("false")
-    };
-    env_control_plane.is_some_and(is_off_value) || env_ctl.is_some_and(is_off_value)
-}
-
-/// 纯函数判定控制面最终是否启用（综合策略、编译模式、命令行参数、环境变量与全局 Kill Switch）。
-///
-/// 用户级 Kill Switch（`UNBOUND_CONTROL_PLANE=off|0|false` 或 `UNBOUND_CTL=0|false|off`）
-/// 优先级最高，即使 `policy == ControlPlanePolicy::Enabled` 也会无条件返回 `false`。
-#[must_use]
-pub fn resolve_effective_enabled(
-    policy: ControlPlanePolicy,
-    is_debug: bool,
-    args: &[String],
-    env_control_plane: Option<&str>,
-    env_ctl: Option<&str>,
-) -> bool {
-    if is_kill_switch_active(env_control_plane, env_ctl) {
-        return false;
-    }
-    if let Some(val) = env_control_plane {
-        let trimmed = val.trim();
-        if (trimmed == "1"
-            || trimmed.eq_ignore_ascii_case("on")
-            || trimmed.eq_ignore_ascii_case("true"))
-            && policy != ControlPlanePolicy::Disabled
-        {
-            return true;
-        }
-    }
-    resolve_enabled_policy(policy, is_debug, args, env_ctl)
-}
-
-/// 纯函数判定控制面是否开启（便于单测独立验证 Release 默认关闭策略）。
-#[must_use]
-pub fn resolve_enabled_policy(
-    policy: ControlPlanePolicy,
-    is_debug: bool,
-    args: &[String],
-    env_ctl: Option<&str>,
-) -> bool {
-    match policy {
-        ControlPlanePolicy::Enabled => true,
-        ControlPlanePolicy::Disabled => false,
-        ControlPlanePolicy::Auto => {
-            if args.iter().any(|a| a == "--no-ctl") {
-                return false;
-            }
-            if let Some(val) = env_ctl {
-                if val == "0" || val.eq_ignore_ascii_case("false") {
-                    return false;
-                }
-                if val == "1" || val.eq_ignore_ascii_case("true") {
-                    return true;
-                }
-            }
-            if args.iter().any(|a| a == "--ctl") {
-                return true;
-            }
-            is_debug
-        }
     }
 }
 
@@ -1826,5 +1792,50 @@ mod app_exit_control_host_tests {
         // 幂等性校验：再次触发不会重复执行 on_app_exit。
         runtime.invoke_on_app_exit();
         assert_eq!(exit_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn apply_launch_options_never_overrides_disabled_policy_and_respects_headless_routing() {
+        use super::ControlPlaneConfig;
+        use crate::control_plane_types::ControlPlanePolicy;
+        use crate::host_capabilities::HostCapabilities;
+        use crate::launch::{LaunchMode, LaunchOptions};
+
+        let headless_launch = LaunchOptions {
+            mode: LaunchMode::HeadlessUi,
+            ctl: true,
+            ..LaunchOptions::default()
+        };
+
+        // Disabled 策略绝不被 --headless 或 --ctl 静默覆写
+        let disabled_cfg = ControlPlaneConfig::default()
+            .with_policy(ControlPlanePolicy::Disabled)
+            .apply_launch_options(headless_launch);
+        assert_eq!(disabled_cfg.policy, ControlPlanePolicy::Disabled);
+
+        // allow_headless_routing = false 且无 --ctl 时，无头参数不升级 Auto 策略
+        let headless_only = LaunchOptions {
+            mode: LaunchMode::HeadlessUi,
+            ..LaunchOptions::default()
+        };
+        let no_headless_caps = HostCapabilities::bare_surface().with_allow_headless_routing(false);
+        let cfg_no_headless = ControlPlaneConfig::default()
+            .apply_launch_options_for_host(headless_only, &no_headless_caps);
+        assert_eq!(cfg_no_headless.policy, ControlPlanePolicy::Auto);
+        assert!(!cfg_no_headless.headless);
+
+        // allow_headless_routing = true 且 Auto 策略时，无头参数升级为 Enabled
+        let default_bare_caps = HostCapabilities::bare_surface();
+        let cfg_bare_headless = ControlPlaneConfig::default()
+            .apply_launch_options_for_host(headless_only, &default_bare_caps);
+        assert_eq!(cfg_bare_headless.policy, ControlPlanePolicy::Enabled);
+        assert!(cfg_bare_headless.headless);
+
+        // Disabled + allow_headless_routing = true 依然保持 Disabled
+        let disabled_caps = HostCapabilities::bare_surface()
+            .with_control_plane_policy(ControlPlanePolicy::Disabled);
+        let cfg_disabled = ControlPlaneConfig::default()
+            .apply_launch_options_for_host(headless_launch, &disabled_caps);
+        assert_eq!(cfg_disabled.policy, ControlPlanePolicy::Disabled);
     }
 }

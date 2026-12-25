@@ -79,9 +79,24 @@ use unbound_world::UiWorld;
 impl<A: Application> AppRuntime<A> {
     /// 使用指定托管托盘后端构建运行时并初始化应用状态（便于无头测试在 `init` 前注入双替）。
     pub fn with_tray_backend(
+        app: A,
+        viewport: Vec2,
+        tray_backend: Arc<dyn unbound_platform::TrayBackend>,
+    ) -> Self {
+        Self::with_tray_backend_and_host_capabilities(
+            app,
+            viewport,
+            tray_backend,
+            crate::host_capabilities::HostCapabilities::desktop_app(),
+        )
+    }
+
+    /// 使用指定托管托盘后端与显式宿主能力基座构建运行时并初始化应用状态。
+    pub fn with_tray_backend_and_host_capabilities(
         mut app: A,
         viewport: Vec2,
         tray_backend: Arc<dyn unbound_platform::TrayBackend>,
+        host_capabilities: crate::host_capabilities::HostCapabilities,
     ) -> Self {
         let mut ctx = AppContext::new(viewport);
         let widget_state = Rc::new(RefCell::new(WidgetStateStore::new()));
@@ -402,6 +417,7 @@ impl<A: Application> AppRuntime<A> {
             path_picker_persisted_history: std::collections::BTreeMap::new(),
             text_input_last_committed: FxHashMap::default(),
             last_programmatic_focus_key: None,
+            host_capabilities,
         };
         // `init` 中调度的定时器相对于零时钟可能已到期；
         // 在首帧推进越过它之前先将其入队，并同步 `init` 期间入队的 3D 网格视口命令。
