@@ -660,23 +660,54 @@ impl<A: Application> AppRuntime<A> {
             };
         self.sync_pointer_cooldown_from_context();
         self.sync_drag_guard_config_from_context();
-        let bypass_select_popup_cooldown =
-            button == PointerButton::Left && !self.active_select_popups.is_empty() && {
-                let hit_node = if exploded_resolved {
-                    self.router.pick_resolved(exploded_host_pos).map(|h| h.node)
-                } else {
-                    self.router.pick(pos).map(|h| h.node)
-                };
-                hit_node.is_some_and(|node| {
-                    Some(node) != self.last_left_click_target
-                        && self
-                            .active_select_popups
-                            .iter()
-                            .any(|popup| popup.option_keys.contains(&node))
+        let (bypass_select_popup_cooldown, bypass_outside_light_dismiss_cooldown) = if button
+            == PointerButton::Left
+        {
+            let hit_node = if exploded_resolved {
+                self.router.pick_resolved(exploded_host_pos).map(|h| h.node)
+            } else {
+                self.router.pick(pos).map(|h| h.node)
+            };
+            let is_same_target_chatter =
+                hit_node.is_some() && hit_node == self.last_left_click_target;
+            let hits_select_option = !is_same_target_chatter
+                && !self.active_select_popups.is_empty()
+                && hit_node.is_some_and(|node| {
+                    self.active_select_popups
+                        .iter()
+                        .any(|popup| popup.option_keys.contains(&node))
+                });
+            let hits_toast = hit_node
+                .and_then(|node| self.resolve_node_overlay_info(node))
+                .is_some_and(|(_, kind, _)| kind == unbound_widgets::overlay::OverlayKind::Toast);
+            let outside_select_popup = !self.active_select_popups.is_empty() && {
+                let host_pos = self.to_host_pointer(pos);
+                !self.active_select_popups.iter().any(|popup| {
+                    popup.bounds.contains_point(host_pos)
+                        || self
+                            .widget_rect(popup.select_key)
+                            .is_some_and(|rect| rect.contains_point(host_pos))
                 })
             };
+            let outside_light_dismiss_overlay = self.overlays.stack().top_light_dismiss().is_some()
+                && !self.pointer_hits_top_light_dismiss_overlay_subtree(effective_pos)
+                && self
+                    .overlays
+                    .stack()
+                    .peek_outside_cascade(effective_pos)
+                    .closed_non_tooltip;
+            (
+                hits_select_option,
+                !is_same_target_chatter
+                    && !hits_toast
+                    && (outside_select_popup || outside_light_dismiss_overlay),
+            )
+        } else {
+            (false, false)
+        };
         if button == PointerButton::Left
             && !bypass_select_popup_cooldown
+            && !bypass_outside_light_dismiss_cooldown
             && self.router.is_left_click_in_cooldown(self.time)
         {
             // 框架级左键单击误触冷却前置统一闸门：在浮层轻关闭与鼠标快捷键之前拦截微动连击，
@@ -858,11 +889,13 @@ impl<A: Application> AppRuntime<A> {
         let top_hit_overlay = top_hit_node.and_then(|node| self.resolve_node_overlay_info(node));
         let top_hit_is_toast = top_hit_overlay
             .is_some_and(|(_, kind, _)| kind == unbound_widgets::overlay::OverlayKind::Toast);
+        let is_light_dismiss_button = matches!(
+            button,
+            PointerButton::Left | PointerButton::Right | PointerButton::Middle
+        );
         let mut select_popup_hit = false;
-        if !top_hit_is_toast
-            && button == PointerButton::Left
-            && !self.active_select_popups.is_empty()
-        {
+        let mut select_popup_dismissed = false;
+        if !top_hit_is_toast && is_light_dismiss_button && !self.active_select_popups.is_empty() {
             let host_pos = self.to_host_pointer(pos);
             let select_meta: Vec<(u64, [u64; 1], [Rect; 2], bool)> = self
                 .active_select_popups
@@ -942,11 +975,7 @@ impl<A: Application> AppRuntime<A> {
                 }
                 self.sync_overlay_context();
                 flags = flags.merge(DirtyFlags::ALL);
-                self.ctx.pointer = pos;
-                self.suppress_pointer_up_button = Some(button);
-                self.sync_router_context();
-                self.mark(flags.merge(DirtyFlags::PAINT));
-                return flags;
+                select_popup_dismissed = true;
             }
         }
         if !top_hit_is_toast
@@ -1068,7 +1097,7 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
         }
-        if button == PointerButton::Left
+        if is_light_dismiss_button
             && !select_popup_hit
             && !top_hit_is_toast
             && self.active_context_menu_slider_drag.is_none()
@@ -1082,7 +1111,9 @@ impl<A: Application> AppRuntime<A> {
                 .iter()
                 .map(|entry| (entry.node, entry.geometry_anchor, entry.lifecycle_anchor))
                 .collect();
-            let skip_restore = !cascade_preview.consumes_outside_pointer;
+            let consumes_outside_pointer =
+                button == PointerButton::Left && cascade_preview.consumes_outside_pointer;
+            let skip_restore = !consumes_outside_pointer;
             let closed_nodes = self.overlays.handle_pointer_down_cascade(
                 effective_pos,
                 &mut self.focus,
@@ -1092,7 +1123,7 @@ impl<A: Application> AppRuntime<A> {
             if !closed_nodes.is_empty() {
                 for &node in &closed_nodes {
                     self.overlays.record_dismissed_gesture(node);
-                    if cascade_preview.consumes_outside_pointer
+                    if consumes_outside_pointer
                         && let Some((_, geo_anchor, life_anchor)) =
                             stack_anchors.iter().find(|(n, _, _)| *n == node)
                     {
@@ -1117,15 +1148,26 @@ impl<A: Application> AppRuntime<A> {
                 for node in closed_nodes {
                     flags = flags.merge(self.dispatch(AppEvent::OverlayDismissed { node }));
                 }
-                // 仅当本次级联实际关闭了至少一个非 Tooltip 且非透传浮层时才吸收本次外部点击，
-                // 防止穿透误触发下层按钮；仅关闭 Tooltip 或全部被关闭层显式透传时无条件放行。
-                if cascade_preview.consumes_outside_pointer {
+                // 仅在左键且本次级联实际关闭了至少一个非 Tooltip 且非透传浮层（或已关闭 Select 弹层）时
+                // 才吸收本次外部点击，防止穿透误触发下层按钮；右键/中键触发轻退时不吞噬后续事件路由，
+                // 使右键空白处能够“关闭旧弹层 + 正常打开新上下文菜单”。
+                if consumes_outside_pointer
+                    || (button == PointerButton::Left && select_popup_dismissed)
+                {
                     self.ctx.pointer = pos;
                     self.suppress_pointer_up_button = Some(button);
+                    self.sync_router_context();
                     self.mark(flags);
                     return flags;
                 }
             }
+        }
+        if button == PointerButton::Left && select_popup_dismissed {
+            self.ctx.pointer = pos;
+            self.suppress_pointer_up_button = Some(button);
+            self.sync_router_context();
+            self.mark(flags.merge(DirtyFlags::PAINT));
+            return flags;
         }
         // 若栈中存在模态浮层，按真实有效 Z 序（ViewBuilder::effective_overlay_z）结合屏障契约
         // `is_node_inert_for_barrier` 判断：凡处于最高模态层及其上方（含先于 Modal 入栈的 TopMost Toast）
@@ -2596,12 +2638,9 @@ impl<A: Application> AppRuntime<A> {
     /// 当浮层内部控件的实际布局区域超出声明的 `OverlayEntry::bounds` 时，
     /// 指针按下若仍落在该浮层的渲染子树内，不应被误判为外部点击而提前关闭浮层。
     fn pointer_hits_top_light_dismiss_overlay_subtree(&self, pos: Vec2) -> bool {
-        let Some(top) = self.overlays.stack().top_non_tooltip() else {
+        let Some(top) = self.overlays.stack().top_light_dismiss() else {
             return false;
         };
-        if !top.kind.light_dismiss() {
-            return false;
-        }
         let target_overlay = top.node;
         if self.active_context_menus.iter().any(|menu| {
             menu.owner_key == target_overlay
