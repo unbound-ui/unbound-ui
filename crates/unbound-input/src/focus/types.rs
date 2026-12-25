@@ -942,6 +942,9 @@ pub struct FocusScope {
     pub directional_navigation: DirectionalNavigationMode,
     /// Step 3.5 作用域按键捕获让渡策略（默认空集）。
     pub key_capture: KeyCapturePolicy,
+    /// 是否作为局部输入直通域（在桌面宿主窗口内对命中/聚焦该子树的事件局部套用裸表面放行规则）。
+    #[serde(default)]
+    pub input_passthrough: bool,
     /// 可选作用域级快捷键语义上下文（例如 `"TabView"`、`"ReorderableItem"`），
     /// 聚焦在其子树内时自动沿祖先链拼入活跃快捷键上下文栈（ADR-0119）。
     #[serde(default, skip_deserializing)]
@@ -951,7 +954,7 @@ pub struct FocusScope {
 }
 
 impl FocusScope {
-    /// 以默认配置创建作用域（`Local`、非地标、排序权重 `0`、不可自聚焦、无漫游、禁用 XYFocus、无按键捕获、已启用）。
+    /// 以默认配置创建作用域（`Local`、非地标、排序权重 `0`、不可自聚焦、无漫游、禁用 XYFocus、无按键捕获、非直通、已启用）。
     #[must_use]
     pub const fn new(id: ScopeId) -> Self {
         Self {
@@ -964,6 +967,7 @@ impl FocusScope {
             directional_navigation: DirectionalNavigationMode::Disabled,
             key_capture: KeyCapturePolicy::EMPTY,
             shortcut_context: None,
+            input_passthrough: false,
             enabled: true,
         }
     }
@@ -1024,6 +1028,13 @@ impl FocusScope {
         self
     }
 
+    /// 设置是否为局部输入直通焦点域。
+    #[must_use]
+    pub const fn with_input_passthrough(mut self, input_passthrough: bool) -> Self {
+        self.input_passthrough = input_passthrough;
+        self
+    }
+
     /// 设置是否启用。
     #[must_use]
     pub const fn with_enabled(mut self, enabled: bool) -> Self {
@@ -1049,6 +1060,9 @@ pub struct FocusNode {
     pub text_input: TextInputMode,
     /// 节点的标准键盘激活策略（默认 [`ActivationPolicy::None`]）。
     pub activation: ActivationPolicy,
+    /// 是否作为局部输入直通节点（在桌面宿主窗口内聚焦或命中该节点时局部套用裸表面放行规则）。
+    #[serde(default)]
+    pub input_passthrough: bool,
     /// 可选组件级快捷键语义上下文（例如 `"TextInput"`、`"TreeView"`、`"MediaTransport"`），
     /// 聚焦时自动作为最内层帧拼入活跃快捷键上下文栈（ADR-0119）。
     #[serde(default, skip_deserializing)]
@@ -1068,6 +1082,7 @@ impl FocusNode {
             text_input: TextInputMode::None,
             activation: ActivationPolicy::None,
             shortcut_context: None,
+            input_passthrough: false,
         }
     }
 
@@ -1117,6 +1132,13 @@ impl FocusNode {
     #[must_use]
     pub const fn with_shortcut_context(mut self, shortcut_context: &'static str) -> Self {
         self.shortcut_context = Some(shortcut_context);
+        self
+    }
+
+    /// 设置是否为局部输入直通节点。
+    #[must_use]
+    pub const fn with_input_passthrough(mut self, input_passthrough: bool) -> Self {
+        self.input_passthrough = input_passthrough;
         self
     }
 }

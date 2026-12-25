@@ -332,6 +332,7 @@ impl<A: Application> AppRuntime<A> {
                 self.current_modifiers = Modifiers::default();
                 self.ctx.modifiers = Modifiers::default();
                 self.shortcut_engine.clear_transient();
+                self.passthrough_shortcut_engine.clear_transient();
                 self.locked_pointer_target = None;
                 self.shortcut_consumed_pointer_button = None;
                 self.active_pointer_down_button = None;
@@ -380,6 +381,7 @@ impl<A: Application> AppRuntime<A> {
                 self.current_modifiers = Modifiers::default();
                 self.ctx.modifiers = Modifiers::default();
                 self.shortcut_engine.clear_transient();
+                self.passthrough_shortcut_engine.clear_transient();
                 self.locked_pointer_target = None;
                 self.shortcut_consumed_pointer_button = None;
                 self.active_pointer_down_button = None;

@@ -704,7 +704,7 @@ impl<A: Application> AppRuntime<A> {
     ///
     /// 若目标控件消费了命令，同步应用 `WidgetIntent` / `form_bindings` 并返回 `Some(dirty)`；
     /// 否则返回 `None`，由调用方回落 Step 3 原始 `KeyDown` 与 Step 5 应用级 `AppEvent::Command`。
-    fn try_dispatch_command_to_mounted_widget(
+    pub(crate) fn try_dispatch_command_to_mounted_widget(
         &mut self,
         target_key: u64,
         command_id: &unbound_input::CommandId,
@@ -826,7 +826,12 @@ impl<A: Application> AppRuntime<A> {
                     || self.auto_scroll.is_some()
                     || self.drag_arbitrator.is_active()
                     || self.drag_guard.is_dragging()));
-        let shortcuts_active = !self.shortcut_engine.bindings().is_empty();
+        let use_passthrough_shortcuts = !self.effective_desktop_commands_enabled();
+        let shortcuts_active = if use_passthrough_shortcuts {
+            !self.passthrough_shortcut_engine.bindings().is_empty()
+        } else {
+            !self.shortcut_engine.bindings().is_empty()
+        };
         let scope_capture_hit = if pressed {
             resolve_step35_key_capture(
                 self.collector.focus_tree(),
@@ -1273,7 +1278,7 @@ impl<A: Application> AppRuntime<A> {
 
         if routing_plan.allows_stage(InputRoutingStage::WidgetCommand)
             && let Some(focused_key) = active_step3_focus
-            && !self.shortcut_engine.bindings().is_empty()
+            && shortcuts_active
             && !InputArbiter::is_l0_widget_command_blocked(
                 text_input_active,
                 self.ctx.ime_preedit_active,
@@ -1305,7 +1310,12 @@ impl<A: Application> AppRuntime<A> {
                     now: self.time,
                 }
             };
-            let matches = self.shortcut_engine.process(shortcut_event, &ctx_refs);
+            let matches = if use_passthrough_shortcuts {
+                self.passthrough_shortcut_engine
+                    .process(shortcut_event, &ctx_refs)
+            } else {
+                self.shortcut_engine.process(shortcut_event, &ctx_refs)
+            };
             step28_shortcut_evaluated = true;
 
             if !matches.is_empty() {
@@ -1492,8 +1502,10 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
 
-            // 4b. Tab / Shift+Tab（严格要求 !ctrl && !alt && !meta）强制消费短路。
+            // 4b. Tab / Shift+Tab（严格要求 !ctrl && !alt && !meta）强制消费短路；
+            // 在裸表面或局部输入直通域无 UI 焦点且无模态时透传给宿主。
             if (plan_allows_nav || plan_allows_overlay_or_modal)
+                && !self.effective_bare_surface_tab_passthrough()
                 && let Some(focus_key) = InputArbiter::framework_tab_key(key, modifiers)
             {
                 let changed = self
@@ -1532,8 +1544,9 @@ impl<A: Application> AppRuntime<A> {
                 return (flags, true);
             }
 
-            // 4c. F6 / Shift+F6 区域循环（模态强隔离 + 非模态 Landmark 自适应）。
+            // 4c. F6 / Shift+F6 区域循环（模态强隔离 + 非模态 Landmark 自适应；裸表面或局部直通域默认放行）。
             if (plan_allows_nav || plan_allows_overlay_or_modal)
+                && self.effective_landmark_f6_enabled()
                 && let Some(backwards) = InputArbiter::framework_f6_backwards(key, modifiers)
             {
                 match self.focus.handle_f6(self.collector.focus_tree(), backwards) {
@@ -1938,7 +1951,12 @@ impl<A: Application> AppRuntime<A> {
                             now: self.time,
                         }
                     };
-                    let matches = self.shortcut_engine.process(shortcut_evt, &ctx_refs);
+                    let matches = if use_passthrough_shortcuts {
+                        self.passthrough_shortcut_engine
+                            .process(shortcut_evt, &ctx_refs)
+                    } else {
+                        self.shortcut_engine.process(shortcut_evt, &ctx_refs)
+                    };
                     if !matches.is_empty() {
                         let (cmd_dirty, cmd_handled) =
                             self.dispatch_shortcut_matches_with_stack(matches, &active_stack);
@@ -1958,18 +1976,21 @@ impl<A: Application> AppRuntime<A> {
                     .dispatch_shortcut_matches_with_stack(step28_unconsumed_matches, &active_stack);
                 flags = cmd_dirty.merge(flags);
             }
-        } else if !self.shortcut_engine.bindings().is_empty() && !self.ctx.ime_preedit_active {
+        } else if shortcuts_active && !self.ctx.ime_preedit_active {
             let input_chord = InputChord::from(key.chord(modifiers));
             let active_stack = self.collect_active_shortcut_context_stack();
             let ctx_refs = active_stack.context_names();
-            let matches = self.shortcut_engine.process(
-                ShortcutInputEvent::Release {
-                    chord: input_chord,
-                    position: self.ctx.pointer,
-                    now: self.time,
-                },
-                &ctx_refs,
-            );
+            let release_evt = ShortcutInputEvent::Release {
+                chord: input_chord,
+                position: self.ctx.pointer,
+                now: self.time,
+            };
+            let matches = if use_passthrough_shortcuts {
+                self.passthrough_shortcut_engine
+                    .process(release_evt, &ctx_refs)
+            } else {
+                self.shortcut_engine.process(release_evt, &ctx_refs)
+            };
             if !matches.is_empty() {
                 let (cmd_dirty, _) =
                     self.dispatch_shortcut_matches_with_stack(matches, &active_stack);

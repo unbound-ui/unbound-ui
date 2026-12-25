@@ -414,6 +414,46 @@ impl FocusTree {
         contexts
     }
 
+    /// 判断作用域 `scope` 自身或其任意祖先作用域是否标记为局部输入直通域。
+    #[must_use]
+    pub fn is_scope_in_input_passthrough(&self, scope: ScopeId) -> bool {
+        let mut cursor = self.scope_map.get(&scope).copied();
+        while let Some(idx) = cursor {
+            let Some(entry) = self.scopes.get(idx as usize) else {
+                break;
+            };
+            if entry.config.input_passthrough {
+                return true;
+            }
+            cursor = entry.parent;
+        }
+        false
+    }
+
+    /// 判断节点 `id` 自身（含自聚焦作用域）或其任意祖先作用域是否标记为局部输入直通域。
+    #[must_use]
+    pub fn is_node_in_input_passthrough(&self, id: FocusId) -> bool {
+        if let Some(&node_idx) = self.node_map.get(&id)
+            && let Some(entry) = self.nodes.get(node_idx as usize)
+        {
+            if entry.config.input_passthrough {
+                return true;
+            }
+            let mut cursor = Some(entry.parent_scope);
+            while let Some(idx) = cursor {
+                let Some(scope_entry) = self.scopes.get(idx as usize) else {
+                    break;
+                };
+                if scope_entry.config.input_passthrough {
+                    return true;
+                }
+                cursor = scope_entry.parent;
+            }
+            return false;
+        }
+        self.is_scope_in_input_passthrough(ScopeId::new(id))
+    }
+
     /// 判断节点 `id` 是否位于作用域 `scope` 内部（包含自聚焦作用域自身）。
     #[must_use]
     pub fn is_within_scope(&self, id: FocusId, scope: ScopeId) -> bool {
@@ -1112,7 +1152,8 @@ impl FocusTree {
             | (u64::from(scope.is_landmark) << 2)
             | (u64::from(scope.self_focusable) << 3)
             | (u64::from(scope.enabled) << 4)
-            | (u64::from(scope.key_capture.bits()) << 5);
+            | (u64::from(scope.input_passthrough) << 5)
+            | (u64::from(scope.key_capture.bits()) << 6);
         self.mix_u64(flags);
         match scope.roving {
             None => self.mix_u64(0),
@@ -1174,7 +1215,8 @@ impl FocusTree {
             | (u64::from(node.enabled) << 1)
             | (u64::from(node.focusable_when_disabled) << 2)
             | (text_bits << 3)
-            | (activation_bits << 5);
+            | (activation_bits << 5)
+            | (u64::from(node.input_passthrough) << 8);
         self.mix_u64(flags);
         self.mix_opt_str(node.shortcut_context);
     }

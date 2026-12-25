@@ -144,8 +144,10 @@ use crate::telemetry::RamLedger;
 use crate::telemetry::VramLedgerSnapshot;
 use crate::telemetry::collect_ram_ledger;
 use crate::text_copy_fallback;
-use crate::text_copy_fallback::BUILTIN_COPY_TEXT_MENU_ID;
-use crate::text_copy_fallback::BUILTIN_SELECT_ALL_MENU_ID;
+use crate::text_copy_fallback::{
+    BUILTIN_COPY_TEXT_MENU_ID, BUILTIN_CUT_TEXT_MENU_ID, BUILTIN_PASTE_TEXT_MENU_ID,
+    BUILTIN_SELECT_ALL_MENU_ID,
+};
 use crate::tile_assets::TileAtlasOp;
 use crate::tray::ManagedTrayHost;
 use crate::tray::TrayCustomMenuRequest;
@@ -1755,19 +1757,53 @@ pub(crate) struct AutoScrollSession {
     pub(crate) direction: unbound_widgets::AutoScrollDirection,
 }
 
-/// 构造 `AppRuntime` 默认命令目录，预注册 UI DevTools 与性能监测器标准命令。
-pub(crate) fn default_runtime_command_registry() -> CommandRegistry {
-    let mut registry = CommandRegistry::with_builtin_defaults();
-    registry.register(
-        CommandMeta::new(
-            "devtools.toggle_dock",
-            "Toggle DevTools Dock Side",
-            "Developer",
-        )
-        .with_source(CommandSource::Builtin)
-        .with_keywords(&["devtools", "dock", "right", "bottom"]),
-    );
+/// 按 [`crate::host_capabilities::HostCapabilities`] 分层构造运行时命令目录。
+///
+/// - 始终注册 [`unbound_input::BuiltinCommandGroup::WidgetContext`]（全部绑定显式控件语义上下文，无全局常驻热键）；
+/// - 仅在 `caps.desktop_commands == true` 时注册 [`unbound_input::BuiltinCommandGroup::DesktopShell`]；
+/// - 当 `caps.scale_osd == false` 时确保注销 `VIEW_ZOOM_*` 缩放命令。
+pub(crate) fn runtime_command_registry_for_host(
+    caps: &crate::host_capabilities::HostCapabilities,
+) -> CommandRegistry {
+    let mut registry = CommandRegistry::with_builtin_widget_context();
+    if caps.desktop_commands {
+        registry.register_builtin_desktop_shell();
+        if caps.devtools {
+            registry.register(
+                CommandMeta::new(
+                    "devtools.toggle_dock",
+                    "Toggle DevTools Dock Side",
+                    "Developer",
+                )
+                .with_source(CommandSource::Builtin)
+                .with_keywords(&["devtools", "dock", "right", "bottom"]),
+            );
+        }
+        if !caps.scale_osd {
+            let _ = registry.unregister(&CommandId::new(
+                unbound_input::builtin_commands::VIEW_ZOOM_IN,
+            ));
+            let _ = registry.unregister(&CommandId::new(
+                unbound_input::builtin_commands::VIEW_ZOOM_OUT,
+            ));
+            let _ = registry.unregister(&CommandId::new(
+                unbound_input::builtin_commands::VIEW_ZOOM_RESET,
+            ));
+        }
+    }
     registry
+}
+
+/// 从完整命令目录派生局部输入直通域专用快捷键引擎（剥离全部桌面外壳全局命令组）。
+pub(crate) fn build_passthrough_shortcut_engine(
+    registry: &CommandRegistry,
+    overrides: &KeymapOverrides,
+) -> ShortcutEngine<CommandId> {
+    registry.build_engine_filtered(overrides, |meta| {
+        CommandRegistry::builtin_group_of(meta.id.as_str())
+            != Some(unbound_input::BuiltinCommandGroup::DesktopShell)
+            && meta.id.as_str() != "devtools.toggle_dock"
+    })
 }
 
 /// 独立 DevTools 窗口单帧渲染数据包（供 `DevToolsWindowSurface` 提交至独立 Vulkan 交换链）。
@@ -2244,6 +2280,12 @@ pub struct AppRuntime<A: Application> {
     pub(crate) command_registry: CommandRegistry,
     pub(crate) keymap_overrides: KeymapOverrides,
     pub(crate) shortcut_engine: ShortcutEngine<CommandId>,
+    /// 局部输入直通域与裸表面模式下使用的精简快捷键引擎（不含桌面外壳全局命令组）。
+    pub(crate) passthrough_shortcut_engine: ShortcutEngine<CommandId>,
+    /// 本帧标记为局部输入直通域的节点与作用域键集合。
+    pub(crate) input_passthrough_nodes: FxHashSet<u64>,
+    /// 本帧标记为局部输入直通域的几何矩形集合（用于无节点命中的裸文本/滚轮判定）。
+    pub(crate) input_passthrough_rects: Vec<Rect>,
     pub(crate) shortcut_context_stack: ShortcutContextStack,
     pub(crate) on_keymap_override_changed: Option<KeymapOverridesCallback>,
     pub(crate) last_focused: Option<u64>,
@@ -2760,10 +2802,168 @@ impl<A: Application> AppRuntime<A> {
         self.rebuild_shortcut_engine();
     }
 
-    /// 注册框架内置标准交互组件默认命令集。
+    /// 注册框架内置标准交互组件默认命令集（严格遵循当前 [`HostCapabilities`] 分层裁剪）。
     pub fn register_builtin_commands(&mut self) {
-        self.command_registry.register_builtin_defaults();
+        self.command_registry.register_builtin_widget_context();
+        if self.host_capabilities.desktop_commands {
+            self.command_registry.register_builtin_desktop_shell();
+            if !self.host_capabilities.scale_osd {
+                let _ = self.command_registry.unregister(&CommandId::new(
+                    unbound_input::builtin_commands::VIEW_ZOOM_IN,
+                ));
+                let _ = self.command_registry.unregister(&CommandId::new(
+                    unbound_input::builtin_commands::VIEW_ZOOM_OUT,
+                ));
+                let _ = self.command_registry.unregister(&CommandId::new(
+                    unbound_input::builtin_commands::VIEW_ZOOM_RESET,
+                ));
+            }
+        }
         self.rebuild_shortcut_engine();
+    }
+
+    /// 判断指定节点或其逻辑祖先/焦点祖先是否位于局部输入直通域内。
+    #[must_use]
+    pub(crate) fn is_node_or_ancestor_in_input_passthrough(&self, node: u64) -> bool {
+        if node == 0 {
+            return false;
+        }
+        if self.input_passthrough_nodes.contains(&node)
+            || self
+                .collector
+                .focus_tree()
+                .is_node_in_input_passthrough(FocusId::new(node))
+        {
+            return true;
+        }
+        if let Some(owner) = self.resolve_mounted_widget_key(node)
+            && owner != node
+            && (self.input_passthrough_nodes.contains(&owner)
+                || self
+                    .collector
+                    .focus_tree()
+                    .is_node_in_input_passthrough(FocusId::new(owner)))
+        {
+            return true;
+        }
+        if let Some(&world_id) = self.node_keys.get(&node) {
+            let mut curr = world_id;
+            for _ in 0..MAX_BUBBLE_DEPTH {
+                let Some(data) = self.world.get(curr) else {
+                    break;
+                };
+                if data.desc.key != 0
+                    && (self.input_passthrough_nodes.contains(&data.desc.key)
+                        || self
+                            .collector
+                            .focus_tree()
+                            .is_node_in_input_passthrough(FocusId::new(data.desc.key)))
+                {
+                    return true;
+                }
+                if data.parent == curr {
+                    break;
+                }
+                curr = data.parent;
+            }
+        }
+        false
+    }
+
+    /// 判断给定指针命中目标与坐标是否落入局部输入直通域。
+    #[must_use]
+    pub(crate) fn is_pointer_in_input_passthrough(&self, node: Option<u64>, pos: Vec2) -> bool {
+        if let Some(k) = node.filter(|&k| k != 0) {
+            if self.is_node_or_ancestor_in_input_passthrough(k) {
+                return true;
+            }
+            // 若命中了显式处于浮层内的非直通节点，禁止穿透回退到后方直通矩形。
+            if self.ctx.overlay_nodes.borrow().contains(&k) {
+                return false;
+            }
+        }
+        self.input_passthrough_rects
+            .iter()
+            .any(|rect| rect.contains_point(pos))
+    }
+
+    /// 判断当前键盘事件是否处于局部输入直通域内（焦点位于直通域，或无焦点且指针悬停在直通域）。
+    #[must_use]
+    pub(crate) fn is_keyboard_input_passthrough_active(&self) -> bool {
+        if let Some(fid) = self.ctx.focused_id() {
+            return self.is_node_or_ancestor_in_input_passthrough(fid.raw());
+        }
+        self.is_pointer_in_input_passthrough(self.router.hover(), self.ctx.pointer)
+    }
+
+    /// 当前位置是否允许执行全局普通只读文本右键复制兜底。
+    #[must_use]
+    pub(crate) fn effective_text_context_menu_fallback(&self, node: u64, anchor: Vec2) -> bool {
+        self.host_capabilities.text_context_menu_fallback
+            && !self.is_pointer_in_input_passthrough(Some(node), anchor)
+    }
+
+    /// 当前位置是否允许 `Ctrl+滚轮` 回落执行全局 `step_ui_scale` 缩放。
+    #[must_use]
+    pub(crate) fn effective_ctrl_wheel_zoom_enabled(&self, node: Option<u64>, pos: Vec2) -> bool {
+        self.host_capabilities.scale_osd
+            && self.ctx.scale_osd_config().ctrl_wheel_zoom
+            && !self.is_pointer_in_input_passthrough(node, pos)
+    }
+
+    /// 当前焦点上下文是否允许 `F6` / `Shift+F6` 地标焦点环切。
+    #[must_use]
+    pub(crate) fn effective_landmark_f6_enabled(&self) -> bool {
+        self.host_capabilities.desktop_commands && !self.is_keyboard_input_passthrough_active()
+    }
+
+    /// 当前焦点上下文是否允许桌面外壳全局命令组生效。
+    #[must_use]
+    pub(crate) fn effective_desktop_commands_enabled(&self) -> bool {
+        self.host_capabilities.desktop_commands && !self.is_keyboard_input_passthrough_active()
+    }
+
+    /// 当前无 UI 焦点且无模态时，是否应将裸 `Tab` / `Shift+Tab` 透传给宿主（而非抢占焦点）。
+    #[must_use]
+    pub(crate) fn effective_bare_surface_tab_passthrough(&self) -> bool {
+        !self.effective_desktop_commands_enabled()
+            && self.ctx.focused_raw().is_none()
+            && !self.overlays.is_modal_active()
+    }
+
+    /// 判断目标节点是否属于显式可编辑输入控件（非密码且未禁复制）。
+    #[must_use]
+    pub(crate) fn is_explicit_editable_input_widget(
+        &self,
+        owner_key: Option<u64>,
+        node: u64,
+    ) -> bool {
+        let key = owner_key.unwrap_or(node);
+        if key == 0 {
+            return false;
+        }
+        if let Some((_, widget)) = self.mounted_widgets.get(&key) {
+            let any = widget.as_any();
+            if let Some(desc) = any.downcast_ref::<unbound_widgets::TextInputDesc>() {
+                return !desc.password && !desc.disabled && !desc.read_only;
+            }
+            if let Some(desc) = any.downcast_ref::<unbound_widgets::TextAreaDesc>() {
+                return !desc.disabled && !desc.read_only;
+            }
+            if let Some(desc) = any.downcast_ref::<unbound_widgets::CodeEditorDesc>() {
+                return !desc.read_only;
+            }
+            if any.is::<unbound_widgets::SearchBoxDesc>()
+                || any.is::<unbound_widgets::AddressBarDesc>()
+                || any.is::<unbound_widgets::ComboboxDesc>()
+            {
+                return true;
+            }
+        }
+        self.collector
+            .focus_tree()
+            .node(FocusId::new(key))
+            .is_some_and(|n| matches!(n.text_input, unbound_input::TextInputMode::Active { .. }))
     }
 
     /// 返回增量键绑定覆盖表。
@@ -13221,7 +13421,23 @@ impl<A: Application> AppRuntime<A> {
     /// 按稳定语义 [`unbound_widgets::MenuItemId`] 执行内置文本右键菜单动作。
     fn activate_builtin_text_menu_item(&mut self, menu: &BuiltinTextContextMenu, item_id: &str) {
         match item_id {
+            BUILTIN_CUT_TEXT_MENU_ID
+                if menu.mode == text_copy_fallback::BuiltinTextContextMenuMode::Editable =>
+            {
+                let _ = self.try_dispatch_command_to_mounted_widget(
+                    menu.target_key,
+                    &CommandId::new(unbound_input::builtin_commands::TEXT_CUT),
+                    unbound_input::TriggerPhase::Press,
+                );
+            }
             BUILTIN_COPY_TEXT_MENU_ID => match menu.mode {
+                text_copy_fallback::BuiltinTextContextMenuMode::Editable => {
+                    let _ = self.try_dispatch_command_to_mounted_widget(
+                        menu.target_key,
+                        &CommandId::new(unbound_input::builtin_commands::TEXT_COPY),
+                        unbound_input::TriggerPhase::Press,
+                    );
+                }
                 text_copy_fallback::BuiltinTextContextMenuMode::Selectable => {
                     let _ = self.selectable_widget_copy(menu.target_key);
                 }
@@ -13232,11 +13448,29 @@ impl<A: Application> AppRuntime<A> {
                 }
                 text_copy_fallback::BuiltinTextContextMenuMode::SystemOnly => {}
             },
-            BUILTIN_SELECT_ALL_MENU_ID
-                if menu.mode == text_copy_fallback::BuiltinTextContextMenuMode::Selectable =>
+            BUILTIN_PASTE_TEXT_MENU_ID
+                if menu.mode == text_copy_fallback::BuiltinTextContextMenuMode::Editable =>
             {
-                let _ = self.selectable_widget_select_all(menu.target_key);
+                let _ = self.try_dispatch_command_to_mounted_widget(
+                    menu.target_key,
+                    &CommandId::new(unbound_input::builtin_commands::TEXT_PASTE),
+                    unbound_input::TriggerPhase::Press,
+                );
             }
+            BUILTIN_SELECT_ALL_MENU_ID => match menu.mode {
+                text_copy_fallback::BuiltinTextContextMenuMode::Editable => {
+                    let _ = self.try_dispatch_command_to_mounted_widget(
+                        menu.target_key,
+                        &CommandId::new(unbound_input::builtin_commands::TEXT_SELECT_ALL),
+                        unbound_input::TriggerPhase::Press,
+                    );
+                }
+                text_copy_fallback::BuiltinTextContextMenuMode::Selectable => {
+                    let _ = self.selectable_widget_select_all(menu.target_key);
+                }
+                text_copy_fallback::BuiltinTextContextMenuMode::CopyOnly
+                | text_copy_fallback::BuiltinTextContextMenuMode::SystemOnly => {}
+            },
             unbound_devtools::BUILTIN_COPY_SCREENSHOT_MENU_ID => {
                 let origin = self.last_right_click_pos.unwrap_or(menu.anchor);
                 let _ = self.request_context_menu_screenshot_at(origin);

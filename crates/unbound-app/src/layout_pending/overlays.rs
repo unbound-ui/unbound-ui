@@ -77,6 +77,9 @@ impl<A: Application> AppRuntime<A> {
             return;
         };
         let has_valid_payload = match menu.mode {
+            crate::text_copy_fallback::BuiltinTextContextMenuMode::Editable => {
+                self.is_explicit_editable_input_widget(Some(menu.target_key), menu.target_key)
+            }
             crate::text_copy_fallback::BuiltinTextContextMenuMode::Selectable => self
                 .selectable_widget_info(menu.target_key)
                 .is_some_and(|(text, _has_sel)| !text.is_empty()),
@@ -85,9 +88,11 @@ impl<A: Application> AppRuntime<A> {
                 .as_deref()
                 .is_some_and(|text| !text.is_empty()),
             crate::text_copy_fallback::BuiltinTextContextMenuMode::SystemOnly => {
-                self.context_menu_screenshot_policy
-                    .injects_context_menu_item(self.devtools_policy)
-                    || self.devtools_policy.injects_context_menu_item()
+                self.host_capabilities.devtools
+                    && (self
+                        .context_menu_screenshot_policy
+                        .injects_context_menu_item(self.devtools_policy)
+                        || self.devtools_policy.injects_context_menu_item())
             }
         };
         if !has_valid_payload {
@@ -106,6 +111,7 @@ impl<A: Application> AppRuntime<A> {
         let mut ctx_state = unbound_widgets::ContextMenuState::new();
         ctx_state.open_at(menu.anchor, menu.target_key, None);
         let est_height = match menu.mode {
+            crate::text_copy_fallback::BuiltinTextContextMenuMode::Editable => 144.0,
             crate::text_copy_fallback::BuiltinTextContextMenuMode::Selectable => 72.0,
             crate::text_copy_fallback::BuiltinTextContextMenuMode::CopyOnly => 40.0,
             crate::text_copy_fallback::BuiltinTextContextMenuMode::SystemOnly => 0.0,

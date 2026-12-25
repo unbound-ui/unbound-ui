@@ -34,6 +34,12 @@ impl<'a> ViewBuilder<'a> {
         self.focus_scope(scope, build);
     }
 
+    /// 声明一个局部输入直通焦点域（在 `DesktopApp` 窗口内对命中/聚焦该子树的事件套用 `BareSurface` 放行规则）。
+    pub fn input_passthrough_scope(&mut self, id: ScopeId, build: impl FnOnce(&mut Self)) {
+        let scope = FocusScope::new(id).with_input_passthrough(true);
+        self.focus_scope(scope, build);
+    }
+
     /// 将指定 [`ScopeId`] 绑定到局部快捷键上下文名称（供 Step 5 沿祖先作用域链由内向外自动匹配）。
     pub fn bind_scope_shortcut_context(&mut self, scope: ScopeId, context: impl Into<String>) {
         let context_str = context.into();

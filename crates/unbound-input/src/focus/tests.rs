@@ -3355,3 +3355,56 @@ fn three_level_nested_modal_middle_close_restores_full_chain_in_order() {
     assert!(mgr.trap_stack().is_empty());
     assert!(mgr.return_focus_stack().is_empty());
 }
+
+#[test]
+fn input_passthrough_scope_and_node_inheritance_and_hash() {
+    let mut tree = FocusTree::new();
+    tree.push_node(FocusNode::new(fid(1)));
+    tree.push_node(FocusNode::new(fid(2)).with_input_passthrough(true));
+    tree.begin_scope(FocusScope::new(sid(100)).with_input_passthrough(true));
+    tree.push_node(FocusNode::new(fid(101)));
+    tree.begin_scope(FocusScope::new(sid(102)));
+    tree.push_node(FocusNode::new(fid(103)));
+    tree.end_scope();
+    tree.end_scope();
+    tree.begin_scope(FocusScope::new(sid(200)));
+    tree.push_node(FocusNode::new(fid(201)));
+    tree.end_scope();
+
+    assert!(!tree.is_node_in_input_passthrough(fid(1)));
+    assert!(tree.is_node_in_input_passthrough(fid(2)));
+    assert!(tree.is_scope_in_input_passthrough(sid(100)));
+    assert!(tree.is_node_in_input_passthrough(fid(101)));
+    assert!(tree.is_scope_in_input_passthrough(sid(102)));
+    assert!(tree.is_node_in_input_passthrough(fid(103)));
+    assert!(!tree.is_scope_in_input_passthrough(sid(200)));
+    assert!(!tree.is_node_in_input_passthrough(fid(201)));
+
+    let hash_with_passthrough = tree.fingerprint();
+
+    let mut plain_tree = FocusTree::new();
+    plain_tree.push_node(FocusNode::new(fid(1)));
+    plain_tree.push_node(FocusNode::new(fid(2)));
+    plain_tree.begin_scope(FocusScope::new(sid(100)));
+    plain_tree.push_node(FocusNode::new(fid(101)));
+    plain_tree.begin_scope(FocusScope::new(sid(102)));
+    plain_tree.push_node(FocusNode::new(fid(103)));
+    plain_tree.end_scope();
+    plain_tree.end_scope();
+    plain_tree.begin_scope(FocusScope::new(sid(200)));
+    plain_tree.push_node(FocusNode::new(fid(201)));
+    plain_tree.end_scope();
+
+    assert_ne!(hash_with_passthrough, plain_tree.fingerprint());
+
+    let encoded_scope =
+        postcard::to_allocvec(&FocusScope::new(sid(100)).with_input_passthrough(true))
+            .expect("encode scope");
+    let decoded_scope: FocusScope = postcard::from_bytes(&encoded_scope).expect("decode scope");
+    assert!(decoded_scope.input_passthrough);
+
+    let encoded_node = postcard::to_allocvec(&FocusNode::new(fid(2)).with_input_passthrough(true))
+        .expect("encode node");
+    let decoded_node: FocusNode = postcard::from_bytes(&encoded_node).expect("decode node");
+    assert!(decoded_node.input_passthrough);
+}

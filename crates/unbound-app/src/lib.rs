@@ -229,7 +229,8 @@ pub mod settings_archetypes;
 pub(crate) mod shell_context_menu;
 pub(crate) mod text_copy_fallback;
 pub use text_copy_fallback::{
-    BUILTIN_COPY_TEXT_MENU_ID, BUILTIN_SELECT_ALL_MENU_ID, FrameTextArena, TextHitSpan,
+    BUILTIN_COPY_TEXT_MENU_ID, BUILTIN_CUT_TEXT_MENU_ID, BUILTIN_PASTE_TEXT_MENU_ID,
+    BUILTIN_SELECT_ALL_MENU_ID, FrameTextArena, TextHitSpan,
 };
 pub mod snapshot_cache_pool;
 pub mod splash;
@@ -640,11 +641,11 @@ pub(crate) use runtime::{
     BlurPrimitiveTarget, BubbleTrace, BuiltinTextContextMenu, MAX_BUBBLE_DEPTH,
     NATIVE_POPUP_ANCHOR_SUPPRESS_WINDOW_SEC, NavSidebarIconWidget, PointerGestureAbsorption,
     RetainedAnimSlot, TitleBarBinding, ViewportPassOp, compute_title_bar_safe_insets,
-    context_menu_quick_action_phases, context_menu_row_phases, default_runtime_command_registry,
-    extract_platform_window_handles, live_sub_widget_rect, normalize_monitor_id,
-    push_resolved_widget_output, push_resolved_widget_output_with_owner, resolve_menu_item_icons,
-    resolve_quick_action_icons, resolve_widget_output_icons, scrollbar_is_hovered,
-    scrollbar_thumb_rect_for, scrollbar_track_rect_for,
+    context_menu_quick_action_phases, context_menu_row_phases, extract_platform_window_handles,
+    live_sub_widget_rect, normalize_monitor_id, push_resolved_widget_output,
+    push_resolved_widget_output_with_owner, resolve_menu_item_icons, resolve_quick_action_icons,
+    resolve_widget_output_icons, scrollbar_is_hovered, scrollbar_thumb_rect_for,
+    scrollbar_track_rect_for,
 };
 pub use runtime::{
     AppRuntime, Application, BeforeRenderContext, CloseAction, CpuRedrawTier,

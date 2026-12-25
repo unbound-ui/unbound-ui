@@ -56,6 +56,7 @@ impl<A: Application> AppRuntime<A> {
     /// 清除所有进行中的快捷键和弦前缀（通常在窗口失焦或用户取消操作时调用）。
     pub fn clear_shortcut_pending(&mut self) {
         self.shortcut_engine.clear_pending_sequence();
+        self.passthrough_shortcut_engine.clear_pending_sequence();
     }
 
     fn sync_text_input_key_context(&mut self) {
@@ -71,6 +72,7 @@ impl<A: Application> AppRuntime<A> {
         self.key_context = context.map(str::to_owned);
         self.sync_text_input_key_context();
         self.shortcut_engine.clear_pending_sequence();
+        self.passthrough_shortcut_engine.clear_pending_sequence();
     }
 
     /// 返回运行时快捷键上下文栈。
@@ -82,6 +84,7 @@ impl<A: Application> AppRuntime<A> {
     /// 可变访问运行时快捷键上下文栈，并在变更时清除挂起序列。
     pub fn shortcut_context_stack_mut(&mut self) -> &mut ShortcutContextStack {
         self.shortcut_engine.clear_pending_sequence();
+        self.passthrough_shortcut_engine.clear_pending_sequence();
         &mut self.shortcut_context_stack
     }
 
@@ -90,6 +93,7 @@ impl<A: Application> AppRuntime<A> {
         self.shortcut_context_stack = stack;
         self.sync_text_input_key_context();
         self.shortcut_engine.clear_pending_sequence();
+        self.passthrough_shortcut_engine.clear_pending_sequence();
     }
 
     /// 查询某条命令当前的快捷键文案。
@@ -101,6 +105,10 @@ impl<A: Application> AppRuntime<A> {
 
     pub(crate) fn rebuild_shortcut_engine(&mut self) {
         self.shortcut_engine = self.command_registry.build_engine(&self.keymap_overrides);
+        self.passthrough_shortcut_engine = crate::runtime::build_passthrough_shortcut_engine(
+            &self.command_registry,
+            &self.keymap_overrides,
+        );
     }
 
     /// 返回当前帧合并后的完整活跃快捷键上下文栈（包含显式上下文栈、`FocusScope` 祖先链与聚焦 `FocusNode::shortcut_context`）。
@@ -1657,6 +1665,7 @@ impl<A: Application> AppRuntime<A> {
         self.shortcut_consumed_pointer_button = None;
         self.active_pointer_down_button = None;
         self.shortcut_engine.clear_transient();
+        self.passthrough_shortcut_engine.clear_transient();
         self.scale_osd_captured_left = false;
         let _ = self.ctx.set_scale_osd_pressed(None);
         self.app_cursor_override = None;
@@ -1792,17 +1801,24 @@ impl<A: Application> AppRuntime<A> {
             policy.contains(unbound_input::HitPolicyFlags::CONSUME_WHEEL)
                 || policy.contains(unbound_input::HitPolicyFlags::PRE_DISPATCH_WHEEL)
         });
+        let pointer_in_passthrough = self.is_pointer_in_input_passthrough(wheel_top_hit_node, pos);
+        let wheel_shortcuts_active = if pointer_in_passthrough {
+            !self.passthrough_shortcut_engine.bindings().is_empty()
+        } else {
+            !self.shortcut_engine.bindings().is_empty()
+        };
         let wheel_plan =
             unbound_input::InputRoutingPipeline::plan_wheel(&unbound_input::WheelRoutingSnapshot {
                 engine_intercept_active: false,
                 hotkey_recording: self.is_hotkey_recording(),
                 ime_preedit_active: self.ctx.ime_preedit_active,
-                shortcuts_active: !self.shortcut_engine.bindings().is_empty(),
+                shortcuts_active: wheel_shortcuts_active,
                 overlay_blocks_wheel,
                 top_hit_has_wheel_policy,
                 top_hit_occluded,
                 ctrl_held: self.current_modifiers.ctrl,
-                ctrl_wheel_zoom_enabled: self.ctx.scale_osd_config().ctrl_wheel_zoom,
+                ctrl_wheel_zoom_enabled: self
+                    .effective_ctrl_wheel_zoom_enabled(wheel_top_hit_node, pos),
                 has_vertical_delta: delta.y.abs() > f32::EPSILON,
             });
         if wheel_plan.allows_stage(unbound_input::WheelRoutingStage::HotkeyRecording)
@@ -1820,14 +1836,17 @@ impl<A: Application> AppRuntime<A> {
                 wheel_top_hit_node.and_then(|node| self.resolve_pointer_target_context(node));
             let ctx_owned = self.collect_shortcut_contexts_with_pointer(pointer_target.as_ref());
             let ctx_refs: Vec<&str> = ctx_owned.iter().map(String::as_str).collect();
-            let matches = self.shortcut_engine.process(
-                ShortcutInputEvent::Wheel {
-                    chord,
-                    position: pos,
-                    now: self.time,
-                },
-                &ctx_refs,
-            );
+            let wheel_evt = ShortcutInputEvent::Wheel {
+                chord,
+                position: pos,
+                now: self.time,
+            };
+            let matches = if pointer_in_passthrough {
+                self.passthrough_shortcut_engine
+                    .process(wheel_evt, &ctx_refs)
+            } else {
+                self.shortcut_engine.process(wheel_evt, &ctx_refs)
+            };
             if !matches.is_empty() {
                 let dirty = scroll_dirty.merge(
                     self.dispatch_shortcut_matches_with_pointer(matches, pointer_target.as_ref()),

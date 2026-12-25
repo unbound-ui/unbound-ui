@@ -24,7 +24,6 @@ use crate::appearance::AppearanceIntent;
 use crate::assets::AssetHub;
 use crate::caret_blink::CaretBlinkController;
 use crate::clipboard_screenshot::ContextMenuScreenshotPolicy;
-use crate::default_runtime_command_registry;
 use crate::external_drag_probe;
 use crate::form::FormBindingStore;
 use crate::inspector::Inspector;
@@ -42,6 +41,7 @@ use crate::resizable_popup::ResizableSpec;
 use crate::resizable_popup::ResizeBehaviorMode;
 use crate::resizable_popup::ResizeHandle;
 use crate::resizable_popup::ResolvedResizeBounds;
+use crate::runtime::{build_passthrough_shortcut_engine, runtime_command_registry_for_host};
 use crate::scheduler::TimerQueue;
 use crate::snapshot_cache_pool::ActivePreviewCaptureScheduler;
 use crate::snapshot_cache_pool::DEFAULT_SNAPSHOT_POOL_MAX_BYTES;
@@ -99,6 +99,12 @@ impl<A: Application> AppRuntime<A> {
         host_capabilities: crate::host_capabilities::HostCapabilities,
     ) -> Self {
         let mut ctx = AppContext::new(viewport);
+        if !host_capabilities.scale_osd {
+            ctx.set_scale_osd_config(crate::scale_osd::ScaleOsdConfig::disabled());
+        }
+        if !host_capabilities.cross_window_docking {
+            ctx.set_dock_drop_enabled(false);
+        }
         let widget_state = Rc::new(RefCell::new(WidgetStateStore::new()));
         let tray_host = Rc::new(RefCell::new(ManagedTrayHost::with_backend(tray_backend)));
         let timers = TimerQueue::new();
@@ -118,6 +124,12 @@ impl<A: Application> AppRuntime<A> {
         collector.set_surface_context(ctx.surface_context());
         collector.set_outline_metrics(ctx.outline_metrics());
         collector.set_focus_visual_policy(ctx.focus_visual_policy());
+        let initial_command_registry = runtime_command_registry_for_host(&host_capabilities);
+        let initial_keymap_overrides = KeymapOverrides::new();
+        let initial_shortcut_engine =
+            initial_command_registry.build_engine(&initial_keymap_overrides);
+        let initial_passthrough_shortcut_engine =
+            build_passthrough_shortcut_engine(&initial_command_registry, &initial_keymap_overrides);
         let mut runtime = Self {
             app,
             state,
@@ -201,19 +213,23 @@ impl<A: Application> AppRuntime<A> {
             shortcut_consumed_pointer_button: None,
             active_pointer_down_button: None,
             key_context: None,
-            shortcut_engine: {
-                let reg = default_runtime_command_registry();
-                reg.build_engine(&KeymapOverrides::new())
-            },
-            command_registry: default_runtime_command_registry(),
-            keymap_overrides: KeymapOverrides::new(),
+            shortcut_engine: initial_shortcut_engine,
+            passthrough_shortcut_engine: initial_passthrough_shortcut_engine,
+            input_passthrough_nodes: FxHashSet::default(),
+            input_passthrough_rects: Vec::new(),
+            command_registry: initial_command_registry,
+            keymap_overrides: initial_keymap_overrides,
             shortcut_context_stack: ShortcutContextStack::new(),
             on_keymap_override_changed: None,
             last_focused: None,
             inspector: Inspector::new(),
             console_subscription: None,
             last_observed_console_revision: 0,
-            devtools_policy: unbound_devtools::DevToolsPolicy::Enabled,
+            devtools_policy: if host_capabilities.devtools {
+                unbound_devtools::DevToolsPolicy::Enabled
+            } else {
+                unbound_devtools::DevToolsPolicy::Disabled
+            },
             context_menu_screenshot_policy: ContextMenuScreenshotPolicy::default(),
             last_frame_text_arena: text_copy_fallback::FrameTextArena::new(),
             last_right_click_pos: None,
@@ -310,7 +326,7 @@ impl<A: Application> AppRuntime<A> {
                 crate::splash::WakeHandle::new(),
             ),
             last_seen_external_drag_probe_gen: 0,
-            managed_external_drag_hud_enabled: true,
+            managed_external_drag_hud_enabled: host_capabilities.external_drag_hud,
             managed_external_drag_hud: None,
             active_managed_external_drag_hud_carrier: None,
             drag_proxy_content: None,
