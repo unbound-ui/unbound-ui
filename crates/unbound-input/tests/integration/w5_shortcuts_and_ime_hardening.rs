@@ -17,11 +17,11 @@
 use unbound_input::{
     CommandId, CommandMeta, CommandRegistry, ConflictSeverity, DragDirection, ImeCompositionAction,
     ImeCompositionInterruptPolicy, ImeCompositionPhase, ImeCompositionState, ImeInputEvent,
-    InputChord, InputRoutingPipeline, InputRoutingSnapshot, InputRoutingStage,
-    InputSequence, KeyChord, Keymap, KeymapOverrides, ModifierKey, MouseButton,
-    PointerTargetContext, RoutedKeyKind, ShortcutBinding, ShortcutContextStack, ShortcutEngine,
-    ShortcutInputEvent, TriggerPhase, WheelDirection, WheelRoutingSnapshot, WheelRoutingStage,
-    detect_conflicts, should_isolate_for_text_input,
+    InputChord, InputRoutingPipeline, InputRoutingSnapshot, InputRoutingStage, InputSequence,
+    KeyChord, Keymap, KeymapOverrides, ModifierKey, MouseButton, PointerTargetContext,
+    RoutedKeyKind, ShortcutBinding, ShortcutContextStack, ShortcutEngine, ShortcutInputEvent,
+    TriggerPhase, WheelDirection, WheelRoutingSnapshot, WheelRoutingStage, detect_conflicts,
+    should_isolate_for_text_input,
 };
 use unbound_math::Vec2;
 
@@ -172,7 +172,11 @@ fn w5_duplicate_and_conflicting_shortcuts_arbitrate_deterministically() {
         },
         &["Window", "List"],
     );
-    assert_eq!(in_list.len(), 1, "Press and PressRepeat must not double-fire");
+    assert_eq!(
+        in_list.len(),
+        1,
+        "Press and PressRepeat must not double-fire"
+    );
     assert_eq!(in_list[0].action, "list.down.repeat");
     assert_eq!(in_list[0].phase, TriggerPhase::PressRepeat);
 
@@ -765,7 +769,10 @@ fn w5_double_run_determinism_for_shortcuts_and_ime() {
 
     let run1 = run_trace();
     let run2 = run_trace();
-    assert_eq!(run1, run2, "double-run traces must be bit-for-bit identical");
+    assert_eq!(
+        run1, run2,
+        "double-run traces must be bit-for-bit identical"
+    );
     assert_eq!(
         run1.0,
         vec![
