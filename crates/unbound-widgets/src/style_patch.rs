@@ -71,10 +71,25 @@ const fn or_token(primary: Option<Token>, fallback: Option<Token>) -> Option<Tok
     }
 }
 
+/// 清洗非负有限几何度量：拦截 `NaN`、`±Inf` 与负值，并将 `-0.0` 规范化为 `+0.0`。
+const fn sanitize_non_negative_f32(value: f32) -> Option<f32> {
+    if value.is_finite() && value >= 0.0 {
+        Some(if value == 0.0 { 0.0 } else { value })
+    } else {
+        None
+    }
+}
+
 const fn or_f32(primary: Option<f32>, fallback: Option<f32>) -> Option<f32> {
-    match primary {
-        Some(v) => Some(v),
-        None => fallback,
+    if let Some(v) = primary
+        && let Some(clean) = sanitize_non_negative_f32(v)
+    {
+        return Some(clean);
+    }
+    if let Some(v) = fallback {
+        sanitize_non_negative_f32(v)
+    } else {
+        None
     }
 }
 
@@ -340,6 +355,12 @@ impl StylePatch {
         self.size = Some(size);
         self
     }
+
+    /// 返回清洗掉所有非有限或负值几何度量后的规范化补丁（保留全部合法令牌与几何覆写）。
+    #[must_use]
+    pub const fn sanitized(self) -> Self {
+        self.merge(Self::EMPTY)
+    }
 }
 
 /// 首批支持 [`WidgetStyleDefaults`] 的 8 个核心基础控件槽位枚举。
@@ -571,14 +592,25 @@ pub const fn resolve_four_level_f32(
     default_slot: Option<f32>,
     fluent: f32,
 ) -> f32 {
-    if let Some(v) = local {
-        v
-    } else if let Some(v) = legacy {
-        v
-    } else if let Some(v) = default_slot {
-        v
+    if let Some(v) = local
+        && let Some(clean) = sanitize_non_negative_f32(v)
+    {
+        return clean;
+    }
+    if let Some(v) = legacy
+        && let Some(clean) = sanitize_non_negative_f32(v)
+    {
+        return clean;
+    }
+    if let Some(v) = default_slot
+        && let Some(clean) = sanitize_non_negative_f32(v)
+    {
+        return clean;
+    }
+    if let Some(clean) = sanitize_non_negative_f32(fluent) {
+        clean
     } else {
-        fluent
+        0.0
     }
 }
 
@@ -704,6 +736,43 @@ mod tests {
         assert_eq!(resolve_four_level_f32(None, Some(8.0), Some(6.0), 4.0), 8.0);
         assert_eq!(resolve_four_level_f32(None, None, Some(6.0), 4.0), 6.0);
         assert_eq!(resolve_four_level_f32(None, None, None, 4.0), 4.0);
+
+        // 非有限与负值几何覆写必须被拦截并无损回退至下层合法值
+        assert_eq!(
+            resolve_four_level_f32(Some(f32::NAN), Some(8.0), Some(6.0), 4.0),
+            8.0
+        );
+        assert_eq!(
+            resolve_four_level_f32(Some(f32::INFINITY), Some(-2.0), Some(6.0), 4.0),
+            6.0
+        );
+        assert_eq!(
+            resolve_four_level_f32(Some(f32::NEG_INFINITY), Some(f32::NAN), Some(-1.0), 4.0),
+            4.0
+        );
+        assert_eq!(
+            resolve_four_level_f32(Some(f32::NAN), None, None, -5.0),
+            0.0
+        );
+        assert_eq!(
+            resolve_four_level_f32(Some(-0.0), None, None, 4.0).to_bits(),
+            0.0_f32.to_bits()
+        );
+
+        let dirty = StylePatch::new()
+            .with_radius(f32::NAN)
+            .with_border_width(-1.5)
+            .with_padding_x(f32::INFINITY)
+            .with_padding_y(f32::NEG_INFINITY)
+            .with_height(32.0)
+            .with_size(-0.0);
+        let clean = dirty.sanitized();
+        assert_eq!(clean.radius, None);
+        assert_eq!(clean.border_width, None);
+        assert_eq!(clean.padding_x, None);
+        assert_eq!(clean.padding_y, None);
+        assert_eq!(clean.height, Some(32.0));
+        assert_eq!(clean.size.map(f32::to_bits), Some(0.0_f32.to_bits()));
     }
 
     #[test]
