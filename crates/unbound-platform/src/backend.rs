@@ -503,6 +503,23 @@ pub fn raw_window_handle(window: &NativeWindow) -> Option<raw_window_handle::Raw
     window.window_handle().ok().map(|handle| handle.as_raw())
 }
 
+/// 判定窗口配置是否允许向操作系统注册外部文件拖放接收。
+///
+/// 幽灵覆盖层（[`crate::floating::WindowRole::Ghost`]）绝不接收外部文件拖放；
+/// 其余窗口按 [`WindowConfig::enable_file_drop`] 显式开关决定。
+#[must_use]
+pub const fn should_register_file_drop(config: &WindowConfig) -> bool {
+    config.enable_file_drop && !matches!(config.role, crate::floating::WindowRole::Ghost)
+}
+
+/// 判定窗口配置是否应初始化并装配平台无障碍桥接。
+///
+/// 按 [`WindowConfig::enable_a11y`] 显式开关决定；关闭时窗口初始化与主循环均不创建无障碍子树。
+#[must_use]
+pub const fn should_enable_window_a11y(config: &WindowConfig) -> bool {
+    config.enable_a11y
+}
+
 /// 判定窗口是否应将 OLE Drop 等重型宿主集成延迟至首帧呈现并显窗后挂载。
 ///
 /// 显式开启 `defer_post_present_integrations` 或以隐藏态（`visible == false`，ADR-0070 零白屏延迟显窗）
@@ -581,5 +598,80 @@ pub(crate) fn push_coalesced_event(events: &mut Vec<PlatformEvent>, event: Platf
             }
         }
         other => events.push(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PlatformWindow, should_enable_window_a11y, should_register_file_drop};
+    use crate::floating::WindowRole;
+    use crate::window::WindowConfig;
+
+    #[test]
+    fn should_register_file_drop_respects_explicit_flag_and_blocks_ghost_role() {
+        let default_cfg = WindowConfig::default();
+        assert!(should_register_file_drop(&default_cfg));
+
+        let disabled_cfg = WindowConfig::default().with_file_drop(false);
+        assert!(!should_register_file_drop(&disabled_cfg));
+
+        let floating_enabled = WindowConfig::default().floating_island();
+        assert!(should_register_file_drop(&floating_enabled));
+
+        let floating_disabled = WindowConfig::default()
+            .floating_island()
+            .with_file_drop(false);
+        assert!(!should_register_file_drop(&floating_disabled));
+
+        let ghost_default = WindowConfig::default().ghost();
+        assert!(!should_register_file_drop(&ghost_default));
+
+        let ghost_explicit_true = WindowConfig {
+            role: WindowRole::Ghost,
+            enable_file_drop: true,
+            ..WindowConfig::default()
+        };
+        assert!(!should_register_file_drop(&ghost_explicit_true));
+    }
+
+    #[test]
+    fn should_enable_window_a11y_respects_explicit_flag_across_roles() {
+        assert!(should_enable_window_a11y(&WindowConfig::default()));
+        assert!(!should_enable_window_a11y(
+            &WindowConfig::default().with_a11y(false)
+        ));
+        assert!(!should_enable_window_a11y(
+            &WindowConfig::default().floating_island().with_a11y(false)
+        ));
+        assert!(!should_enable_window_a11y(
+            &WindowConfig::default().ghost().with_a11y(false)
+        ));
+    }
+
+    #[test]
+    fn platform_window_preserves_decorations_file_drop_and_a11y_flags() {
+        let decorated = WindowConfig {
+            decorations: true,
+            enable_file_drop: false,
+            enable_a11y: false,
+            ..WindowConfig::default()
+        };
+        let win_decorated =
+            PlatformWindow::new(&decorated).expect("decorated config should build PlatformWindow");
+        assert!(win_decorated.config.decorations);
+        assert!(!win_decorated.config.enable_file_drop);
+        assert!(!win_decorated.config.enable_a11y);
+
+        let borderless = WindowConfig {
+            decorations: false,
+            enable_file_drop: true,
+            enable_a11y: true,
+            ..WindowConfig::default()
+        };
+        let win_borderless = PlatformWindow::new(&borderless)
+            .expect("borderless config should build PlatformWindow");
+        assert!(!win_borderless.config.decorations);
+        assert!(win_borderless.config.enable_file_drop);
+        assert!(win_borderless.config.enable_a11y);
     }
 }
