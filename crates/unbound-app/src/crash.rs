@@ -2335,6 +2335,53 @@ pub enum CrashPreset {
     SilentTool,
     /// 调试器 / 诊断宿主：开启弹窗、剪贴板、全内存转储（FullMemoryDump）与 15s 看门狗。
     DebuggerHost,
+    /// 裸表面 / 实时渲染宿主：关闭原生弹窗、剪贴板复制、全内存转储与主线程看门狗，保留原生硬件崩溃守卫与无锁帧飞行记录仪。
+    BareSurface,
+}
+
+/// 崩溃预设档位解析后的策略参数快照。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct CrashPresetPolicy {
+    /// 是否允许弹出操作系统原生崩溃对话框。
+    pub interactive_dialog: bool,
+    /// 崩溃确认后是否自动将诊断报告复制到系统剪贴板。
+    pub copy_to_clipboard: bool,
+    /// 原生崩溃转储是否包含全内存（Windows Minidump）。
+    pub include_full_memory_dump: bool,
+    /// 是否安装平台原生崩溃守卫（Windows VEH+CRT / Linux POSIX 信号+sigaltstack）。
+    pub native_guard: bool,
+    /// 主线程卡死看门狗阈值（`None` 表示不启用）。
+    pub watchdog_threshold: Option<Duration>,
+}
+
+impl CrashPreset {
+    /// 返回当前预设档位的默认崩溃治理策略参数。
+    #[must_use]
+    pub const fn default_policy(self) -> CrashPresetPolicy {
+        match self {
+            Self::DesktopApp => CrashPresetPolicy {
+                interactive_dialog: true,
+                copy_to_clipboard: true,
+                include_full_memory_dump: false,
+                native_guard: true,
+                watchdog_threshold: Some(Duration::from_secs(DEFAULT_DESKTOP_WATCHDOG_SECS)),
+            },
+            Self::SilentTool | Self::BareSurface => CrashPresetPolicy {
+                interactive_dialog: false,
+                copy_to_clipboard: false,
+                include_full_memory_dump: false,
+                native_guard: true,
+                watchdog_threshold: None,
+            },
+            Self::DebuggerHost => CrashPresetPolicy {
+                interactive_dialog: true,
+                copy_to_clipboard: true,
+                include_full_memory_dump: true,
+                native_guard: true,
+                watchdog_threshold: Some(Duration::from_secs(DEFAULT_DEBUGGER_WATCHDOG_SECS)),
+            },
+        }
+    }
 }
 
 /// 统一崩溃运行时构建器（显式 Opt-in，遵守 ADR-0062）。
@@ -2499,34 +2546,35 @@ impl CrashRuntimeBuilder {
         self
     }
 
+    /// 解析当前预设与显式覆写合并后的最终崩溃治理策略（纯计算、无副作用）。
+    #[must_use]
+    pub fn resolve_policy(&self) -> CrashPresetPolicy {
+        let defaults = self.preset.default_policy();
+        CrashPresetPolicy {
+            interactive_dialog: self
+                .interactive_dialog
+                .unwrap_or(defaults.interactive_dialog),
+            copy_to_clipboard: self.copy_to_clipboard.unwrap_or(defaults.copy_to_clipboard),
+            include_full_memory_dump: self
+                .include_full_memory_dump
+                .unwrap_or(defaults.include_full_memory_dump),
+            native_guard: self.native_guard.unwrap_or(defaults.native_guard),
+            watchdog_threshold: self
+                .watchdog_threshold
+                .unwrap_or(defaults.watchdog_threshold),
+        }
+    }
+
     /// 一键安装统一崩溃运行时（Panic Hook + Runtime Fault Hook + FFI Flight Observer +
     /// 平台原生崩溃守卫 + 可选记录存储与看门狗）。
     #[must_use]
     pub fn install(self) -> CrashRuntime {
-        let (default_dialog, default_clip, default_full_dump, default_guard, default_watchdog) =
-            match self.preset {
-                CrashPreset::DesktopApp => (
-                    true,
-                    true,
-                    false,
-                    true,
-                    Some(Duration::from_secs(DEFAULT_DESKTOP_WATCHDOG_SECS)),
-                ),
-                CrashPreset::SilentTool => (false, false, false, true, None),
-                CrashPreset::DebuggerHost => (
-                    true,
-                    true,
-                    true,
-                    true,
-                    Some(Duration::from_secs(DEFAULT_DEBUGGER_WATCHDOG_SECS)),
-                ),
-            };
-
-        let interactive_dialog = self.interactive_dialog.unwrap_or(default_dialog);
-        let copy_to_clipboard = self.copy_to_clipboard.unwrap_or(default_clip);
-        let include_full_memory_dump = self.include_full_memory_dump.unwrap_or(default_full_dump);
-        let enable_native_guard = self.native_guard.unwrap_or(default_guard);
-        let watchdog_duration = self.watchdog_threshold.unwrap_or(default_watchdog);
+        let policy = self.resolve_policy();
+        let interactive_dialog = policy.interactive_dialog;
+        let copy_to_clipboard = policy.copy_to_clipboard;
+        let include_full_memory_dump = policy.include_full_memory_dump;
+        let enable_native_guard = policy.native_guard;
+        let watchdog_duration = policy.watchdog_threshold;
 
         let store = self
             .crash_dir
@@ -2628,6 +2676,7 @@ impl CrashRuntimeBuilder {
 
         CrashRuntime {
             preset: self.preset,
+            policy,
             guard_status,
             store,
             watchdog,
@@ -2639,6 +2688,7 @@ impl CrashRuntimeBuilder {
 /// 统一崩溃运行时句柄，由 [`CrashRuntime::builder`] 或 [`CrashRuntime::memory_only`] 安装返回。
 pub struct CrashRuntime {
     preset: CrashPreset,
+    policy: CrashPresetPolicy,
     guard_status: CrashGuardStatus,
     store: Option<CrashRecordStore>,
     watchdog: Option<Arc<MainThreadWatchdog>>,
@@ -2649,6 +2699,7 @@ impl std::fmt::Debug for CrashRuntime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CrashRuntime")
             .field("preset", &self.preset)
+            .field("policy", &self.policy)
             .field("guard_status", &self.guard_status)
             .field("has_store", &self.store.is_some())
             .field("has_watchdog", &self.watchdog.is_some())
@@ -2679,6 +2730,12 @@ impl CrashRuntime {
         self.preset
     }
 
+    /// 返回安装时解析生效的崩溃治理策略参数。
+    #[must_use]
+    pub const fn policy(&self) -> CrashPresetPolicy {
+        self.policy
+    }
+
     /// 返回安装完成时的平台原生崩溃守卫状态快照。
     #[must_use]
     pub const fn guard_status(&self) -> CrashGuardStatus {
@@ -2691,7 +2748,7 @@ impl CrashRuntime {
         self.store.as_ref()
     }
 
-    /// 返回主线程卡死看门狗引用（禁用或 `SilentTool` 预设下为 `None`）。
+    /// 返回主线程卡死看门狗引用（禁用或 `SilentTool` / `BareSurface` 预设下为 `None`）。
     #[must_use]
     pub const fn watchdog(&self) -> Option<&Arc<MainThreadWatchdog>> {
         self.watchdog.as_ref()
@@ -3198,5 +3255,88 @@ mod tests {
             .install();
         assert_eq!(debugger_rt.preset(), CrashPreset::DebuggerHost);
         assert!(debugger_rt.watchdog().is_none());
+    }
+
+    #[test]
+    fn crash_preset_bare_surface_policy_and_memory_only_runtime() {
+        // 1. 校验 BareSurface 预设默认关闭弹窗/剪贴板/全内存转储/看门狗，保留原生崩溃守卫。
+        let bare_defaults = CrashPreset::BareSurface.default_policy();
+        assert!(!bare_defaults.interactive_dialog);
+        assert!(!bare_defaults.copy_to_clipboard);
+        assert!(!bare_defaults.include_full_memory_dump);
+        assert!(bare_defaults.native_guard);
+        assert!(bare_defaults.watchdog_threshold.is_none());
+
+        // 2. 复用 CrashRuntime::memory_only 接缝校验构建期解析与安装态行为。
+        let builder =
+            CrashRuntime::memory_only("test-bare-surface").preset(CrashPreset::BareSurface);
+        assert_eq!(builder.resolve_policy(), bare_defaults);
+
+        let bare_rt = builder.native_guard(false).install();
+        assert_eq!(bare_rt.preset(), CrashPreset::BareSurface);
+        assert_eq!(
+            bare_rt.policy(),
+            CrashPresetPolicy {
+                native_guard: false,
+                ..bare_defaults
+            }
+        );
+        assert!(bare_rt.store().is_none());
+        assert!(bare_rt.watchdog().is_none());
+        assert!(!bare_rt.is_main_thread_hung());
+        bare_rt.beat_watchdog();
+
+        // 无锁帧飞行记录仪与零堆分配诊断摘要写入器在 BareSurface 下保持可用。
+        let mut summary_buf = [0u8; 256];
+        let written = write_flight_snapshot_summary_zero_alloc(&mut summary_buf);
+        assert!(written > 0);
+        let summary = std::str::from_utf8(&summary_buf[..written]).expect("valid utf8 summary");
+        assert!(summary.starts_with("flight: "));
+
+        // 3. 校验 BareSurface 仍允许调用方按字段显式覆写。
+        let custom_watchdog = Duration::from_secs(30);
+        let overridden_rt = CrashRuntime::memory_only("test-bare-surface-override")
+            .preset(CrashPreset::BareSurface)
+            .native_guard(false)
+            .watchdog_threshold(custom_watchdog)
+            .install();
+        assert_eq!(overridden_rt.preset(), CrashPreset::BareSurface);
+        assert_eq!(
+            overridden_rt.policy().watchdog_threshold,
+            Some(custom_watchdog)
+        );
+        assert!(overridden_rt.watchdog().is_some());
+
+        // 4. 确认既有预设默认策略保持不变。
+        assert_eq!(
+            CrashPreset::DesktopApp.default_policy(),
+            CrashPresetPolicy {
+                interactive_dialog: true,
+                copy_to_clipboard: true,
+                include_full_memory_dump: false,
+                native_guard: true,
+                watchdog_threshold: Some(Duration::from_secs(DEFAULT_DESKTOP_WATCHDOG_SECS)),
+            }
+        );
+        assert_eq!(
+            CrashPreset::SilentTool.default_policy(),
+            CrashPresetPolicy {
+                interactive_dialog: false,
+                copy_to_clipboard: false,
+                include_full_memory_dump: false,
+                native_guard: true,
+                watchdog_threshold: None,
+            }
+        );
+        assert_eq!(
+            CrashPreset::DebuggerHost.default_policy(),
+            CrashPresetPolicy {
+                interactive_dialog: true,
+                copy_to_clipboard: true,
+                include_full_memory_dump: true,
+                native_guard: true,
+                watchdog_threshold: Some(Duration::from_secs(DEFAULT_DEBUGGER_WATCHDOG_SECS)),
+            }
+        );
     }
 }
