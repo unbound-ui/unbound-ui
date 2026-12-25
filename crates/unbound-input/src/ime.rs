@@ -430,10 +430,10 @@ mod tests {
 
         // 未显式 Start 但收到非空直接 Commit（如系统表情/单次提交）：正常提交并保持空闲态。
         assert_eq!(
-            ime.apply(ImeInputEvent::Commit("你好".to_owned())),
+            ime.apply(ImeInputEvent::Commit("\u{4F60}\u{597D}".to_owned())),
             ImeCompositionAction::Committed {
                 target: None,
-                text: "你好".to_owned(),
+                text: "\u{4F60}\u{597D}".to_owned(),
                 forced: false,
             }
         );
@@ -520,19 +520,19 @@ mod tests {
             ime_allowed: true,
         });
         commit_ime.apply(ImeInputEvent::Preedit {
-            text: "测试".to_owned(),
+            text: "\u{6D4B}\u{8BD5}".to_owned(),
             cursor: Some((99, 1)), // 刻意传入乱序且越界且非 UTF-8 边界的偏移
         });
         assert_eq!(
             commit_ime.preedit().and_then(|p| p.cursor),
-            Some((0, "测试".len()))
+            Some((0, "\u{6D4B}\u{8BD5}".len()))
         );
         let on_blur = commit_ime.apply(ImeInputEvent::WindowFocusChanged { active: false });
         assert_eq!(
             on_blur,
             ImeCompositionAction::Committed {
                 target: Some(77),
-                text: "测试".to_owned(),
+                text: "\u{6D4B}\u{8BD5}".to_owned(),
                 forced: true,
             }
         );

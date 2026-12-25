@@ -521,7 +521,7 @@ fn w5_ime_composition_state_machine_boundaries_and_routing_integration() {
     assert_eq!(ime.apply(ImeInputEvent::Start), ImeCompositionAction::Noop);
 
     let preedit_action = ime.apply(ImeInputEvent::Preedit {
-        text: "中文输入".to_owned(),
+        text: "\u{4E2D}\u{6587}\u{8F93}\u{5165}".to_owned(),
         cursor: Some((10, 2)), // reversed + mid-codepoint bytes
     });
     assert!(matches!(
@@ -579,7 +579,7 @@ fn w5_ime_composition_state_machine_boundaries_and_routing_integration() {
         }),
         ImeCompositionAction::Cancelled {
             target: Some(100),
-            discarded_text: "中文输入".to_owned(),
+            discarded_text: "\u{4E2D}\u{6587}\u{8F93}\u{5165}".to_owned(),
             forced: false,
         }
     );
@@ -637,14 +637,14 @@ fn w5_ime_composition_state_machine_boundaries_and_routing_integration() {
         ime_allowed: true,
     });
     ime.apply(ImeInputEvent::Preedit {
-        text: "待提交".to_owned(),
+        text: "\u{5F85}\u{63D0}\u{4EA4}".to_owned(),
         cursor: None,
     });
     assert_eq!(
         ime.apply(ImeInputEvent::WindowFocusChanged { active: false }),
         ImeCompositionAction::Committed {
             target: Some(100),
-            text: "待提交".to_owned(),
+            text: "\u{5F85}\u{63D0}\u{4EA4}".to_owned(),
             forced: true,
         }
     );
@@ -739,7 +739,7 @@ fn w5_double_run_determinism_for_shortcuts_and_ime() {
                 ime_allowed: true,
             },
             ImeInputEvent::Preedit {
-                text: "汉字".to_owned(),
+                text: "\u{6C49}\u{5B57}".to_owned(),
                 cursor: Some((5, 1)),
             },
             ImeInputEvent::FocusChanged {
