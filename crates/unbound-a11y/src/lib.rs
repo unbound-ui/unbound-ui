@@ -547,6 +547,24 @@ impl A11yNode {
     /// 按指定 DPI 缩放因子将逻辑像素边界换算为窗口物理像素，并转换为 AccessKit 节点。
     #[must_use]
     pub fn to_accesskit_scaled(&self, children: &[u64], scale_factor: f32) -> Node {
+        self.to_accesskit_scaled_with_refs(
+            children,
+            scale_factor,
+            self.active_descendant,
+            &self.labelled_by,
+            &self.described_by,
+        )
+    }
+
+    /// 内部编码实现：允许 `Semantics` 在导出前清洗自引用或孤立的关系引用。
+    fn to_accesskit_scaled_with_refs(
+        &self,
+        children: &[u64],
+        scale_factor: f32,
+        active_descendant: Option<u64>,
+        labelled_by: &[u64],
+        described_by: &[u64],
+    ) -> Node {
         let scale = normalize_scale_factor(scale_factor);
         let mut node = Node::new(self.role);
         node.set_bounds(accesskit::Rect::from_origin_size(
@@ -617,18 +635,18 @@ impl A11yNode {
         if let Some(size_of_set) = self.size_of_set {
             node.set_size_of_set(size_of_set);
         }
-        if let Some(active_descendant) = self.active_descendant {
+        if let Some(active_descendant) = active_descendant {
             node.set_active_descendant(NodeId(active_descendant));
         }
         if self.modal {
             node.set_modal();
         }
-        if !self.labelled_by.is_empty() {
-            let ids: Vec<NodeId> = self.labelled_by.iter().map(|id| NodeId(*id)).collect();
+        if !labelled_by.is_empty() {
+            let ids: Vec<NodeId> = labelled_by.iter().map(|id| NodeId(*id)).collect();
             node.set_labelled_by(ids);
         }
-        if !self.described_by.is_empty() {
-            let ids: Vec<NodeId> = self.described_by.iter().map(|id| NodeId(*id)).collect();
+        if !described_by.is_empty() {
+            let ids: Vec<NodeId> = described_by.iter().map(|id| NodeId(*id)).collect();
             node.set_described_by(ids);
         }
         if let Some(scroll_x) = self.scroll_x.filter(|v| v.is_finite()) {
@@ -1279,6 +1297,46 @@ fn sanitize_finite_extent(value: f32) -> f64 {
     }
 }
 
+/// 导出 AccessKit 节点时清洗自引用与孤立/悬空关系引用（`active_descendant`、`labelled_by`、`described_by`）。
+fn encode_sanitized_node(
+    id: u64,
+    node: &A11yNode,
+    children: &[u64],
+    scale: f32,
+    reachable: &FxHashSet<u64>,
+) -> Node {
+    let active_descendant = node.active_descendant.filter(|&target| target != id);
+    if node.labelled_by.is_empty() && node.described_by.is_empty() {
+        return node.to_accesskit_scaled_with_refs(children, scale, active_descendant, &[], &[]);
+    }
+    let filter_refs = |refs: &[u64]| -> Vec<u64> {
+        let mut out = Vec::with_capacity(refs.len());
+        for &target in refs {
+            if target != id && reachable.contains(&target) && !out.contains(&target) {
+                out.push(target);
+            }
+        }
+        out
+    };
+    let labelled_by = if node.labelled_by.is_empty() {
+        Vec::new()
+    } else {
+        filter_refs(&node.labelled_by)
+    };
+    let described_by = if node.described_by.is_empty() {
+        Vec::new()
+    } else {
+        filter_refs(&node.described_by)
+    };
+    node.to_accesskit_scaled_with_refs(
+        children,
+        scale,
+        active_descendant,
+        &labelled_by,
+        &described_by,
+    )
+}
+
 #[derive(Clone, Debug)]
 pub struct Semantics {
     nodes: FxHashMap<u64, A11yNode>,
@@ -1547,6 +1605,10 @@ impl Semantics {
     /// 违反其一都会让树变成环，任何遍历都只会在环上打转——对一个后台运行的
     /// Agent 框架而言，那是把整个宿主拖死的缺陷。因此这里直接拒绝成环的挂载。
     pub fn set_children(&mut self, parent: u64, children: &[u64]) {
+        // 目标父节点不存在时拒绝挂载，防止子节点从原父节点摘离后沦为不可达孤立节点。
+        if parent != self.root && !self.nodes.contains_key(&parent) {
+            return;
+        }
         if self.children_of(parent) == children
             && children
                 .iter()
@@ -1566,7 +1628,10 @@ impl Semantics {
             let mut guard = 0usize;
             while let Some(node_id) = current {
                 guard += 1;
-                if guard > MAX_TREE_DEPTH {
+                if guard > MAX_TREE_DEPTH
+                    || inline_ancestors[..inline_len].contains(&node_id)
+                    || overflow_ancestors.contains(&node_id)
+                {
                     chain_corrupted = true;
                     break;
                 }
@@ -1580,12 +1645,13 @@ impl Semantics {
             }
         }
         let is_ancestor = |candidate: u64| -> bool {
-            inline_ancestors[..inline_len].contains(&candidate)
+            candidate == self.root
+                || inline_ancestors[..inline_len].contains(&candidate)
                 || overflow_ancestors.contains(&candidate)
         };
 
         if chain_corrupted {
-            // Refuse to mutate when the ancestor chain is already corrupted.
+            // 父链已成环或超深损坏时拒绝变更，防止进一步破坏树拓扑。
             return;
         }
         let mut accepted: Vec<u64> = Vec::with_capacity(children.len());
@@ -1699,14 +1765,14 @@ impl Semantics {
     /// 成环的条件有二：`child` 就是 `parent`；或 `child` 是 `parent` 的祖先
     /// （此时 `parent → … → child → parent`）。父链本身若已损坏，则一律拒绝。
     fn would_create_cycle(&self, child: u64, parent: u64) -> bool {
-        if child == parent {
+        if child == parent || child == self.root {
             return true;
         }
         let mut current = self.parents.get(&parent).copied();
         let mut guard = 0usize;
         while let Some(node_id) = current {
             guard += 1;
-            if guard > MAX_TREE_DEPTH {
+            if guard > MAX_TREE_DEPTH || node_id == parent {
                 // 父链已不可信：保守地拒绝这次挂载。
                 return true;
             }
@@ -1781,7 +1847,7 @@ impl Semantics {
         let mut guard = 0usize;
         while let Some(ancestor) = current {
             guard += 1;
-            if guard > MAX_TREE_DEPTH {
+            if guard > MAX_TREE_DEPTH || ancestor == id {
                 break;
             }
             self.structural.insert(ancestor);
@@ -2108,18 +2174,26 @@ impl Semantics {
                     continue;
                 };
                 let raw_children = self.children.get(&id).map_or(&[][..], Vec::as_slice);
-                let all_valid = raw_children
-                    .iter()
-                    .all(|c| self.published.contains(c) && self.parents.get(c) == Some(&id));
-                let mut ak_node = if all_valid {
-                    node.to_accesskit_scaled(raw_children, scale)
+                let all_valid = raw_children.iter().all(|c| {
+                    *c != id
+                        && *c != self.root
+                        && self.published.contains(c)
+                        && self.parents.get(c) == Some(&id)
+                });
+                let children_slice = if all_valid {
+                    raw_children
                 } else {
                     valid_children.clear();
                     valid_children.extend(raw_children.iter().copied().filter(|c| {
-                        self.published.contains(c) && self.parents.get(c) == Some(&id)
+                        *c != id
+                            && *c != self.root
+                            && self.published.contains(c)
+                            && self.parents.get(c) == Some(&id)
                     }));
-                    node.to_accesskit_scaled(&valid_children, scale)
+                    valid_children.as_slice()
                 };
+                let mut ak_node =
+                    encode_sanitized_node(id, node, children_slice, scale, &self.published);
                 if self.published_modal_root == Some(id) {
                     ak_node.set_modal();
                 }
@@ -2237,7 +2311,8 @@ impl Semantics {
                 continue;
             };
             let children = clean_children.get(&id).map_or(&[][..], Vec::as_slice);
-            let mut accesskit_node = node.to_accesskit_scaled(children, scale);
+            let mut accesskit_node =
+                encode_sanitized_node(id, node, children, scale, &self.published);
             if effective_modal_root == Some(id) {
                 accesskit_node.set_modal();
             }
@@ -3856,5 +3931,133 @@ mod tests {
         assert_eq!(desc.len(), MAX_TREE_DEPTH + 1);
         let snap = deep.collect_reachable_snapshot();
         assert_eq!(snap.order.len(), MAX_TREE_DEPTH + 1);
+    }
+
+    #[test]
+    fn set_children_rejects_missing_parent_and_forbids_reparenting_root() {
+        let mut s = tree();
+        s.upsert(
+            2,
+            A11yNode::new(Role::Button, "Keep", rect(0.0, 0.0, 60.0, 24.0)),
+        );
+        s.upsert(
+            3,
+            A11yNode::new(Role::Group, "Detached", rect(0.0, 0.0, 60.0, 24.0)),
+        );
+        s.set_children(1, &[2]);
+        assert_eq!(s.parent_of(2), Some(1));
+        assert_eq!(s.parent_of(3), None);
+
+        // 对不存在的父节点 999 调用 set_children，不得将节点 2 从根节点摘离成孤立节点。
+        s.set_children(999, &[2]);
+        assert_eq!(s.parent_of(2), Some(1));
+        assert_eq!(s.children_of(1), &[2]);
+
+        // 即使节点 3 当前为孤立节点，也严禁将根节点 1 挂载为 3 的子节点。
+        s.set_children(3, &[1]);
+        assert!(!s.children_of(3).contains(&1));
+        assert_eq!(s.parent_of(1), None);
+
+        s.reparent(1, 3);
+        assert!(!s.children_of(3).contains(&1));
+        assert_eq!(s.parent_of(1), None);
+
+        let update = s.take_update().expect("initial snapshot");
+        let consumer = accesskit_consumer::Tree::new(update, true);
+        assert_eq!(consumer.state().root().children().count(), 1);
+    }
+
+    #[test]
+    fn export_sanitizes_self_cyclic_and_orphan_relation_references() {
+        let mut s = tree();
+        s.upsert(
+            3,
+            A11yNode::new(Role::Label, "ValidLabel", rect(0.0, 0.0, 80.0, 20.0)),
+        );
+        // 构造孤立节点 100（稍后从根移除）。
+        s.upsert(
+            100,
+            A11yNode::new(Role::Label, "OrphanLabel", rect(0.0, 0.0, 80.0, 20.0)),
+        );
+        s.upsert(
+            2,
+            A11yNode::new(Role::TextInput, "Input", rect(0.0, 24.0, 120.0, 28.0))
+                .with_active_descendant(2)
+                .with_labelled_by([2, 3, 999, 100, 3])
+                .with_described_by([2, 100, 3]),
+        );
+        s.set_children(1, &[2, 3]);
+
+        let initial = s.take_update().expect("initial snapshot");
+        let input_node = initial
+            .nodes
+            .iter()
+            .find(|(id, _)| id.0 == 2)
+            .expect("node 2 exported");
+        // 自环 active_descendant 与自引用/孤立/不存在/重复的 labelled_by、described_by 必须被清洗。
+        assert_eq!(input_node.1.active_descendant(), None);
+        assert_eq!(input_node.1.labelled_by(), &[NodeId(3)]);
+        assert_eq!(input_node.1.described_by(), &[NodeId(3)]);
+
+        let mut consumer = accesskit_consumer::Tree::new(initial, true);
+        let mut handler = NoopTreeChangeHandler;
+
+        // 快速路径增量更新同样必须执行关系引用清洗。
+        s.upsert(
+            2,
+            A11yNode::new(
+                Role::TextInput,
+                "Input Updated",
+                rect(0.0, 24.0, 120.0, 28.0),
+            )
+            .with_active_descendant(2)
+            .with_labelled_by([2, 3, 100])
+            .with_described_by([999, 2]),
+        );
+        let delta = s.take_update().expect("fast path delta");
+        let updated = delta
+            .nodes
+            .iter()
+            .find(|(id, _)| id.0 == 2)
+            .expect("node 2 updated");
+        assert_eq!(updated.1.active_descendant(), None);
+        assert_eq!(updated.1.labelled_by(), &[NodeId(3)]);
+        assert!(updated.1.described_by().is_empty());
+        consumer.update_and_process_changes(delta, &mut handler);
+    }
+
+    #[test]
+    fn fast_path_strips_corrupted_self_child_and_modal_self_cycle_terminates() {
+        let mut s = tree();
+        s.upsert(
+            2,
+            A11yNode::new(Role::Group, "Container", rect(0.0, 0.0, 100.0, 100.0)),
+        );
+        s.set_children(1, &[2]);
+        let initial = s.take_update().expect("initial snapshot");
+        let mut consumer = accesskit_consumer::Tree::new(initial, true);
+        let mut handler = NoopTreeChangeHandler;
+
+        // 人工注入损坏的自环子引用并触发快速路径，验证不会输出自环导致消费者崩溃。
+        s.children.insert(2, vec![2, 1]);
+        s.parents.insert(2, 2);
+        s.upsert(
+            2,
+            A11yNode::new(Role::Group, "Container Dirty", rect(0.0, 0.0, 100.0, 100.0)),
+        );
+        let delta = s.take_update().expect("dirty fast path update");
+        let node2 = delta
+            .nodes
+            .iter()
+            .find(|(id, _)| id.0 == 2)
+            .expect("node 2 emitted");
+        assert!(node2.1.children().is_empty());
+        consumer.update_and_process_changes(delta, &mut handler);
+
+        // 对成环父链节点设置 active_modal_root 必须安全终止并回退至合法可达树。
+        s.set_active_modal_root(Some(2));
+        if let Some(modal_delta) = s.take_update() {
+            consumer.update_and_process_changes(modal_delta, &mut handler);
+        }
     }
 }

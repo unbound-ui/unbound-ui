@@ -575,16 +575,23 @@ impl FocusManager {
             None => ScopeId::ROOT,
         };
 
-        let traversal_root = match self.focused {
+        let mut traversal_root = match self.focused {
             Some(cur) if tree.is_within_scope(cur, effective_root) => {
                 tree.nearest_cycle_scope(cur, effective_root)
             }
             _ => effective_root,
         };
 
-        let walk = tree.collect_tab_stops(traversal_root, self.focused, None, &|scope| {
+        let mut walk = tree.collect_tab_stops(traversal_root, self.focused, None, &|scope| {
             self.last_focused.get(scope)
         });
+        // 若内层非模态 `Cycle` 容器已为空（无任何合法 Tab 停点），回退至 `effective_root` 防止键盘导航死锁。
+        if walk.stops.is_empty() && traversal_root != effective_root {
+            traversal_root = effective_root;
+            walk = tree.collect_tab_stops(traversal_root, self.focused, None, &|scope| {
+                self.last_focused.get(scope)
+            });
+        }
         if walk.stops.is_empty() {
             return None;
         }
@@ -675,23 +682,33 @@ impl FocusManager {
         });
 
         let len = landmarks.len();
-        let next_idx = match current_landmark_idx {
-            Some(idx) if backwards => (idx + len - 1) % len,
-            Some(idx) => (idx + 1) % len,
-            None if backwards => len - 1,
-            None => 0,
-        };
-
-        let target_landmark = landmarks[next_idx];
-        let target_node = self
-            .last_focused
-            .get(target_landmark)
-            .filter(|&id| {
-                tree.is_focusable(id)
-                    && tree.is_within_scope(id, target_landmark)
-                    && self.is_allowed_by_trap(tree, id)
-            })
-            .or_else(|| tree.first_focusable_in_scope(target_landmark));
+        let mut target_node = None;
+        for step in 1..=len {
+            let candidate_idx = match current_landmark_idx {
+                Some(idx) if backwards => (idx + len - (step % len)) % len,
+                Some(idx) => (idx + step) % len,
+                None if backwards => len - step,
+                None => step - 1,
+            };
+            let target_landmark = landmarks[candidate_idx];
+            if let Some(found) = self
+                .last_focused
+                .get(target_landmark)
+                .filter(|&id| {
+                    tree.is_focusable(id)
+                        && tree.is_within_scope(id, target_landmark)
+                        && self.is_allowed_by_trap(tree, id)
+                })
+                .or_else(|| {
+                    tree.first_focusable_in_scope_matching(target_landmark, &|id| {
+                        self.is_allowed_by_trap(tree, id)
+                    })
+                })
+            {
+                target_node = Some(found);
+                break;
+            }
+        }
 
         let Some(target) = target_node else {
             return F6Result::Consumed;
@@ -1238,8 +1255,31 @@ impl FocusManager {
             .rposition(|e| e.overlay_scope == overlay_scope)?;
         let entry = self.return_focus_stack.remove(pos);
         let captured_ancestors = self.take_return_focus_ancestors(overlay_scope);
+        // 嵌套模态乱序关闭时，将本层捕获的恢复链拼接传递给依赖本层作用域的上层浮层，避免归还链断裂。
+        let closed_under_higher_overlay = pos < self.return_focus_stack.len();
+        if closed_under_higher_overlay {
+            self.splice_return_focus_chain(tree, pos, overlay_scope, entry, &captured_ancestors);
+        }
         self.active_descendant = None;
         if skip_restore {
+            return Some(ReturnFocus {
+                overlay_scope,
+                outcome: ReturnFocusOutcome::Skipped,
+                changed: None,
+            });
+        }
+
+        // 若乱序关闭下层浮层时，当前焦点仍合法落在剩余活跃前景陷阱内，保持前景焦点不被抢占。
+        if closed_under_higher_overlay
+            && self.focused.is_some_and(|cur| {
+                tree.is_focusable(cur)
+                    && self.is_allowed_by_trap(tree, cur)
+                    && self
+                        .trap_stack
+                        .iter()
+                        .any(|trap| tree.is_within_scope(cur, trap.scope))
+            })
+        {
             return Some(ReturnFocus {
                 overlay_scope,
                 outcome: ReturnFocusOutcome::Skipped,
@@ -1296,7 +1336,7 @@ impl FocusManager {
                 continue;
             }
             if !self.is_scope_allowed_by_modal(tree, anc, modal_scope) {
-                if modal_scope.is_some() && tree.scope(anc).is_some() {
+                if self.is_scope_outside_modal(tree, anc, modal_scope) {
                     break;
                 }
                 continue;
@@ -1392,6 +1432,41 @@ impl FocusManager {
             self.return_focus_ancestors.remove(pos).1
         } else {
             SmallVec::new()
+        }
+    }
+
+    /// 下层浮层乱序退出时，将已弹出的恢复条目与祖先链拼接给上方直接依赖它的浮层条目。
+    fn splice_return_focus_chain(
+        &mut self,
+        tree: &FocusTree,
+        start_pos: usize,
+        closed_scope: ScopeId,
+        closed_entry: ReturnFocusEntry,
+        closed_ancestors: &SmallVec<[ScopeId; 8]>,
+    ) {
+        let mut spliced_scopes: SmallVec<[ScopeId; 4]> = SmallVec::new();
+        for higher in &mut self.return_focus_stack[start_pos..] {
+            let higher_ancestors_contains_closed = self
+                .return_focus_ancestors
+                .iter()
+                .rev()
+                .find(|(scope, _)| *scope == higher.overlay_scope)
+                .is_some_and(|(_, anc)| anc.contains(&closed_scope));
+            let depends_on_closed = higher.fallback_scope == Some(closed_scope)
+                || higher_ancestors_contains_closed
+                || higher.target.is_some_and(|target| {
+                    target == closed_scope.as_focus_id()
+                        || tree.is_within_scope(target, closed_scope)
+                });
+            if depends_on_closed {
+                higher.target = closed_entry.target;
+                higher.fallback_scope = closed_entry.fallback_scope;
+                higher.prior_visual_active = closed_entry.prior_visual_active;
+                spliced_scopes.push(higher.overlay_scope);
+            }
+        }
+        for scope in spliced_scopes {
+            self.record_return_focus_ancestors(scope, closed_ancestors.clone());
         }
     }
 
@@ -1507,14 +1582,18 @@ impl FocusManager {
 
         // Level 3：沿祖先 FocusScope 链逐级向上回退（严格截断于当前活跃模态陷阱边界）。
         let mut crossed_modal = false;
+        let mut checked_root = false;
         for &anc in &self.focused_scopes {
+            if anc == ScopeId::ROOT {
+                checked_root = true;
+            }
             if Some(anc) == self.direct_scope {
                 // 若所属域不可自聚焦且 last_focused 失效，在离开前检查其是否还有其他可用子节点。
                 if self.is_scope_allowed_by_modal(tree, anc, modal_scope) {
-                    if let Some(child) = tree.first_focusable_child_in_scope(anc) {
-                        if child != lost_id && self.is_allowed_by_trap(tree, child) {
-                            return Some(child);
-                        }
+                    if let Some(child) = tree.first_focusable_child_in_scope_matching(anc, &|id| {
+                        id != lost_id && self.is_allowed_by_trap(tree, id)
+                    }) {
+                        return Some(child);
                     }
                 }
                 if modal_scope == Some(anc) {
@@ -1524,7 +1603,7 @@ impl FocusManager {
                 continue;
             }
             if !self.is_scope_allowed_by_modal(tree, anc, modal_scope) {
-                if modal_scope.is_some() {
+                if self.is_scope_outside_modal(tree, anc, modal_scope) {
                     break;
                 }
                 continue;
@@ -1538,7 +1617,8 @@ impl FocusManager {
             }
         }
 
-        // 若焦点原本位于新推入的模态陷阱之外，则将回退落入该模态陷阱内部。
+        // 若焦点原本位于新推入的模态陷阱之外，则将回退落入该模态陷阱内部；
+        // 非模态场景下若缓存祖先链未覆盖根域，补充探测根域避免悬空清焦。
         if let Some(modal) = modal_scope {
             if !crossed_modal {
                 if let Some(found) =
@@ -1546,6 +1626,11 @@ impl FocusManager {
                 {
                     return Some(found);
                 }
+            }
+        } else if !checked_root {
+            if let Some(found) = self.pick_scope_fallback(tree, ScopeId::ROOT, Some(lost_id), None)
+            {
+                return Some(found);
             }
         }
 
@@ -1564,7 +1649,7 @@ impl FocusManager {
         let mut cursor = Some(start_scope);
         while let Some(scope) = cursor {
             if !self.is_scope_allowed_by_modal(tree, scope, modal_scope) {
-                if modal_scope.is_some() {
+                if self.is_scope_outside_modal(tree, scope, modal_scope) {
                     break;
                 }
                 cursor = tree.scope_parent(scope);
@@ -1601,10 +1686,10 @@ impl FocusManager {
                 return Some(remembered);
             }
         }
-        if let Some(child) = tree.first_focusable_child_in_scope(scope) {
-            if Some(child) != exclude && self.is_allowed_by_trap(tree, child) {
-                return Some(child);
-            }
+        if let Some(child) = tree.first_focusable_child_in_scope_matching(scope, &|id| {
+            Some(id) != exclude && self.is_allowed_by_trap(tree, id)
+        }) {
+            return Some(child);
         }
         if tree.is_scope_self_focusable(scope) {
             let scope_focus_id = scope.as_focus_id();
@@ -1627,6 +1712,19 @@ impl FocusManager {
         match modal_scope {
             Some(modal) => tree.is_scope_within(scope, modal),
             None => true,
+        }
+    }
+
+    /// 判断 `scope` 是否确实存在于树中且位于活跃模态边界之外（区分已移除/禁用中间作用域与真正越界）。
+    fn is_scope_outside_modal(
+        &self,
+        tree: &FocusTree,
+        scope: ScopeId,
+        modal_scope: Option<ScopeId>,
+    ) -> bool {
+        match modal_scope {
+            Some(modal) => tree.scope(scope).is_some() && !tree.is_scope_within(scope, modal),
+            None => false,
         }
     }
 
