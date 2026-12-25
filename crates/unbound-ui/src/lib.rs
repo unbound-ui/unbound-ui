@@ -47,12 +47,13 @@ pub mod app {
         SplashTickResult, StartupHandle, WakeHandle,
     };
     pub use unbound_app::{
-        AppContext, AppEvent, AppRuntime, Application, DagTableRowInput, DagTableSpec, DirtyFlags,
-        EventOutcome, InlineBadgeStripSpec, LayoutQuery, LoadingGateState, LoadingPlaceholder,
-        LoadingTierPolicy, MotionPolicy, PageTransitionFrame, PageTransitionState,
-        PersistedUiStateSnapshot, PopupSizeStore, PromptDecisionRegistry, PromptDecisionStore,
-        Propagation, ReorderLayoutStore, ScrollViewConfig, SemanticRegion, SkeletonDesc,
-        TextHitSpan, TransitionMode, ViewBuilder, ViewContext,
+        AppContext, AppEvent, AppRuntime, Application, ControlPlanePolicy, DagTableRowInput,
+        DagTableSpec, DirtyFlags, EventOutcome, HostCapabilities, HostProfile,
+        InlineBadgeStripSpec, LayoutQuery, LoadingGateState, LoadingPlaceholder, LoadingTierPolicy,
+        MotionPolicy, PageTransitionFrame, PageTransitionState, PersistedUiStateSnapshot,
+        PopupSizeStore, PromptDecisionRegistry, PromptDecisionStore, Propagation,
+        ReorderLayoutStore, ScrollViewConfig, SemanticRegion, SkeletonDesc, TextHitSpan,
+        TransitionMode, ViewBuilder, ViewContext,
     };
     pub use unbound_app::{
         CompareColorMap, CompareDiffBinding, CompareDiffOp, CompareDiffParams, CompareMode,
@@ -67,9 +68,9 @@ pub mod app {
     };
     pub use unbound_app::{
         avoidance_session, console_capture, crash, date_time, external_drag_probe,
-        floating_surface, flyout, form, idle_auto_hide, input_arbiter, key_scope, launch,
-        multi_window, panel_stack, path_completion, path_picker_dialog, path_picker_drop,
-        persistence, scale_osd, splash, ui_state_scope,
+        floating_surface, flyout, form, host_capabilities, idle_auto_hide, input_arbiter,
+        key_scope, launch, multi_window, panel_stack, path_completion, path_picker_dialog,
+        path_picker_drop, persistence, scale_osd, splash, ui_state_scope,
     };
     pub use unbound_app::{command_palette_input_key, tour_widget_key};
 }
