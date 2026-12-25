@@ -1723,6 +1723,7 @@ impl<A: Application> AppRuntime<A> {
     /// 彻底清理两端 DevTools 焦点、`focused_rect`、IME 预编辑、临时菜单、浮层会话、拖拽态以及两端
     /// `Return-Focus Stack` 与 `FocusTrap` 残留，杜绝关闭后悬空焦点或脏预编辑。
     pub(crate) fn cleanup_devtools_on_close(&mut self) {
+        self.inspector.devtools_mut().inspect_intercept_mode = false;
         self.inspector.cancel_drags();
         self.vram_pan_last_pos = None;
         self.vram_pan_button = None;

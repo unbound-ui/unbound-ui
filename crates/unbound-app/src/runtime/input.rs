@@ -1411,7 +1411,12 @@ impl<A: Application> AppRuntime<A> {
         if let Some(flags) = self.handle_exploded_camera_pointer_up(pos, button) {
             return flags;
         }
-        if self.exploded_view.is_frozen() {
+        if self.exploded_view.is_active()
+            && (self.exploded_view.is_frozen() || self.host_capabilities.is_bare_surface())
+        {
+            if self.suppress_pointer_up_button == Some(button) {
+                self.suppress_pointer_up_button = None;
+            }
             return DirtyFlags::NONE;
         }
         let had_locked_layer = self.exploded_view.captured_exploded_layer.is_some();

@@ -445,6 +445,7 @@ impl Inspector {
         self.devtools.open = self.enabled;
         if !self.enabled {
             self.devtools.pick_mode = unbound_devtools::DevToolsPickMode::Off;
+            self.devtools.inspect_intercept_mode = false;
             self.devtools.search_focused = false;
             self.devtools.style_filter_focused = false;
             self.devtools.resizing = false;

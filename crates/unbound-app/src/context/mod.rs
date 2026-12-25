@@ -11,7 +11,6 @@ mod window;
 pub(crate) use window::millis;
 
 use crate::AppEvent;
-use crate::AppKey;
 use crate::CaptureRequest;
 use crate::DataDragRequest;
 use crate::EdgeAutoScrollLease;
@@ -92,8 +91,6 @@ pub struct AppContext {
     pub(crate) pending_perf_corner: Option<PerformanceMonitorCorner>,
     /// 待同步回运行时的托管浮层鼠标穿透覆写。
     pub(crate) pending_perf_click_through: Option<bool>,
-    /// 待同步回运行时的托管热键覆写（`Some(None)` 表示禁用热键）。
-    pub(crate) pending_perf_hotkey: Option<Option<AppKey>>,
     /// 当前 UI DevTools 是否处于开启状态（只读镜像，每帧由运行时同步）。
     pub devtools_open: bool,
     /// 当前生效的 UI DevTools 策略（只读镜像，每帧由运行时同步）。

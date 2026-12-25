@@ -427,6 +427,7 @@ const STATIC_FRAME_DIAG_SURFACE: u64 = 0x00B9;
 const STATIC_FRAME_CROSSHAIR_TOGGLE: u64 = 0x00BA;
 const STATIC_FRAME_TOAST: u64 = 0x00BB;
 const STATIC_TOGGLE_EXPLODED_VIEW: u64 = 0x00BC;
+const STATIC_TOGGLE_INSPECT_INTERCEPT: u64 = 0x00EC;
 const STATIC_VRAM_PROPS_AREA: u64 = 0x00BD;
 const STATIC_FRAME_REPLAY_STAGE: u64 = 0x00BE;
 const STATIC_FRAME_PIPELINE_INDIRECT: u64 = 0x00BF;
@@ -2138,6 +2139,8 @@ pub enum DevToolsHitTarget {
     PickButton,
     /// 工具栏 3D 爆炸视图开关按钮。
     ToggleExplodedViewButton,
+    /// 工具栏审查拦截锁开关按钮。
+    ToggleInspectInterceptButton,
     /// 工具栏停靠模式切换/下拉菜单触发按钮。
     DockToggleButton,
     /// 停靠下拉菜单背景容器。
@@ -2494,6 +2497,12 @@ pub const fn devtools_pick_button_key() -> u64 {
 #[must_use]
 pub const fn devtools_exploded_view_button_key() -> u64 {
     DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_TOGGLE_EXPLODED_VIEW
+}
+
+/// 构造工具栏审查拦截锁开关按钮热区键。
+#[must_use]
+pub const fn devtools_inspect_intercept_button_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_TOGGLE_INSPECT_INTERCEPT
 }
 
 /// 构造工具栏停靠切换/下拉菜单触发按钮热区键。
@@ -3584,6 +3593,7 @@ pub const fn encode_devtools_key(target: DevToolsHitTarget) -> u64 {
         DevToolsHitTarget::Panel => devtools_panel_key(),
         DevToolsHitTarget::PickButton => devtools_pick_button_key(),
         DevToolsHitTarget::ToggleExplodedViewButton => devtools_exploded_view_button_key(),
+        DevToolsHitTarget::ToggleInspectInterceptButton => devtools_inspect_intercept_button_key(),
         DevToolsHitTarget::DockToggleButton => devtools_dock_toggle_key(),
         DevToolsHitTarget::DockMenu => devtools_dock_menu_key(),
         DevToolsHitTarget::DockMenuOption(side) => devtools_dock_option_key(side),
@@ -3758,6 +3768,9 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
             STATIC_PANEL => Some(DevToolsHitTarget::Panel),
             STATIC_PICK_BUTTON => Some(DevToolsHitTarget::PickButton),
             STATIC_TOGGLE_EXPLODED_VIEW => Some(DevToolsHitTarget::ToggleExplodedViewButton),
+            STATIC_TOGGLE_INSPECT_INTERCEPT => {
+                Some(DevToolsHitTarget::ToggleInspectInterceptButton)
+            }
             STATIC_DOCK_TOGGLE => Some(DevToolsHitTarget::DockToggleButton),
             STATIC_DOCK_MENU_BG => Some(DevToolsHitTarget::DockMenu),
             STATIC_DOCK_OPT_RIGHT => {
@@ -4469,6 +4482,8 @@ pub enum DevToolsAction {
     TogglePick,
     /// 切换 3D 爆炸视图开关态（供顶栏按钮与右键菜单状态联动）。
     ToggleExplodedView,
+    /// 切换审查拦截锁模式（开启时视口内鼠标事件与调试右键由 DevTools 独立吸收，零穿透至宿主）。
+    ToggleInspectInterceptMode,
     /// 切换停靠方向（`Right` <-> `Bottom`）。
     ToggleDock,
     /// 显式设置四态停靠方向（`Right` / `Bottom` / `Left` / `Undocked`）。
@@ -5011,6 +5026,11 @@ pub enum DevToolsContextTarget {
         /// 目标渲染事件 ID。
         event_id: u32,
     },
+    /// 审查拦截模式下的宿主视口右键目标。
+    Viewport {
+        /// 命中的宿主节点键（若为空白区域则为 `None`）。
+        node_key: Option<u64>,
+    },
 }
 
 /// DevTools 右键菜单语义动作枚举。
@@ -5042,6 +5062,8 @@ pub enum DevToolsContextAction {
     ToggleBoxModel,
     /// 切换 3D 爆炸视图。
     ToggleExplodedView,
+    /// 在 Elements 面板中审查当前视口命中的节点。
+    InspectElement,
     /// 按当前节点类型标签填入搜索过滤框。
     FilterByTag,
     /// 复制当前选中的文本子串。
@@ -5128,6 +5150,7 @@ impl DevToolsContextAction {
             Self::ToggleHideElement => strings.menu_hide_element,
             Self::ToggleBoxModel => strings.menu_toggle_box_model,
             Self::ToggleExplodedView => strings.menu_toggle_exploded_view,
+            Self::InspectElement => strings.tooltip_pick,
             Self::FilterByTag => strings.menu_filter_by_tag,
             Self::CopySelection => strings.menu_copy_selection,
             Self::CopyValue => strings.menu_copy_value,
@@ -5410,6 +5433,8 @@ pub struct DevToolsState {
     pub pick_mode: DevToolsPickMode,
     /// 3D 爆炸视图是否处于激活态（由宿主每帧同步，驱动工具栏按钮高亮态）。
     pub exploded_view_active: bool,
+    /// 审查拦截锁模式是否处于激活态（默认 `false`；开启时由 DevTools 独立吸收视口内全部鼠标事件与调试右键）。
+    pub inspect_intercept_mode: bool,
     /// 当前停靠方向（`Right` / `Bottom` / `Left` / `Undocked`）。
     pub dock: DevToolsDockSide,
     /// 当前抽屉尺寸（`Right`/`Left` 为宽度，`Bottom` 为高度）。
@@ -5594,6 +5619,7 @@ impl DevToolsState {
             locale: Locale::EnUs,
             pick_mode: DevToolsPickMode::Off,
             exploded_view_active: false,
+            inspect_intercept_mode: false,
             dock: DevToolsDockSide::Right,
             panel_size: DEVTOOLS_DEFAULT_RIGHT_WIDTH,
             split_ratio: DEVTOOLS_DEFAULT_SPLIT_RATIO,
@@ -6783,6 +6809,17 @@ impl DevToolsState {
                 self.target_menu_open = false;
                 self.close_context_menu();
             }
+            DevToolsAction::ToggleInspectInterceptMode => {
+                self.inspect_intercept_mode = !self.inspect_intercept_mode;
+                self.pick_mode = if self.inspect_intercept_mode {
+                    DevToolsPickMode::Element
+                } else {
+                    DevToolsPickMode::Off
+                };
+                self.dock_menu_open = false;
+                self.target_menu_open = false;
+                self.close_context_menu();
+            }
             DevToolsAction::ToggleDock => {
                 self.dock = self.dock.toggled();
                 self.panel_size = self.dock.default_size();
@@ -7908,6 +7945,42 @@ impl DevToolsState {
         self.context_menu = DevToolsContextMenuState::opened(
             anchor,
             DevToolsContextTarget::TreeNode { node_idx },
+            items,
+        );
+    }
+
+    /// 在审查拦截模式下针对宿主视口右键打开 DevTools 独立调试菜单。
+    pub fn open_viewport_inspect_context_menu(
+        &mut self,
+        node_key: Option<u64>,
+        anchor: Vec2,
+        has_capture: bool,
+    ) {
+        self.dock_menu_open = false;
+        self.target_menu_open = false;
+        let strings = &DevToolsStrings::for_locale(self.locale);
+        let has_node = node_key.is_some();
+        let make = |action: DevToolsContextAction, enabled: bool, separator_before: bool| {
+            DevToolsContextMenuItem::leaf(
+                action,
+                action.label(strings).to_string(),
+                enabled,
+                separator_before,
+            )
+        };
+        let items = vec![
+            make(DevToolsContextAction::InspectElement, has_node, false),
+            make(
+                DevToolsContextAction::CopyNodeScreenshot,
+                has_node && has_capture,
+                false,
+            ),
+            make(DevToolsContextAction::LocateInFrame, has_node, true),
+            make(DevToolsContextAction::ToggleExplodedView, true, false),
+        ];
+        self.context_menu = DevToolsContextMenuState::opened(
+            anchor,
+            DevToolsContextTarget::Viewport { node_key },
             items,
         );
     }

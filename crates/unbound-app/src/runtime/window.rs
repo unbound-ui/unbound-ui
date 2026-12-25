@@ -105,6 +105,14 @@ impl<A: Application> AppRuntime<A> {
         if !host_capabilities.cross_window_docking {
             ctx.set_dock_drop_enabled(false);
         }
+        let initial_devtools_policy = if !host_capabilities.devtools {
+            unbound_devtools::DevToolsPolicy::Disabled
+        } else if host_capabilities.is_bare_surface() {
+            unbound_devtools::DevToolsPolicy::HotkeyOnly
+        } else {
+            unbound_devtools::DevToolsPolicy::Enabled
+        };
+        ctx.devtools_policy = initial_devtools_policy;
         let widget_state = Rc::new(RefCell::new(WidgetStateStore::new()));
         let tray_host = Rc::new(RefCell::new(ManagedTrayHost::with_backend(tray_backend)));
         let timers = TimerQueue::new();
@@ -225,11 +233,7 @@ impl<A: Application> AppRuntime<A> {
             inspector: Inspector::new(),
             console_subscription: None,
             last_observed_console_revision: 0,
-            devtools_policy: if host_capabilities.devtools {
-                unbound_devtools::DevToolsPolicy::Enabled
-            } else {
-                unbound_devtools::DevToolsPolicy::Disabled
-            },
+            devtools_policy: initial_devtools_policy,
             context_menu_screenshot_policy: ContextMenuScreenshotPolicy::default(),
             last_frame_text_arena: text_copy_fallback::FrameTextArena::new(),
             last_right_click_pos: None,
@@ -268,7 +272,12 @@ impl<A: Application> AppRuntime<A> {
             vram_pan_button: None,
             vram_last_canvas_click_ms: None,
             vram_last_row_click: None,
-            performance: PerformanceCollector::new(),
+            performance: {
+                let mut collector = PerformanceCollector::new();
+                collector.managed_overlay = host_capabilities.perf_overlay;
+                collector.click_through = host_capabilities.is_bare_surface();
+                collector
+            },
             render_captures: RenderCaptureStore::new(),
             mcp_live_diagnostic_mode: None,
             host_primitive_count: 0,

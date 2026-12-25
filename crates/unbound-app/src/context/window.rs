@@ -3,7 +3,6 @@
 use crate::AppContext;
 use crate::AppEvent;
 use crate::AppEventSender;
-use crate::AppKey;
 use crate::CaptureRequest;
 use crate::DataDragRequest;
 use crate::DragProxyContent;
@@ -305,7 +304,6 @@ impl AppContext {
             perf_monitor_visible: false,
             pending_perf_corner: None,
             pending_perf_click_through: None,
-            pending_perf_hotkey: None,
             devtools_open: false,
             devtools_policy: unbound_devtools::DevToolsPolicy::Enabled,
             pending_devtools_policy: None,
@@ -1284,11 +1282,6 @@ impl AppContext {
     /// 设置窗口级托管性能监测器是否启用鼠标穿透。
     pub fn set_performance_monitor_click_through(&mut self, click_through: bool) {
         self.pending_perf_click_through = Some(click_through);
-    }
-
-    /// 覆写或禁用窗口级托管性能监测器热键（传 `None` 禁用默认 `F9` 绑定）。
-    pub fn set_performance_monitor_hotkey(&mut self, hotkey: Option<AppKey>) {
-        self.pending_perf_hotkey = Some(hotkey);
     }
 
     /// 设置窗口级 UI DevTools 启用策略（`Enabled` / `HotkeyOnly` / `Disabled`）。

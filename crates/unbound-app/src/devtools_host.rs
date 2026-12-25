@@ -175,19 +175,32 @@ impl<A: Application> AppRuntime<A> {
         self.devtools_policy
     }
 
-    /// 设置 UI DevTools 内置策略；切为 [`unbound_devtools::DevToolsPolicy::Disabled`] 时自动关闭面板。
+    /// 设置 UI DevTools 内置策略；受 `host_capabilities.devtools` 硬门控，切为 `Disabled` 时自动关闭面板、审查拦截锁与爆炸视图。
     pub fn set_devtools_policy(&mut self, policy: unbound_devtools::DevToolsPolicy) {
-        let changed = self.devtools_policy != policy;
-        self.devtools_policy = policy;
-        self.ctx.devtools_policy = policy;
-        if policy.is_disabled() && self.inspector.enabled() {
-            self.cleanup_devtools_on_close();
-            self.inspector.set_enabled(false);
-            self.ctx.devtools_open = false;
-            self.sync_devtools_perf_consumer();
-            self.sync_devtools_content_viewport();
-            self.force_rebuild = true;
-            self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+        let effective = if self.host_capabilities.devtools {
+            policy
+        } else {
+            unbound_devtools::DevToolsPolicy::Disabled
+        };
+        let changed = self.devtools_policy != effective;
+        self.devtools_policy = effective;
+        self.ctx.devtools_policy = effective;
+        if effective.is_disabled() {
+            if self.exploded_view.is_active() {
+                self.set_exploded_view_enabled(false);
+            }
+            if self.inspector.enabled() || self.inspector.devtools().inspect_intercept_mode {
+                self.cleanup_devtools_on_close();
+                self.inspector.set_enabled(false);
+                self.ctx.devtools_open = false;
+                self.sync_devtools_perf_consumer();
+                self.sync_devtools_content_viewport();
+                self.force_rebuild = true;
+                self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+            } else if changed {
+                self.force_rebuild = true;
+                self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+            }
         } else if changed {
             self.force_rebuild = true;
             self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
@@ -723,9 +736,9 @@ impl<A: Application> AppRuntime<A> {
         true
     }
 
-    /// 切换检查器 / UI DevTools 面板；返回新状态。若当前策略为 `Disabled`，保持关闭。
+    /// 切换检查器 / UI DevTools 面板；返回新状态。若当前能力关闭或策略为 `Disabled`，保持关闭。
     pub fn toggle_inspector(&mut self) -> bool {
-        if self.devtools_policy.is_disabled() {
+        if !self.host_capabilities.devtools || self.devtools_policy.is_disabled() {
             if self.inspector.enabled() {
                 self.cleanup_devtools_on_close();
                 self.inspector.set_enabled(false);
@@ -756,7 +769,7 @@ impl<A: Application> AppRuntime<A> {
 
     /// 切换 DevTools Pick Element 拾取模式；若 DevTools 未开启则先开启并进入拾取态。
     pub fn toggle_devtools_pick(&mut self) -> bool {
-        if self.devtools_policy.is_disabled() {
+        if !self.host_capabilities.devtools || self.devtools_policy.is_disabled() {
             return false;
         }
         let was_open = self.inspector.enabled();
@@ -787,11 +800,66 @@ impl<A: Application> AppRuntime<A> {
         self.inspector.devtools().pick_mode.is_active()
     }
 
+    /// 查询 DevTools 审查拦截锁模式是否处于激活态。
+    #[must_use]
+    pub fn is_inspect_intercept_active(&self) -> bool {
+        self.inspector.enabled() && self.inspector.devtools().inspect_intercept_mode
+    }
+
+    /// 显式开启或关闭 DevTools 审查拦截锁模式；开启时自动打开 DevTools 面板并进入持续审查态，
+    /// 关闭时立即释放拦截锁、关闭调试右键菜单并恢复 100% 宿主透传。
+    pub fn set_inspect_intercept_enabled(&mut self, enabled: bool) -> bool {
+        if enabled {
+            if !self.host_capabilities.devtools || self.devtools_policy.is_disabled() {
+                return false;
+            }
+            let was_open = self.inspector.enabled();
+            if !was_open {
+                self.inspector.set_enabled(true);
+                self.ctx.devtools_open = true;
+                self.sync_devtools_perf_consumer();
+                self.sync_devtools_content_viewport();
+                self.dirty |= DirtyFlags::LAYOUT;
+            }
+            let dt = self.inspector.devtools_mut();
+            dt.inspect_intercept_mode = true;
+            dt.pick_mode = unbound_devtools::DevToolsPickMode::Element;
+            dt.dock_menu_open = false;
+            dt.target_menu_open = false;
+            dt.panel_add_menu_open = false;
+            dt.close_context_menu();
+            self.sync_devtools_overlay_session();
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::PAINT;
+            true
+        } else {
+            let dt = self.inspector.devtools_mut();
+            let was_active = dt.inspect_intercept_mode;
+            dt.inspect_intercept_mode = false;
+            dt.pick_mode = unbound_devtools::DevToolsPickMode::Off;
+            dt.close_context_menu();
+            let _ = self.inspector.clear_pick();
+            let _ = self.inspector.set_hovered_pick_pixel(None);
+            self.sync_devtools_overlay_session();
+            if was_active {
+                self.force_rebuild = true;
+                self.dirty |= DirtyFlags::PAINT;
+            }
+            false
+        }
+    }
+
+    /// 切换 DevTools 审查拦截锁模式并返回切换后的激活状态。
+    pub fn toggle_inspect_intercept_mode(&mut self) -> bool {
+        let next = !self.is_inspect_intercept_active();
+        self.set_inspect_intercept_enabled(next)
+    }
+
     /// 开启 UI DevTools 并立即检查逻辑坐标 `pos` 处的页面元素（展开祖先链并锁定选中）。
     ///
     /// 若当前策略为 [`unbound_devtools::DevToolsPolicy::Disabled`]，返回 `None` 且不开启面板。
     pub fn inspect_at(&mut self, pos: Vec2) -> Option<u64> {
-        if self.devtools_policy.is_disabled() {
+        if !self.host_capabilities.devtools || self.devtools_policy.is_disabled() {
             return None;
         }
         let was_open = self.inspector.enabled();
@@ -1324,6 +1392,18 @@ impl<A: Application> AppRuntime<A> {
             unbound_devtools::DevToolsPickMode::Off => {}
         }
 
+        // 审查拦截锁激活期间：即便 pick_mode 被临时关闭，视口内鼠标移动仍严格由 DevTools 吸收，零穿透。
+        if self.is_inspect_intercept_active() {
+            self.ctx.hovered = None;
+            self.ctx.hovered_ancestors.clear();
+            self.ctx.cursor = CursorKind::Crosshair;
+            return Some(if any_hover_cleared {
+                self.mark_devtools_paint()
+            } else {
+                DirtyFlags::NONE
+            });
+        }
+
         if any_hover_cleared {
             self.force_rebuild = true;
         }
@@ -1469,6 +1549,9 @@ impl<A: Application> AppRuntime<A> {
                 dt.panel_add_menu_open = false;
                 dt.close_context_menu();
                 needs_layout = true;
+            }
+            unbound_devtools::DevToolsAction::ToggleInspectInterceptMode => {
+                let _ = self.toggle_inspect_intercept_mode();
             }
             unbound_devtools::DevToolsAction::FocusSearch(focused) => {
                 self.set_devtools_focus(
@@ -2253,6 +2336,13 @@ impl<A: Application> AppRuntime<A> {
             Some(unbound_devtools::DevToolsHitTarget::ToggleExplodedViewButton) => {
                 let _ = self.handle_devtools_action(
                     unbound_devtools::DevToolsAction::ToggleExplodedView,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::ToggleInspectInterceptButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::ToggleInspectInterceptMode,
                     viewport,
                 );
                 changed = true;
@@ -3898,6 +3988,63 @@ impl<A: Application> AppRuntime<A> {
             });
         }
 
+        // 审查拦截锁激活期间：视口内所有鼠标按下（左/右/中/侧键）严格由 DevTools 吸收，零穿透至宿主。
+        // 左键持续选中元素并保持拦截锁开启；右键弹出 DevTools 独立调试右键菜单；其余按键直接吞噬。
+        if self.is_inspect_intercept_active() {
+            let host_pos = self.to_host_pointer(pos);
+            self.ctx.pointer = host_pos;
+            let host_offset = self.last_host_offset;
+            let scroll_offsets = self.collect_scroll_offsets();
+            let geometry =
+                crate::inspector::NodeScreenGeometry::compute(&self.world, &scroll_offsets);
+            self.inspector.update(
+                &self.world,
+                self.router.regions(),
+                pos,
+                host_offset,
+                &geometry,
+            );
+            let picked = if self.exploded_view.is_active() {
+                self.pick_exploded_inspector_node(pos, true).map(|(k, _)| k)
+            } else {
+                self.inspector.pick_page_node_key(
+                    &self.world,
+                    self.router.regions(),
+                    pos,
+                    host_offset,
+                    &geometry,
+                )
+            };
+            match button {
+                PointerButton::Left => {
+                    if let Some(target_key) = picked {
+                        self.inspector.devtools_mut().active_panel =
+                            unbound_devtools::DevToolsPanel::Elements;
+                        self.inspector.select_node_and_expand(target_key, viewport);
+                    }
+                    // 审查拦截模式下保持拦截锁与 Element 拾取态持续开启，直至 Esc / 关开关 / 关面板。
+                    self.inspector.devtools_mut().inspect_intercept_mode = true;
+                    self.inspector.devtools_mut().pick_mode =
+                        unbound_devtools::DevToolsPickMode::Element;
+                    self.inspector.devtools_mut().close_context_menu();
+                    self.sync_devtools_overlay_session();
+                }
+                PointerButton::Right => {
+                    let has_capture = self.inspector.last_snapshot().is_some();
+                    self.inspector
+                        .devtools_mut()
+                        .open_viewport_inspect_context_menu(picked, pos, has_capture);
+                    self.sync_devtools_overlay_session();
+                }
+                _ => {
+                    self.inspector.devtools_mut().close_context_menu();
+                    self.sync_devtools_overlay_session();
+                }
+            }
+            self.inspector.set_pick_swallow_next_up(Some(button));
+            return Some(self.mark_devtools_paint());
+        }
+
         // 指针在页面区域且处于全局互斥 Pick 模式（Element / Pixel）：执行拾取、退出 Pick 并配对吞噬 `pointer_up`。
         match self.inspector.devtools().pick_mode {
             unbound_devtools::DevToolsPickMode::Element => {
@@ -4485,6 +4632,40 @@ impl<A: Application> AppRuntime<A> {
             ) => {
                 self.execute_vram_context_action(action, None, viewport);
             }
+            Some(unbound_devtools::DevToolsContextTarget::Viewport { node_key }) => match action {
+                unbound_devtools::DevToolsContextAction::InspectElement => {
+                    if let Some(target_key) = node_key {
+                        self.inspector.devtools_mut().active_panel =
+                            unbound_devtools::DevToolsPanel::Elements;
+                        self.inspector.select_node_and_expand(target_key, viewport);
+                    }
+                }
+                unbound_devtools::DevToolsContextAction::CopyNodeScreenshot => {
+                    self.trigger_devtools_node_screenshot(
+                        node_key,
+                        "No inspected node under cursor".to_owned(),
+                        viewport,
+                    );
+                }
+                unbound_devtools::DevToolsContextAction::LocateInFrame => {
+                    if let Some(target_key) = node_key {
+                        self.inspector.select_node_and_expand(target_key, viewport);
+                    }
+                    let _ = self.handle_devtools_action(
+                        unbound_devtools::DevToolsAction::SelectPanel(
+                            unbound_devtools::DevToolsPanel::Frame,
+                        ),
+                        viewport,
+                    );
+                }
+                unbound_devtools::DevToolsContextAction::ToggleExplodedView => {
+                    let _ = self.handle_devtools_action(
+                        unbound_devtools::DevToolsAction::ToggleExplodedView,
+                        viewport,
+                    );
+                }
+                _ => {}
+            },
             None => {}
         }
     }
@@ -4543,16 +4724,29 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.pointer = host_pos;
             return Some(DirtyFlags::NONE);
         }
+        if self.is_inspect_intercept_active() {
+            self.ctx.pointer = host_pos;
+            return Some(DirtyFlags::NONE);
+        }
         None
     }
 
     /// 处理 DevTools 面板内的滚轮滚动（树区与详情区独立滚动并严格消费，零穿透）。
     pub(super) fn handle_devtools_wheel(&mut self, pos: Vec2, delta: Vec2) -> Option<DirtyFlags> {
-        if !self.inspector.enabled() || !self.inspector.devtools().dock.is_docked() {
+        if !self.inspector.enabled() {
             return None;
         }
-        let layout = self.devtools_layout();
-        self.apply_devtools_wheel_with_layout(pos, delta, layout)
+        if self.inspector.devtools().dock.is_docked() {
+            let layout = self.devtools_layout();
+            if let Some(flags) = self.apply_devtools_wheel_with_layout(pos, delta, layout) {
+                return Some(flags);
+            }
+        }
+        // 审查拦截锁激活期间，视口内滚轮事件严格由 DevTools 吸收，零穿透至宿主。
+        if self.is_inspect_intercept_active() {
+            return Some(DirtyFlags::NONE);
+        }
+        None
     }
 
     /// 基于指定面板布局与缓存 `scroll_areas` 执行统一 6 区滚轮滚动（停靠与独立窗口复用）。
@@ -5193,6 +5387,9 @@ impl<A: Application> AppRuntime<A> {
             }
             unbound_devtools::DevToolsHitTarget::CloseButton => strings.close.to_owned(),
             unbound_devtools::DevToolsHitTarget::PickButton => strings.pick.to_owned(),
+            unbound_devtools::DevToolsHitTarget::ToggleInspectInterceptButton => {
+                strings.tooltip_inspect_intercept.to_owned()
+            }
             _ => "DevTools Control".to_owned(),
         }
     }

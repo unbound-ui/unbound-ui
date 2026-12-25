@@ -12,7 +12,6 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use crate::AppKey;
 use crate::telemetry::DEFAULT_RAM_SAMPLE_INTERVAL_MS;
 use unbound_abi::Edges;
 use unbound_devtools::FocusPayload;
@@ -463,8 +462,6 @@ pub struct PerformanceCollector {
     baselines: HashMap<String, PerformanceBaselineSample>,
     /// 窗口级浮层状态（显隐、Compact/Standard 形态、停靠角、当前曲线指标）。
     pub monitor_state: PerformanceMonitorState,
-    /// 托管浮层快捷键（默认 `F9`；设为 `None` 可禁用默认热键）。
-    pub managed_hotkey: Option<AppKey>,
     /// 托管浮层是否启用鼠标穿透。
     pub click_through: bool,
     /// 是否由运行时自动挂载窗口级浮层（默认 `true`）。
@@ -515,7 +512,6 @@ impl PerformanceCollector {
             latest_vram_ledger: VramLedgerSnapshot::default(),
             baselines: HashMap::new(),
             monitor_state: PerformanceMonitorState::default(),
-            managed_hotkey: Some(AppKey::F(9)),
             click_through: false,
             managed_overlay: true,
             drag_offset: Vec2::ZERO,
@@ -810,23 +806,9 @@ impl PerformanceCollector {
         self.monitor_state.metric = metric;
     }
 
-    /// 覆写或禁用默认托管热键（传 `None` 禁用）。
-    pub fn set_hotkey(&mut self, hotkey: Option<AppKey>) {
-        self.managed_hotkey = hotkey;
-    }
-
-    /// 响应统一命令 `PERF_MONITOR_TOGGLE`：若未禁用托管热键则切换浮层显隐与 `F9_HUD` 消费者位，并返回 `true`。
+    /// 响应统一命令 `PERF_MONITOR_TOGGLE`：若托管浮层已启用则切换浮层显隐与 `F9_HUD` 消费者位，并返回 `true`。
     pub fn toggle_overlay_if_enabled(&mut self) -> bool {
-        if self.managed_hotkey.is_some() {
-            let _ = self.toggle_visible();
-            return true;
-        }
-        false
-    }
-
-    /// 处理按键事件：命中托管热键时切换 F9 浮层显隐与 `F9_HUD` 消费者位，并返回 `true`。
-    pub fn handle_key(&mut self, key: &AppKey) -> bool {
-        if self.managed_hotkey.as_ref() == Some(key) {
+        if self.managed_overlay {
             let _ = self.toggle_visible();
             return true;
         }
@@ -1270,18 +1252,15 @@ mod tests {
     }
 
     #[test]
-    fn hotkey_and_custom_metrics_work() {
+    fn toggle_overlay_and_custom_metrics_work() {
         let mut collector = PerformanceCollector::new();
         assert!(!collector.is_active());
-        // F12 已独占分配给 UI DevTools，不应触发 PerformanceMonitor。
-        assert!(!collector.handle_key(&AppKey::F(12)));
-        assert!(!collector.is_active());
-        assert!(collector.handle_key(&AppKey::F(9)));
+        assert!(collector.toggle_overlay_if_enabled());
         assert!(collector.is_active());
         assert!(collector.is_overlay_visible());
 
-        collector.set_hotkey(None);
-        assert!(!collector.handle_key(&AppKey::F(9)));
+        collector.managed_overlay = false;
+        assert!(!collector.toggle_overlay_if_enabled());
 
         collector.set_custom_metric("DecodeQ", "3", None);
         assert_eq!(collector.snapshot().custom_metrics.len(), 1);
