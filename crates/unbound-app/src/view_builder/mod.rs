@@ -401,6 +401,8 @@ pub struct ExternalTextureDesc {
     pub fit: unbound_widgets::ObjectFit,
     /// Optional explicit normalized sampling UV rectangle in `[0, 1]`.
     pub sample_uv: Option<Rect>,
+    /// 当 `sample_uv` 超出 `[0, 1]` 时是否保留原始 UV 并开启 GPU 透明边界采样（默认 `false`）。
+    pub transparent_border_uv: bool,
     /// Optional local crop rectangle in source texture pixel coordinates.
     pub crop_rect: Option<Rect>,
     /// Clockwise 2D rotation angle in radians around the image center.
@@ -460,6 +462,7 @@ impl ExternalTextureDesc {
             size,
             fit,
             sample_uv: None,
+            transparent_border_uv: false,
             crop_rect: None,
             rotation: 0.0,
             flip_x: false,
@@ -499,6 +502,13 @@ impl ExternalTextureDesc {
     #[must_use]
     pub const fn with_sample_uv(mut self, uv: Rect) -> Self {
         self.sample_uv = Some(uv);
+        self
+    }
+
+    /// 设置 `sample_uv` 越界时是否启用 GPU 透明边界采样（避免 `zoom < 1.0` 边缘涂抹）。
+    #[must_use]
+    pub const fn with_transparent_border_uv(mut self, enabled: bool) -> Self {
+        self.transparent_border_uv = enabled;
         self
     }
 

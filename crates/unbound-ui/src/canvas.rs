@@ -857,7 +857,15 @@ impl<'a> UiCanvas<'a> {
             return;
         }
         let z = self.alloc_depth();
-        let cmp_idx = self.push_compare_diff_params(params.to_gpu_params(secondary_slot));
+        let mut resolved_params = *params;
+        if resolved_params.mode == unbound_gpu::CompareMode::Wipe
+            && resolved_params.screen_space_wipe
+            && resolved_params.wipe_clip_rect.is_none()
+        {
+            resolved_params.wipe_clip_rect =
+                Some([rect.origin.x, rect.origin.y, rect.size.x, rect.size.y]);
+        }
+        let cmp_idx = self.push_compare_diff_params(resolved_params.to_gpu_params(secondary_slot));
         let payload_idx = self.payloads.len() as u32;
         self.payloads.push(
             GpuPayload::image_with_channel([0.0, 0.0], [1.0, 1.0], ImageChannelMask::Rgba, true)
@@ -885,6 +893,38 @@ impl<'a> UiCanvas<'a> {
         self.apply_corner_to_prim(&mut prim);
         self.apply_opaque_surface_flag(&mut prim);
         self.primitives.push(prim);
+    }
+
+    /// 在 Paint-only 路径绘制子视口卷帘分隔线与手柄，不触发布局重排（零 Taffy reflow）。
+    pub fn wipe_overlay(
+        &mut self,
+        node: u64,
+        spec: &unbound_widgets::WipeOverlaySpec,
+        state: ControlState,
+    ) -> unbound_widgets::SolvedWipeOverlay {
+        let mut local_spec = *spec;
+        if local_spec.z == 0 {
+            local_spec.z = self.alloc_depth();
+        }
+        local_spec.hovered |= matches!(
+            state.phase,
+            unbound_widgets::PointerPhase::Hovered | unbound_widgets::PointerPhase::Pressed
+        );
+        local_spec.dragging |= matches!(state.phase, unbound_widgets::PointerPhase::Pressed);
+        let solved = local_spec.solve();
+        let out = unbound_widgets::paint_wipe_overlay(node, &local_spec);
+        let clip_idx = self.current_clip();
+        let payload_base = self.payloads.len() as u32;
+        self.payloads.extend(out.payloads);
+        for mut prim in out.primitives {
+            prim.clip_idx = clip_idx;
+            if prim.extra_payload_idx != u32::MAX {
+                prim.extra_payload_idx = payload_base.saturating_add(prim.extra_payload_idx);
+            }
+            self.apply_opaque_surface_flag(&mut prim);
+            self.primitives.push(prim);
+        }
+        solved
     }
 
     /// 在指定逻辑矩形内挂载一个领域无关的外部 GPU 视口容器。

@@ -747,6 +747,8 @@ pub const IMAGE_FLAG_EXTENDED_INSPECTOR: u32 = 1 << 15;
 /// 与 [`IMAGE_FLAG_EXTENDED_INSPECTOR`]（第 15 位）、[`IMAGE_FLAG_SUBRECT_TILE`]（第 14 位）
 /// 及 [`IMAGE_FLAG_INSPECTOR_PARAMS`]（第 12 位）按位完全正交，可任意顺序组合共存。
 pub const IMAGE_FLAG_COMPARE_DIFF: u32 = 1 << 16;
+/// 图像越界 UV 透明边界守卫标志（`uv` 落在 `[0.0, 1.0]` 之外时返回全透明 `[0, 0, 0, 0]`，杜绝 `zoom < 1.0` 边缘涂抹）。
+pub const IMAGE_FLAG_TRANSPARENT_BORDER: u32 = 1 << 17;
 
 /// 扩展检视器色调映射算子枚举常量：直接线性截断 `[0, 1]`。
 pub const INSPECTOR_TONEMAP_LINEAR: u32 = 0;
@@ -896,6 +898,8 @@ pub const COMPARE_FLAG_SECOND_LINEAR_SOURCE: u32 = 1 << 5;
 pub const COMPARE_FLAG_PRIMARY_LINEAR_SOURCE: u32 = 1 << 6;
 /// [`GpuCompareDiffParams::flags`] 第 7 位：卷帘模式在屏幕/视口空间裁切（默认 0 为图元局部 UV 空间）。
 pub const COMPARE_FLAG_SCREEN_SPACE_WIPE: u32 = 1 << 7;
+/// 卷帘子视口局部裁剪矩形模式：`threshold` 与 `checker_size` 复用为卷帘轴向逻辑起点与跨度（与 64B ABI 零膨胀兼容）。
+pub const COMPARE_FLAG_WIPE_CLIP_RECT: u32 = 1 << 8;
 
 /// 64 字节 GPU 双纹理视觉对比差值参数块（经 `PushConstants::scratch_bda4` 物理设备地址按索引读取）。
 ///
@@ -1608,6 +1612,25 @@ impl GpuPayload {
         } else {
             None
         }
+    }
+
+    /// 设置或清除图像越界透明边界守卫标志（第 17 位，[`IMAGE_FLAG_TRANSPARENT_BORDER`]）。
+    #[inline]
+    #[must_use]
+    pub const fn with_image_transparent_border(mut self, enable: bool) -> Self {
+        if enable {
+            self.flags |= IMAGE_FLAG_TRANSPARENT_BORDER;
+        } else {
+            self.flags &= !IMAGE_FLAG_TRANSPARENT_BORDER;
+        }
+        self
+    }
+
+    /// 判断图像载荷是否启用了越界透明边界守卫标志（第 17 位）。
+    #[inline]
+    #[must_use]
+    pub const fn image_transparent_border(&self) -> bool {
+        (self.flags & IMAGE_FLAG_TRANSPARENT_BORDER) != 0
     }
 
     /// 构造程序化 SDF 网格载荷（次网格与主网格两级间距、线宽及颜色打包在同一 48B 载荷中）。

@@ -685,11 +685,12 @@ pub use unbound_gpu::device::{
     CompressedTextureBackend, CompressedTextureCapabilities, GpuVramTelemetry,
 };
 pub use unbound_gpu::{
-    CompareColorMap, CompareDiffOp, CompareDiffParams, CompareMode, ExternalTextureAddressMode,
-    ExternalTextureFilter, ExternalTextureFormat, GpuCompareDiffParams, HdrAlphaMode,
-    HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode, HdrToneMapOp,
-    IMAGE_FLAG_COMPARE_DIFF, ManagedExternalTextureDesc, TextureAddressMode,
-    evaluate_compare_texels,
+    COMPARE_FLAG_WIPE_CLIP_RECT, CompareColorMap, CompareDiffOp, CompareDiffParams, CompareMode,
+    ExternalTextureAddressMode, ExternalTextureFilter, ExternalTextureFormat, GpuCompareDiffParams,
+    HdrAlphaMode, HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode,
+    HdrToneMapOp, IMAGE_FLAG_COMPARE_DIFF, IMAGE_FLAG_TRANSPARENT_BORDER,
+    ManagedExternalTextureDesc, TextureAddressMode, evaluate_compare_texels,
+    evaluate_compare_texels_in_viewport, evaluate_compare_texels_in_viewport_scaled,
 };
 pub use unbound_input::commands::builtin_contexts;
 pub use unbound_input::{

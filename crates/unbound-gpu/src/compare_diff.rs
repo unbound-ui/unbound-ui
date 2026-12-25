@@ -14,8 +14,8 @@ use crate::data::{
     COMPARE_FLAG_COLORBLIND_SAFE, COMPARE_FLAG_LINEAR_DIFF_SPACE,
     COMPARE_FLAG_PRIMARY_LINEAR_SOURCE, COMPARE_FLAG_SCREEN_SPACE_WIPE,
     COMPARE_FLAG_SECOND_LINEAR_SOURCE, COMPARE_FLAG_SWAP_DIRECTION, COMPARE_FLAG_VERTICAL_WIPE,
-    COMPARE_MODE_BLEND, COMPARE_MODE_BLINK, COMPARE_MODE_CHECKERBOARD, COMPARE_MODE_DIFF,
-    COMPARE_MODE_WIPE, GpuCompareDiffParams,
+    COMPARE_FLAG_WIPE_CLIP_RECT, COMPARE_MODE_BLEND, COMPARE_MODE_BLINK, COMPARE_MODE_CHECKERBOARD,
+    COMPARE_MODE_DIFF, COMPARE_MODE_WIPE, GpuCompareDiffParams,
 };
 use crate::inspector::HdrChannelMode;
 
@@ -148,6 +148,11 @@ pub struct CompareDiffParams {
     pub vertical_wipe: bool,
     /// 卷帘模式是否在屏幕/视口空间裁切（`false` = 图元局部 UV 空间，`true` = `gl_FragCoord.xy / viewport_size`）。
     pub screen_space_wipe: bool,
+    /// 可选子视口/舞台局部逻辑裁剪矩形 `[x, y, width, height]`（仅在 `CompareMode::Wipe` 生效）。
+    ///
+    /// 指定后，GPU 着色器会将 `gl_FragCoord.xy / pc.dpi_scale` 投影到该局部矩形内归一化，
+    /// 彻底修复多窗格或带侧边栏布局下按整窗 `pc.viewport_size` 归一化导致的卷帘偏移。
+    pub wipe_clip_rect: Option<[f32; 4]>,
     /// 主纹理采样值是否已为线性浮点空间（跨态混合采样时指导空间归一化）。
     pub primary_linear_source: bool,
     /// 副纹理采样值是否已为线性浮点空间（跨态混合采样时指导空间归一化）。
@@ -174,6 +179,7 @@ impl Default for CompareDiffParams {
             alpha_checkerboard: true,
             vertical_wipe: false,
             screen_space_wipe: false,
+            wipe_clip_rect: None,
             primary_linear_source: false,
             second_linear_source: false,
         }
@@ -203,6 +209,61 @@ impl CompareDiffParams {
             self.align_offset_uv,
             local_uv,
         )
+    }
+
+    /// 绑定子视口/舞台局部逻辑裁剪矩形 `[x, y, width, height]`，并同步启用屏幕空间卷帘。
+    #[inline]
+    #[must_use]
+    pub const fn with_wipe_clip_rect(mut self, clip_rect: [f32; 4]) -> Self {
+        self.wipe_clip_rect = Some(clip_rect);
+        self.screen_space_wipe = true;
+        self
+    }
+
+    /// 求解与片元着色器 `compute_compare_wipe_coord` 严格一致的卷帘归一化坐标 `[0.0, 1.0]`。
+    #[inline]
+    #[must_use]
+    pub fn compute_wipe_coord(
+        &self,
+        local_uv: [f32; 2],
+        frag_xy: [f32; 2],
+        viewport_size: Option<[f32; 2]>,
+        dpi_scale: f32,
+    ) -> f32 {
+        if let Some([rx, ry, rw, rh]) = self.wipe_clip_rect {
+            let extent = if self.vertical_wipe { rh } else { rw };
+            let origin = if self.vertical_wipe { ry } else { rx };
+            if origin.is_finite() && extent.is_finite() && extent > 1.0e-4 {
+                let dpi = if dpi_scale.is_finite() && dpi_scale > 1.0e-4 {
+                    dpi_scale
+                } else {
+                    1.0
+                };
+                let axis_pos = if self.vertical_wipe {
+                    frag_xy[1] / dpi
+                } else {
+                    frag_xy[0] / dpi
+                };
+                return ((axis_pos - origin) / extent).clamp(0.0, 1.0);
+            }
+        }
+        let wipe_uv = if self.screen_space_wipe {
+            if let Some(vp) = viewport_size {
+                [
+                    (frag_xy[0] / vp[0].max(1.0)).clamp(0.0, 1.0),
+                    (frag_xy[1] / vp[1].max(1.0)).clamp(0.0, 1.0),
+                ]
+            } else {
+                local_uv
+            }
+        } else {
+            local_uv
+        };
+        if self.vertical_wipe {
+            wipe_uv[1]
+        } else {
+            wipe_uv[0]
+        }
     }
 
     /// 将高层配置与副源 Bindless 纹理槽位打包为 64B [`GpuCompareDiffParams`]。
@@ -239,16 +300,30 @@ impl CompareDiffParams {
         } else {
             0.5
         };
-        let threshold = if self.threshold.is_finite() && self.threshold > 0.0 {
+        let mut threshold = if self.threshold.is_finite() && self.threshold > 0.0 {
             self.threshold
         } else {
             0.0
         };
-        let checker_size = if self.checker_size.is_finite() && self.checker_size >= 1.0 {
+        let mut checker_size = if self.checker_size.is_finite() && self.checker_size >= 1.0 {
             self.checker_size
         } else {
             1.0
         };
+
+        // 在 COMPARE_MODE_WIPE 下，`threshold` 与 `checker_size` 均闲置，
+        // 复用为子视口卷帘轴向逻辑起点与跨度，严格维持 64B ABI 零膨胀。
+        if self.mode == CompareMode::Wipe
+            && let Some([rx, ry, rw, rh]) = self.wipe_clip_rect
+        {
+            let origin = if self.vertical_wipe { ry } else { rx };
+            let extent = if self.vertical_wipe { rh } else { rw };
+            if origin.is_finite() && extent.is_finite() && extent > 1.0e-4 {
+                flags |= COMPARE_FLAG_WIPE_CLIP_RECT;
+                threshold = origin;
+                checker_size = extent;
+            }
+        }
 
         GpuCompareDiffParams {
             second_texture_slot,
@@ -607,6 +682,31 @@ pub fn evaluate_compare_texels_in_viewport(
     viewport_size: Option<[f32; 2]>,
     params: &CompareDiffParams,
 ) -> [f32; 4] {
+    evaluate_compare_texels_in_viewport_scaled(
+        primary_rgba,
+        second_rgba,
+        local_uv,
+        frag_xy,
+        viewport_size,
+        1.0,
+        params,
+    )
+}
+
+/// 在指定视口尺寸与 `dpi_scale` 下执行与片元着色器数学等价的双纹理对比参考求值。
+///
+/// 支持 `params.wipe_clip_rect` 子视口局部逻辑坐标归一化，确保在高 DPI（如 1.5x / 2.0x）
+/// 与任意多窗格偏移下与 GPU `compute_compare_wipe_coord` 逐像素一致。
+#[must_use]
+pub fn evaluate_compare_texels_in_viewport_scaled(
+    primary_rgba: [f32; 4],
+    second_rgba: Option<[f32; 4]>,
+    local_uv: [f32; 2],
+    frag_xy: [f32; 2],
+    viewport_size: Option<[f32; 2]>,
+    dpi_scale: f32,
+    params: &CompareDiffParams,
+) -> [f32; 4] {
     let second_in_bounds = params.map_second_uv(local_uv).is_some();
     let raw_b = if second_in_bounds {
         second_rgba.unwrap_or([0.0; 4])
@@ -628,23 +728,7 @@ pub fn evaluate_compare_texels_in_viewport(
             } else {
                 0.5
             };
-            let wipe_uv = if params.screen_space_wipe {
-                if let Some(vp) = viewport_size {
-                    [
-                        (frag_xy[0] / vp[0].max(1.0)).clamp(0.0, 1.0),
-                        (frag_xy[1] / vp[1].max(1.0)).clamp(0.0, 1.0),
-                    ]
-                } else {
-                    local_uv
-                }
-            } else {
-                local_uv
-            };
-            let coord = if params.vertical_wipe {
-                wipe_uv[1]
-            } else {
-                wipe_uv[0]
-            };
+            let coord = params.compute_wipe_coord(local_uv, frag_xy, viewport_size, dpi_scale);
             let chosen = if coord < split { a } else { b };
             display_channel_isolated(chosen, params.linear_diff_space, params.channel_mode)
         }
@@ -778,6 +862,7 @@ mod tests {
             screen_space_wipe: true,
             primary_linear_source: true,
             second_linear_source: true,
+            wipe_clip_rect: None,
         };
         let gpu = params.to_gpu_params(77);
         assert_eq!(gpu.second_texture_slot, 77);
@@ -1239,9 +1324,13 @@ mod tests {
         let screen_wipe_checks = uber_common
             .matches("COMPARE_FLAG_SCREEN_SPACE_WIPE")
             .count();
-        assert_eq!(
-            screen_wipe_checks, 2,
-            "uber_common.slang must check COMPARE_FLAG_SCREEN_SPACE_WIPE in both evaluate_compare_diff and evaluate_compare_with_inspector"
+        assert!(
+            screen_wipe_checks >= 2,
+            "uber_common.slang must check COMPARE_FLAG_SCREEN_SPACE_WIPE in compare wipe helper and evaluation paths"
+        );
+        assert!(
+            uber_common.matches("compute_compare_wipe_coord(").count() >= 3,
+            "uber_common.slang must define and call compute_compare_wipe_coord in both evaluate_compare_diff and evaluate_compare_with_inspector"
         );
         assert!(
             uber_common.contains("float2 second_tile = rotate_ccw90"),
@@ -1272,5 +1361,62 @@ mod tests {
                 "public static const uint COMPARE_FLAG_SCREEN_SPACE_WIPE     = (1u << 7);"
             )
         );
+        assert!(
+            common.contains(
+                "public static const uint COMPARE_FLAG_WIPE_CLIP_RECT        = (1u << 8);"
+            )
+        );
+        assert!(
+            common.contains("public static const uint IMAGE_FLAG_TRANSPARENT_BORDER = (1u << 17);")
+        );
+        assert!(
+            uber_common.contains("compute_compare_wipe_coord"),
+            "uber_common.slang must route wipe coord through compute_compare_wipe_coord"
+        );
+        assert!(
+            uber_common.contains("need_primary = coord < split;"),
+            "uber_common.slang must prune opposite-side texture sampling in COMPARE_MODE_WIPE"
+        );
+    }
+
+    #[test]
+    fn sub_viewport_wipe_clip_rect_handles_offset_and_dpi_scale() {
+        // 1920x1080 窗口内，左侧边栏宽 300dp，右侧子视口为 [300, 60, 800, 600]，dpi_scale = 2.0。
+        let params = CompareDiffParams {
+            mode: CompareMode::Wipe,
+            split_or_alpha: 0.5,
+            ..Default::default()
+        }
+        .with_wipe_clip_rect([300.0, 60.0, 800.0, 600.0]);
+
+        let gpu = params.to_gpu_params(7);
+        assert_eq!(std::mem::size_of::<GpuCompareDiffParams>(), 64);
+        assert_ne!(gpu.flags & COMPARE_FLAG_WIPE_CLIP_RECT, 0);
+        assert!((gpu.threshold - 300.0).abs() < 1e-4);
+        assert!((gpu.checker_size - 800.0).abs() < 1e-4);
+
+        // 逻辑 x = 699.0（物理 x = 1398.0）< 700.0（中线）=> 主源 A。
+        let left = evaluate_compare_texels_in_viewport_scaled(
+            [1.0, 0.0, 0.0, 1.0],
+            Some([0.0, 0.0, 1.0, 1.0]),
+            [0.5, 0.5],
+            [1398.0, 600.0],
+            Some([3840.0, 2160.0]),
+            2.0,
+            &params,
+        );
+        assert!(left[0] > 0.9 && left[2] < 0.1);
+
+        // 逻辑 x = 701.0（物理 x = 1402.0）> 700.0（中线）=> 副源 B。
+        let right = evaluate_compare_texels_in_viewport_scaled(
+            [1.0, 0.0, 0.0, 1.0],
+            Some([0.0, 0.0, 1.0, 1.0]),
+            [0.5, 0.5],
+            [1402.0, 600.0],
+            Some([3840.0, 2160.0]),
+            2.0,
+            &params,
+        );
+        assert!(right[2] > 0.9 && right[0] < 0.1);
     }
 }

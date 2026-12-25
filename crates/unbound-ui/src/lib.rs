@@ -56,15 +56,17 @@ pub mod app {
         TransitionMode, ViewBuilder, ViewContext,
     };
     pub use unbound_app::{
-        CompareColorMap, CompareDiffBinding, CompareDiffOp, CompareDiffParams, CompareMode,
-        CompareSecondarySource, ContextMenuScreenshotPolicy, CustomLayoutEmitContext,
-        CustomViewportFrameEntry, ExternalTextureAddressMode, ExternalTextureFilter,
-        ExternalTextureFormat, ExternalTextureHandle, GpuCompareDiffParams, HdrAlphaMode,
-        HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode, HdrToneMapOp,
-        IMAGE_FLAG_COMPARE_DIFF, LaunchMode, LaunchOptions, ManagedExternalTextureDesc,
-        ModalAction, ModalSizePreset, MultiWindowCoordinator, StandardAlertDialog, StandardModal,
-        StandardModalSpec, StandardModalWithFooter, TextureAddressMode, ViewportId, WindowCommand,
+        COMPARE_FLAG_WIPE_CLIP_RECT, CompareColorMap, CompareDiffBinding, CompareDiffOp,
+        CompareDiffParams, CompareMode, CompareSecondarySource, ContextMenuScreenshotPolicy,
+        CustomLayoutEmitContext, CustomViewportFrameEntry, ExternalTextureAddressMode,
+        ExternalTextureFilter, ExternalTextureFormat, ExternalTextureHandle, GpuCompareDiffParams,
+        HdrAlphaMode, HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode,
+        HdrToneMapOp, IMAGE_FLAG_COMPARE_DIFF, IMAGE_FLAG_TRANSPARENT_BORDER, LaunchMode,
+        LaunchOptions, ManagedExternalTextureDesc, ModalAction, ModalSizePreset,
+        MultiWindowCoordinator, StandardAlertDialog, StandardModal, StandardModalSpec,
+        StandardModalWithFooter, TextureAddressMode, ViewportId, WindowCommand,
         WindowContentShieldState, WrappedTextDesc, evaluate_compare_texels,
+        evaluate_compare_texels_in_viewport, evaluate_compare_texels_in_viewport_scaled,
     };
     pub use unbound_app::{
         avoidance_session, console_capture, crash, date_time, external_drag_probe,
