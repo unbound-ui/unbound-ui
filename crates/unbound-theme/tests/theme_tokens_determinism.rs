@@ -113,7 +113,7 @@ fn theme_transition_roundtrip_converges_to_exact_target_lut() {
     let light_lut = ThemeLut::from_palette(set.palette(ThemeKind::Light));
     let dark_lut = ThemeLut::from_palette(set.palette(ThemeKind::Dark));
 
-    let policy = MotionPolicy::default();
+    let policy = MotionPolicy::normal();
     let mut transition = ThemeTransition::new(set.palette(ThemeKind::Light));
     assert_eq!(transition.lut().bytes(), light_lut.bytes());
 
