@@ -1614,8 +1614,14 @@ pub fn compute_fused_title_bar_layout_with_inline_slot(
         bar_rect.size.y,
     );
 
+    // 存在最左侧下拉入口时首标签已被右移，无需为外凹圆角保留 8px 留白，收紧至 4px。
+    let min_left_inset = if show_tab_list_button {
+        4.0
+    } else {
+        SHELL_CHROME_LEFT_INSET
+    };
     let left_pad = left_reserved_width
-        .max(SHELL_CHROME_LEFT_INSET)
+        .max(min_left_inset)
         .min((total_w - caption_w).max(0.0));
     let remaining_after_caption = (total_w - caption_w - left_pad).max(0.0);
     let min_drag = TITLE_BAR_MIN_DRAG_WIDTH.min(remaining_after_caption);
@@ -5362,22 +5368,38 @@ mod tests {
             138.0,
         );
         assert!(
-            (no_pill.tab_strip.bounds.origin.x - 8.0).abs() < 1e-4,
-            "fused layout must reserve at least TAB_SHELL_LEFT_INSET (8.0)"
+            (no_pill.tab_strip.bounds.origin.x - 4.0).abs() < 1e-4,
+            "fused layout with left tab list button must reserve 4.0px left inset"
         );
         let list_btn = no_pill
             .tab_strip
             .tab_list_button_rect
             .expect("left-end tab list button");
-        assert!((list_btn.origin.x - 8.0).abs() < 1e-4);
+        assert!((list_btn.origin.x - 4.0).abs() < 1e-4);
         assert!(
             (no_pill.tab_strip.tab_rects[0].origin.x
-                - (8.0 + WORKSPACE_TAB_LIST_BUTTON_WIDTH + WORKSPACE_STRIP_BUTTON_GAP))
+                - (4.0 + WORKSPACE_TAB_LIST_BUTTON_WIDTH + WORKSPACE_STRIP_BUTTON_GAP))
                 .abs()
                 < 1e-4
         );
         assert!((no_pill.tab_strip.tab_rects[0].origin.y - 10.0).abs() < 1e-4);
         assert!((no_pill.tab_strip.tab_rects[0].size.y - 38.0).abs() < 1e-4);
+
+        let no_dropdown = compute_fused_title_bar_layout(
+            bar,
+            &items,
+            0.0,
+            TabSizingSettings::default(),
+            true,
+            false,
+            false,
+            0.0,
+            138.0,
+        );
+        assert!(
+            (no_dropdown.tab_strip.bounds.origin.x - SHELL_CHROME_LEFT_INSET).abs() < 1e-4,
+            "fused layout without left tab list button must preserve SHELL_CHROME_LEFT_INSET (8.0)"
+        );
 
         let with_pill = compute_fused_title_bar_layout(
             bar,

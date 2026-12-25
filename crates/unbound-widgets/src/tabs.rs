@@ -1142,6 +1142,29 @@ impl TabsDesc {
         None
     }
 
+    /// 命中测试：判断 `pos` 是否落在任意非标签控件区域（左端下拉、滚动箭头、关闭、新建与前后置操作按钮）。
+    #[must_use]
+    pub fn hit_test_non_tab_control(&self, scroll: f32, pos: Vec2) -> bool {
+        self.tab_list_button_rect()
+            .is_some_and(|rect| rect.contains_point(pos))
+            || self
+                .scroll_left_button_rect()
+                .is_some_and(|rect| rect.contains_point(pos))
+            || self
+                .scroll_right_button_rect()
+                .is_some_and(|rect| rect.contains_point(pos))
+            || self.hit_test_close(scroll, pos).is_some()
+            || self.hit_test_add(scroll, pos)
+            || self.hit_test_add_dropdown(scroll, pos)
+            || self
+                .leading_action_rects()
+                .into_iter()
+                .chain(self.trailing_action_rects_scrolled(scroll))
+                .any(|(action, anchor)| {
+                    !matches!(action, TabStripAction::Separator) && anchor.contains_point(pos)
+                })
+    }
+
     /// 根据新旧标签索引自动推导水平标签页切换转场方向。
     ///
     /// 首次呈现返回 [`NavigationTransitionInfo::Entrance`]，同页返回 [`NavigationTransitionInfo::Suppress`]，
@@ -1361,8 +1384,8 @@ impl TabsDesc {
         }
         if !now_detached && (pos.x - session.press_pos.x).abs() > 4.0 && self.count() > 1 {
             let tab_w = self.effective_tab_width().max(1.0);
-            let rel_x =
-                (pos.x - (self.rect.origin.x + self.shell_left_inset()) + state.scroll_x).max(0.0);
+            let rel_x = (pos.x - (self.rect.origin.x + self.strip_left_offset()) + state.scroll_x)
+                .max(0.0);
             let target = (rel_x / tab_w).floor() as usize;
             let clamped = target.min(self.count() - 1);
             if clamped != session.current_index {
@@ -2791,13 +2814,10 @@ impl UiWidget for TabsDesc {
         desc.rect = rect;
         match event {
             WidgetInputEvent::PointerDown { pos, .. } => {
-                if desc.hit_test_close(state.scroll_x, *pos).is_some()
-                    || desc.hit_test_add(state.scroll_x, *pos)
-                    || desc.hit_test_add_dropdown(state.scroll_x, *pos)
-                {
+                if desc.hit_test_non_tab_control(state.scroll_x, *pos) {
                     return WidgetReduceOutcome::consumed();
                 }
-                let left_origin = rect.origin.x + desc.shell_left_inset();
+                let left_origin = rect.origin.x + desc.strip_left_offset();
                 let rel_x = pos.x - left_origin + state.scroll_x;
                 let tab_w = desc.effective_tab_width().max(1.0);
                 if rel_x >= 0.0 && pos.x <= left_origin + desc.strip_width() {
@@ -4889,5 +4909,118 @@ mod tests {
             out_hovered.primitives.len(),
             "tab strip action buttons must keep stable primitive count across hover/press/disabled states"
         );
+    }
+
+    #[test]
+    fn reduce_pointer_down_and_move_respect_left_dropdown_and_scroll_buttons() {
+        let desc = TabsDesc::new(
+            Rect::new(0.0, 0.0, 600.0, 48.0),
+            &["Alpha", "Beta", "Gamma"],
+        )
+        .with_style(TabViewStyle::ShellChrome)
+        .with_width_mode(TabWidthMode::adaptive_default())
+        .with_addable(true)
+        .with_show_tab_list_button(true);
+
+        let list_r = desc
+            .tab_list_button_rect()
+            .expect("tab_list_button_rect must exist");
+        let tab0_r = desc.tab_rect(0, 0.0);
+        let tab1_r = desc.tab_rect(1, 0.0);
+        let ctx = WidgetReduceCtx::new(77);
+
+        // 指针移入左侧下拉按钮区域不得误判 hover 到 tab 0。
+        assert_eq!(desc.hit_test_tab(0.0, list_r.center()), None);
+        assert!(desc.hit_test_non_tab_control(0.0, list_r.center()));
+
+        // 当前激活 tab 为 1 时，PointerDown 点击左侧下拉按钮不得改为 0，也不得发出 SelectIndex(0)。
+        let mut st = TabsState::new(1);
+        let outcome = desc.reduce(
+            &mut st,
+            desc.rect,
+            &WidgetInputEvent::PointerDown {
+                pos: list_r.center(),
+                button: unbound_input::PointerButton::Left,
+                click_count: 1,
+                shift: false,
+            },
+            &ctx,
+        );
+        assert!(outcome.is_consumed());
+        assert_eq!(outcome.intent, None);
+        assert_eq!(st.active_index(&desc), 1);
+
+        // 真实点击 tab 0 与 tab 1 时仍准确激活对应索引。
+        let sel0 = desc.reduce(
+            &mut st,
+            desc.rect,
+            &WidgetInputEvent::PointerDown {
+                pos: tab0_r.center(),
+                button: unbound_input::PointerButton::Left,
+                click_count: 1,
+                shift: false,
+            },
+            &ctx,
+        );
+        assert_eq!(sel0.intent, Some(WidgetIntent::SelectIndex(0)));
+        assert_eq!(st.active_index(&desc), 0);
+
+        let sel1 = desc.reduce(
+            &mut st,
+            desc.rect,
+            &WidgetInputEvent::PointerDown {
+                pos: tab1_r.center(),
+                button: unbound_input::PointerButton::Left,
+                click_count: 1,
+                shift: false,
+            },
+            &ctx,
+        );
+        assert_eq!(sel1.intent, Some(WidgetIntent::SelectIndex(1)));
+        assert_eq!(st.active_index(&desc), 1);
+
+        // 溢出态下点击左/右滚动箭头同样不得误激活 tab 0。
+        let titles: Vec<String> = (1..=12).map(|i| format!("Tab {i}")).collect();
+        let title_refs: Vec<&str> = titles.iter().map(String::as_str).collect();
+        let overflow_desc = TabsDesc::new(Rect::new(0.0, 0.0, 520.0, 48.0), &title_refs)
+            .with_style(TabViewStyle::ShellChrome)
+            .with_width_mode(TabWidthMode::adaptive_default())
+            .with_addable(true)
+            .with_show_tab_list_button(true)
+            .with_overflow_scroll_buttons(true);
+        let left_r = overflow_desc
+            .scroll_left_button_rect()
+            .expect("scroll_left_button_rect must exist");
+        let right_r = overflow_desc
+            .scroll_right_button_rect()
+            .expect("scroll_right_button_rect must exist");
+        let mut overflow_st = TabsState::new(2);
+        for pos in [left_r.center(), right_r.center()] {
+            let out = overflow_desc.reduce(
+                &mut overflow_st,
+                overflow_desc.rect,
+                &WidgetInputEvent::PointerDown {
+                    pos,
+                    button: unbound_input::PointerButton::Left,
+                    click_count: 1,
+                    shift: false,
+                },
+                &ctx,
+            );
+            assert!(out.is_consumed());
+            assert_eq!(out.intent, None);
+            assert_eq!(overflow_st.active_index(&overflow_desc), 2);
+        }
+
+        // handle_pointer_move 使用 strip_left_offset()：在 tab 0 内右移小幅距离不误重排至 tab 1。
+        let mut drag_st = TabsState::new(0);
+        let press_pos = Vec2::new(tab0_r.origin.x + 8.0, tab0_r.center().y);
+        assert!(matches!(
+            desc.handle_pointer_press(&mut drag_st, press_pos),
+            Some(TabViewEvent::Selected { index: 0, .. })
+        ));
+        let stay_pos = Vec2::new(tab0_r.max().x - 6.0, tab0_r.center().y);
+        assert_eq!(desc.handle_pointer_move(&mut drag_st, stay_pos, None), None);
+        assert_eq!(drag_st.active_index(&desc), 0);
     }
 }
