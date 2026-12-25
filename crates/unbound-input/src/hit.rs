@@ -206,7 +206,13 @@ impl ClipRect {
     /// 当 `point` 通过该裁剪测试时返回 `true`。
     #[must_use]
     pub fn contains(&self, point: Vec2) -> bool {
+        if !point.is_finite() || !self.rect.is_finite() || self.rect.is_empty() {
+            return false;
+        }
         if !self.rect.contains_point(point) {
+            return false;
+        }
+        if self.radii.iter().any(|r| !r.is_finite()) {
             return false;
         }
         if self.radii.iter().all(|r| *r <= 0.0) {
@@ -302,8 +308,11 @@ impl Shape {
 
     #[must_use]
     pub fn contains(&self, bounds: Rect, point: Vec2) -> bool {
+        if !point.is_finite() || !bounds.is_finite() {
+            return false;
+        }
         match self {
-            Self::Rect => bounds.contains_point(point),
+            Self::Rect => !bounds.is_empty() && bounds.contains_point(point),
             Self::Rounded { radii, corner_n } => {
                 superellipse_rect_sdf(bounds, *radii, *corner_n, point) <= 0.0
             }
@@ -313,7 +322,14 @@ impl Shape {
             } => point_in_obb(*local_rect, *transform, point),
             Self::Polygon(points) => point_in_polygon(points, point),
             Self::Bezier { quad, half_width } => {
-                bounds.inflate(*half_width).contains_point(point)
+                bounds.size.x >= 0.0
+                    && bounds.size.y >= 0.0
+                    && half_width.is_finite()
+                    && *half_width > 0.0
+                    && quad.p0.is_finite()
+                    && quad.p1.is_finite()
+                    && quad.p2.is_finite()
+                    && bounds.inflate(*half_width).contains_point(point)
                     && hit_quad(quad, point, *half_width)
             }
         }
@@ -555,13 +571,13 @@ impl HitRegion {
     /// 对单个点执行粗筛 + 精测。
     #[must_use]
     pub fn hit(&self, point: Vec2) -> bool {
-        if !self.receive_events {
+        if !self.receive_events || !point.is_finite() || !self.bounds.is_finite() {
             return false;
         }
-        if !self.bounds.contains_point(point) {
+        if !matches!(self.shape, Shape::Bezier { .. }) {
             // 贝塞尔曲线情形会在 `Shape` 内部按半线宽向外膨胀；
-            // 其余形状均可在此直接剔除。
-            if !matches!(self.shape, Shape::Bezier { .. }) {
+            // 其余形状的零宽高/空矩形或包围盒外点均可在此直接剔除。
+            if self.bounds.is_empty() || !self.bounds.contains_point(point) {
                 return false;
             }
         }
@@ -587,7 +603,13 @@ impl HitRegion {
 #[must_use]
 pub fn superellipse_rect_sdf(bounds: Rect, radii: [f32; 4], corner_n: f32, point: Vec2) -> f32 {
     let half = Vec2::new(bounds.size.x * 0.5, bounds.size.y * 0.5);
-    if half.x < 0.0 || half.y < 0.0 || !bounds.is_finite() || !point.is_finite() {
+    if half.x <= 0.0
+        || half.y <= 0.0
+        || !bounds.is_finite()
+        || !point.is_finite()
+        || !corner_n.is_finite()
+        || radii.iter().any(|r| !r.is_finite())
+    {
         return f32::INFINITY;
     }
     let local = point - bounds.center();
@@ -647,7 +669,7 @@ pub fn point_in_rotated_rect(local_rect: Rect, rotation: f32, point: Vec2) -> bo
 /// 奇偶规则点在多边形内判定。
 #[must_use]
 pub fn point_in_polygon(points: &[Vec2], point: Vec2) -> bool {
-    if points.len() < 3 {
+    if points.len() < 3 || !point.is_finite() {
         return false;
     }
     let mut inside = false;
@@ -655,6 +677,9 @@ pub fn point_in_polygon(points: &[Vec2], point: Vec2) -> bool {
     for i in 0..points.len() {
         let a = points[i];
         let b = points[j];
+        if !a.is_finite() || !b.is_finite() {
+            return false;
+        }
         // 向 +X 方向发射射线并统计交点数；半开区间比较可避免顶点被重复计数。
         //
         if (a.y > point.y) != (b.y > point.y) {
@@ -779,7 +804,11 @@ impl ResizeEdge {
 ///
 #[must_use]
 pub fn resize_edge(point: Vec2, size: Vec2, border: f32, corner: f32) -> Option<ResizeEdge> {
-    if size.x <= 0.0
+    if !point.is_finite()
+        || !size.is_finite()
+        || !border.is_finite()
+        || !corner.is_finite()
+        || size.x <= 0.0
         || size.y <= 0.0
         || point.x < 0.0
         || point.y < 0.0

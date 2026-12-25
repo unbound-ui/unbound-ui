@@ -7,3 +7,4 @@
 mod exploded_view_contract;
 mod obb_and_cursor_contract;
 mod shortcut_display_contract;
+mod w5_hit_testing_event_routing;
