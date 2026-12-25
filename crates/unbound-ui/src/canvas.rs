@@ -906,7 +906,13 @@ impl<'a> UiCanvas<'a> {
         if local_spec.z == 0 {
             local_spec.z = self.alloc_depth();
         }
-        let (out, solved) = unbound_widgets::paint_wipe_overlay(node, &local_spec, state);
+        local_spec.hovered |= matches!(
+            state.phase,
+            unbound_widgets::PointerPhase::Hovered | unbound_widgets::PointerPhase::Pressed
+        );
+        local_spec.dragging |= matches!(state.phase, unbound_widgets::PointerPhase::Pressed);
+        let solved = local_spec.solve();
+        let out = unbound_widgets::paint_wipe_overlay(node, &local_spec);
         let clip_idx = self.current_clip();
         let payload_base = self.payloads.len() as u32;
         self.payloads.extend(out.payloads);

@@ -14,13 +14,14 @@
 use serde::{Deserialize, Serialize};
 use unbound_gpu::HdrChannelMode;
 use unbound_gpu::data::{PrimType, SubElement};
-use unbound_input::{CursorKind, HitRegion, UI_LAYER};
+use unbound_input::{HitRegion, UI_LAYER};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_world::DirtyFlags;
 
-use crate::WidgetOutput;
 use crate::primitive::{instance, outlined_exempt};
+use crate::splitter_bar::splitter_cursor;
+use crate::{ScrollAxis, WidgetOutput};
 
 /// 视图组软上限窗格数（按容器尺寸与 `min_pane_size` 动态校验，支持 3×3 九宫格至 4×4）。
 pub const MAX_STAGE_PANES: usize = 16;
@@ -1706,12 +1707,12 @@ pub fn paint_wipe_overlay(node: u64, desc: &WipeOverlaySpec) -> WidgetOutput {
         ));
     }
 
-    // 4. 命中热区（光标按卷帘轴向切换左右/上下调整光标）。
-    let cursor = if desc.vertical_wipe {
-        CursorKind::ResizeNorthSouth
+    // 4. 命中热区（光标按卷帘轴向复用 SplitterBar 统一光标契约）。
+    let cursor = splitter_cursor(if desc.vertical_wipe {
+        ScrollAxis::Vertical
     } else {
-        CursorKind::ResizeEastWest
-    };
+        ScrollAxis::Horizontal
+    });
     out.hit = Some(
         HitRegion::new(
             node,
@@ -1727,6 +1728,8 @@ pub fn paint_wipe_overlay(node: u64, desc: &WipeOverlaySpec) -> WidgetOutput {
 
 #[cfg(test)]
 mod tests {
+    use unbound_input::CursorKind;
+
     use super::*;
 
     fn assert_non_overlapping_inside(solved: &SolvedStageLayout, bounds: Rect) {
