@@ -199,14 +199,16 @@ fn w5_disabled_invisible_and_zero_size_nodes_are_skipped() {
     // right on the probe coordinate.
     let zero_width = HitRegion::ui(3, 50, rect(40.0, 0.0, 0.0, 100.0));
     let zero_height = HitRegion::ui(4, 51, rect(0.0, 40.0, 100.0, 0.0));
-    let zero_area_rounded = HitRegion::ui(5, 52, rect(40.0, 40.0, 0.0, 0.0))
-        .with_shape(Shape::rounded([8.0; 4]));
+    let zero_area_rounded =
+        HitRegion::ui(5, 52, rect(40.0, 40.0, 0.0, 0.0)).with_shape(Shape::rounded([8.0; 4]));
     let negative_size = HitRegion::ui(6, 53, rect(40.0, 40.0, -20.0, -20.0));
     let zero_obb = HitRegion::ui(7, 54, rect(40.0, 40.0, 0.0, 10.0))
         .with_obb(rect(40.0, 40.0, 0.0, 10.0), Affine2::IDENTITY);
-    let degenerate_poly = HitRegion::ui(8, 55, rect(0.0, 0.0, 100.0, 100.0)).with_shape(
-        Shape::Polygon(vec![Vec2::new(40.0, 40.0), Vec2::new(60.0, 60.0)]),
-    );
+    let degenerate_poly =
+        HitRegion::ui(8, 55, rect(0.0, 0.0, 100.0, 100.0)).with_shape(Shape::Polygon(vec![
+            Vec2::new(40.0, 40.0),
+            Vec2::new(60.0, 60.0),
+        ]));
 
     let regions = vec![
         active_base,
@@ -594,10 +596,16 @@ fn run_extreme_and_routing_scenario() -> DeterminismTrace {
     // cleanly with finite fallback position and never leave the button stuck.
     let down = router.pointer_down(Vec2::new(40.0, 40.0), 1.0);
     trace.events.push(down.into_iter().collect());
-    assert_eq!(router.pointer_move(Vec2::new(f32::NAN, f32::INFINITY)), None);
+    assert_eq!(
+        router.pointer_move(Vec2::new(f32::NAN, f32::INFINITY)),
+        None
+    );
     router.refresh_at(Vec2::new(f32::NEG_INFINITY, f32::NAN));
     router.set_last_position(Vec2::new(f32::NAN, 0.0));
-    let bad_wheel = router.wheel(Vec2::new(f32::NAN, f32::INFINITY), Vec2::new(f32::NAN, 10.0));
+    let bad_wheel = router.wheel(
+        Vec2::new(f32::NAN, f32::INFINITY),
+        Vec2::new(f32::NAN, 10.0),
+    );
     assert!(bad_wheel.is_empty());
     assert_eq!(router.last_wheel(), Vec2::ZERO);
     trace.last_wheels.push(router.last_wheel());
@@ -605,15 +613,13 @@ fn run_extreme_and_routing_scenario() -> DeterminismTrace {
     let up_events = router.pointer_up(Vec2::new(f32::NAN, f32::INFINITY), 1.1);
     assert!(!up_events.is_empty());
     assert!(
-        up_events
-            .iter()
-            .all(|e| match e {
-                PointerEvent::Up { position, .. }
-                | PointerEvent::DragEnd { position, .. }
-                | PointerEvent::Click { position, .. }
-                | PointerEvent::DoubleClick { position, .. } => position.is_finite(),
-                _ => true,
-            }),
+        up_events.iter().all(|e| match e {
+            PointerEvent::Up { position, .. }
+            | PointerEvent::DragEnd { position, .. }
+            | PointerEvent::Click { position, .. }
+            | PointerEvent::DoubleClick { position, .. } => position.is_finite(),
+            _ => true,
+        }),
         "sanitized release events must carry finite coordinates"
     );
     assert_eq!(router.pointer().capture(), None);
@@ -663,7 +669,12 @@ fn w5_extreme_coordinates_zero_panic_sanitization_and_double_run_determinism() {
         f32::INFINITY
     );
     assert_eq!(
-        resize_edge(Vec2::new(1.0, 1.0), Vec2::new(f32::INFINITY, 600.0), 6.0, 12.0),
+        resize_edge(
+            Vec2::new(1.0, 1.0),
+            Vec2::new(f32::INFINITY, 600.0),
+            6.0,
+            12.0
+        ),
         None
     );
     assert_eq!(
@@ -688,7 +699,11 @@ fn w5_extreme_coordinates_zero_panic_sanitization_and_double_run_determinism() {
         Some(PointerEvent::Down { position, .. }) if position.is_finite()
     ));
     assert_eq!(ps.on_move(Vec2::new(f32::NEG_INFINITY, 1.0)), None);
-    let up = ps.on_up(Vec2::new(f32::INFINITY, f32::NAN), PointerButton::Left, f64::INFINITY);
+    let up = ps.on_up(
+        Vec2::new(f32::INFINITY, f32::NAN),
+        PointerButton::Left,
+        f64::INFINITY,
+    );
     assert!(matches!(
         up.first(),
         Some(PointerEvent::Up { position, .. }) if position.is_finite()
