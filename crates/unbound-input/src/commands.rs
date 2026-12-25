@@ -1138,6 +1138,80 @@ impl ShortcutContextStack {
         }
     }
 
+    /// 仅当目标可用且可见时压入一层上下文；禁用或不可见目标直接过滤跳过。
+    pub fn push_if_interactive(
+        &mut self,
+        context: impl Into<String>,
+        target_node: Option<u64>,
+        enabled: bool,
+        visible: bool,
+    ) -> bool {
+        if !enabled || !visible {
+            return false;
+        }
+        self.push(context, target_node);
+        true
+    }
+
+    /// 过滤掉指向禁用/不可见节点的上下文帧，保持剩余帧严格的由外到内确定性顺序。
+    ///
+    /// `target_node` 为 `None` 的纯语义容器帧默认保留。
+    #[must_use]
+    pub fn filtered_by_target<F>(&self, is_interactive: F) -> Self
+    where
+        F: Fn(u64) -> bool,
+    {
+        let frames = self
+            .frames
+            .iter()
+            .filter(|f| f.target_node.is_none_or(&is_interactive))
+            .cloned()
+            .collect();
+        Self { frames }
+    }
+
+    /// 仅当指针命中目标可用且可见时附加指针目标上下文；否则返回原上下文栈副本。
+    #[must_use]
+    pub fn with_pointer_target_if(
+        &self,
+        pointer_target: Option<&PointerTargetContext>,
+        enabled: bool,
+        visible: bool,
+    ) -> Self {
+        if enabled && visible {
+            self.with_pointer_target(pointer_target)
+        } else {
+            self.clone()
+        }
+    }
+
+    /// 按交互性过滤回调由内向外解析目标组件实例 ID，自动跳过禁用或不可见目标。
+    #[must_use]
+    pub fn resolve_target_for_context_filtered<F>(
+        &self,
+        matched_ctx: Option<&str>,
+        is_interactive: F,
+    ) -> Option<u64>
+    where
+        F: Fn(u64) -> bool,
+    {
+        match matched_ctx {
+            Some(ctx) => self
+                .frames
+                .iter()
+                .rev()
+                .filter(|f| f.context == ctx)
+                .filter_map(|f| f.target_node)
+                .find(|&node| is_interactive(node)),
+            None => self
+                .frames
+                .iter()
+                .rev()
+                .filter_map(|f| f.target_node)
+                .find(|&node| is_interactive(node)),
+        }
+    }
+
     /// 结合可选指针命中目标上下文解析命令目标组件实例 ID（命中指针目标上下文或全局匹配时优先返回指针目标）。
     #[must_use]
     pub fn resolve_target_with_pointer(
@@ -1200,8 +1274,9 @@ pub fn detect_conflicts(
     if candidate_seq.is_empty() {
         return conflicts;
     }
+    let norm_candidate = candidate_seq.normalized();
 
-    if let Err(err) = check_reserved_focus_key(candidate_seq, None) {
+    if let Err(err) = check_reserved_focus_key(&norm_candidate, None) {
         conflicts.push(ShortcutConflict {
             other_command_id: CommandId::new("focus.reserved_key"),
             other_title: "Focus Navigation".to_owned(),
@@ -1221,7 +1296,8 @@ pub fn detect_conflicts(
             continue;
         }
 
-        if candidate_seq == other_seq {
+        let norm_other = other_seq.normalized();
+        if norm_candidate == norm_other {
             if candidate_phase.conflicts_mutually_with(other.phase) {
                 conflicts.push(ShortcutConflict {
                     other_command_id: other.command_id.clone(),
@@ -1244,8 +1320,8 @@ pub fn detect_conflicts(
                     ),
                 });
             }
-        } else if is_strict_prefix(candidate_seq, other_seq)
-            || is_strict_prefix(other_seq, candidate_seq)
+        } else if is_strict_prefix(&norm_candidate, &norm_other)
+            || is_strict_prefix(&norm_other, &norm_candidate)
         {
             conflicts.push(ShortcutConflict {
                 other_command_id: other.command_id.clone(),
