@@ -664,8 +664,12 @@ impl Application for GalleryApp {
                 self.state.set_locale(parsed);
                 ctx.set_locale_enum(parsed);
             }
-            // 云母纹理已生成：下一帧 `view` 会把它提交给资产中心并绘制。
+            // 云母纹理已生成：仅当确有新纹理图像就绪时触发重建；
+            // 无壁纸环境下后台失败落盘（None）时消费空结果并返回 NONE，避免空转触发全量重建。
             AppEvent::Custom { id, .. } if unbound_app::is_mica_ready_event(id) => {
+                if !self.mica.has_ready_image_or_settle_empty() {
+                    return EventOutcome::new(DirtyFlags::NONE);
+                }
                 self.state.bump();
             }
             // 最近背景图片异步缩略图就绪：触发下一帧重绘以提交并绘制新缩略图或失效占位态。
@@ -674,9 +678,12 @@ impl Application for GalleryApp {
             {
                 self.state.bump();
             }
-            // 安装产物后台探测或批量变更完成：同步状态并触发重绘。
+            // 安装产物后台探测或批量变更完成：同步状态；仅在设置页激活且视图状态变化时触发重排。
             AppEvent::Custom { id, .. } if id == INSTALL_ARTIFACTS_WAKE_EVENT_ID => {
-                let _ = self.sync_install_artifacts_to_settings();
+                let changed = self.sync_install_artifacts_to_settings();
+                if !changed || self.state.active_page != PageId::Settings {
+                    return EventOutcome::new(DirtyFlags::NONE);
+                }
             }
             AppEvent::Timer { token } => {
                 let _ = self.handle_tooltip_timer(token);

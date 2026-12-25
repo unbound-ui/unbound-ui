@@ -289,6 +289,17 @@ impl MicaBackdrop {
         self.visible
     }
 
+    /// 后台生成器是否已有成功产出的新云母图像等待提交；若后台因无壁纸失败落盘则消费空结果并返回 `false`。
+    pub fn has_ready_image_or_settle_empty(&mut self) -> bool {
+        if self.generator.has_ready_image() {
+            return true;
+        }
+        if self.generator.has_result() {
+            let _ = self.generator.take();
+        }
+        false
+    }
+
     /// 上一帧绘制后云母是否可见（纹理已解码并提交）。
     #[must_use]
     pub fn visible(&self) -> bool {

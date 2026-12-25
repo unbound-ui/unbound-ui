@@ -1188,7 +1188,18 @@ impl<A: Application> AppRuntime<A> {
                                 self.is_node_descendant_of_overlay(focused, top_overlay)
                             },
                         );
-                        if overlay_above_focus || focused_is_managed_select {
+                        // 顶层为非模态浮层（如叠于 Modal 之上的 Popover）且未由聚焦文本控件消费时，
+                        // 直接按 OverlaySession 契约退栈，避免落入下层 ModalTrap 的 FocusedControl 冒泡泄漏至 app.reduce。
+                        let top_is_non_modal_overlay = self
+                            .overlays
+                            .top_escape_dismissible_kind()
+                            .is_some_and(|(_, kind)| {
+                                kind != unbound_widgets::OverlayLayerKind::Modal
+                            });
+                        if overlay_above_focus
+                            || focused_is_managed_select
+                            || top_is_non_modal_overlay
+                        {
                             match self
                                 .overlays
                                 .handle_escape_outcome(&mut self.focus, self.collector.focus_tree())
