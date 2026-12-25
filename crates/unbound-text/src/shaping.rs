@@ -2041,7 +2041,8 @@ impl TextEngine {
             .map(str::to_owned);
         let buffer = self.buffer.as_mut().expect("buffer just created");
         // 复用缓冲区可能由折行路径设置过宽度限制，此处显式复位为无宽度限制的默认状态。
-        buffer.set_wrap(cosmic_text::Wrap::Word);
+        // 采用 `WordOrGlyph`：优先按词折行，超长无空格 token（如 URL）按字形断行防越界。
+        buffer.set_wrap(cosmic_text::Wrap::WordOrGlyph);
         buffer.set_size(None, None);
         match east_asian.as_deref() {
             Some(family) => {
@@ -2343,7 +2344,8 @@ impl TextEngine {
         let metrics = self.effective_metrics(style);
         self.ensure_buffer(metrics);
         let wrap = match self.settings.line_break {
-            LineBreakMode::Word => cosmic_text::Wrap::Word,
+            // 优先按词折行；遇到超长无空格 token（如 URL）回退到字形断行，杜绝卡片越界溢出。
+            LineBreakMode::Word => cosmic_text::Wrap::WordOrGlyph,
             LineBreakMode::Anywhere => cosmic_text::Wrap::Glyph,
             LineBreakMode::None => cosmic_text::Wrap::None,
         };
@@ -2416,7 +2418,8 @@ impl TextEngine {
         }
         self.ensure_buffer(metrics);
         let wrap = match self.settings.line_break {
-            LineBreakMode::Word => cosmic_text::Wrap::Word,
+            // 优先按词折行；遇到超长无空格 token（如 URL）回退到字形断行，杜绝卡片越界溢出。
+            LineBreakMode::Word => cosmic_text::Wrap::WordOrGlyph,
             LineBreakMode::Anywhere => cosmic_text::Wrap::Glyph,
             LineBreakMode::None => cosmic_text::Wrap::None,
         };
@@ -2761,7 +2764,8 @@ impl TextEngine {
         let default = self.attrs(base);
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
         let wrap = match self.settings.line_break {
-            LineBreakMode::Word => cosmic_text::Wrap::Word,
+            // 优先按词折行；遇到超长无空格 token（如 URL）回退到字形断行，杜绝卡片越界溢出。
+            LineBreakMode::Word => cosmic_text::Wrap::WordOrGlyph,
             LineBreakMode::Anywhere => cosmic_text::Wrap::Glyph,
             LineBreakMode::None => cosmic_text::Wrap::None,
         };
@@ -4208,5 +4212,26 @@ mod tests {
         assert_eq!(w1.lines, w2.lines);
         assert_eq!(w1.width.to_bits(), w2.width.to_bits());
         assert_eq!(w1.height.to_bits(), w2.height.to_bits());
+    }
+
+    #[test]
+    fn word_wrap_breaks_long_unbroken_url_within_max_width() {
+        let mut engine = TextEngine::new();
+        let style = TextStyle::sized(14.0);
+        let long_url =
+            "Release note: https://github.com/unbound-ui/unbound-engine-demo-swarm/pull/1234567890";
+        let max_width = 240.0;
+        let wrapped = engine.shape_wrapped(long_url, &style, max_width);
+        assert!(
+            wrapped.line_count >= 2,
+            "unbroken URL must wrap across multiple lines, got {} line(s)",
+            wrapped.line_count
+        );
+        assert!(
+            wrapped.width <= max_width + 2.0,
+            "wrapped width {} must not overflow card max_width {}",
+            wrapped.width,
+            max_width
+        );
     }
 }

@@ -1859,6 +1859,22 @@ impl AppUpdaterRuntime {
             .clone()
     }
 
+    /// 基于当前生效的网络/代理/镜像档案构造统一 [`MirrorHttpClient`]，供宿主应用复用同一网络栈。
+    pub fn build_http_client(&self, user_agent: Option<&str>) -> UpdaterResult<MirrorHttpClient> {
+        let ua = user_agent
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.config.user_agent());
+        let client = MirrorHttpClient::new(self.active_profile(), ua)?
+            .with_race_cache(shared_mirror_race_cache());
+        Ok(client)
+    }
+
+    /// 构造绑定当前更新运行时网络与代理配置的 [`crate::UnifiedDownloadClient`]。
+    pub fn build_download_client(&self) -> UpdaterResult<crate::UnifiedDownloadClient> {
+        crate::UnifiedDownloadClient::from_runtime(self)
+    }
+
     /// 在应用启动阶段按 `auto_check` 偏好触发后台更新检查，并在成功检查后按 `periodic_check_interval` 触发低频周期重查。
     ///
     /// 启动检查失败后不再永久锁死：后台会自动按 `auto_check_retry_delays` 有界退避重试，
@@ -3581,6 +3597,22 @@ impl UpdateSettingsBridge {
     #[must_use]
     pub fn runtime(&self) -> &Arc<AppUpdaterRuntime> {
         &self.runtime
+    }
+
+    /// 返回当前生效的共享网络档案快照（代理、超时、镜像与下载并发策略）。
+    #[must_use]
+    pub fn active_profile(&self) -> SharedNetworkProfile {
+        self.runtime.active_profile()
+    }
+
+    /// 基于当前设置中心的网络与代理档案构造统一 [`MirrorHttpClient`]。
+    pub fn build_http_client(&self, user_agent: Option<&str>) -> UpdaterResult<MirrorHttpClient> {
+        self.runtime.build_http_client(user_agent)
+    }
+
+    /// 构造绑定当前设置中心网络与代理配置的 [`crate::UnifiedDownloadClient`]。
+    pub fn build_download_client(&self) -> UpdaterResult<crate::UnifiedDownloadClient> {
+        self.runtime.build_download_client()
     }
 
     /// 在后台线程中幂等执行冷启动磁盘状态水合。

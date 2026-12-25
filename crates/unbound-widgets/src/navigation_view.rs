@@ -1436,8 +1436,9 @@ impl NavigationViewState {
     #[must_use]
     pub fn effective_selected_id(&self, desc: &NavigationViewDesc) -> Option<u64> {
         let selected = self.selected_item_id?;
-        if selected == NAVIGATION_VIEW_SETTINGS_ID {
-            return desc.is_settings_visible.then_some(selected);
+        // 当内置 Settings 项可见时直接选中内置项；若宿主关闭内置项并在 footer_menu_items 中自建同 ID 项，则向下穿透匹配页脚条目。
+        if selected == NAVIGATION_VIEW_SETTINGS_ID && desc.is_settings_visible {
+            return Some(selected);
         }
         if let Some(chain) = desc.ancestor_chain(selected) {
             // 若真实选中项归属于已折叠的用户自定义分组，指示条回退至最外层已折叠用户分组。
@@ -1564,7 +1565,131 @@ impl NavigationViewState {
         }
     }
 
-    /// 处理指针移动：若正在拖拽滑块或排序条目则更新预览状态，否则同步窗格、滚动条与右键菜单悬停态。
+    /// 命中测试给定坐标处的交互式导航条目或内置按钮 ID（用于悬停高亮与按下反馈）。
+    #[must_use]
+    pub fn hit_test_item_id(
+        &self,
+        desc: &NavigationViewDesc,
+        layout: &NavigationViewLayout,
+        pos: Vec2,
+    ) -> Option<u64> {
+        // 1. 子菜单 Flyout 浮层优先。
+        if let Some(flyout_r) = layout.flyout_rect {
+            if flyout_r.contains_point(pos) {
+                let list_vp = Rect::new(
+                    flyout_r.origin.x,
+                    flyout_r.origin.y + 4.0,
+                    flyout_r.width(),
+                    (flyout_r.height() - 8.0).max(0.0),
+                );
+                if list_vp.contains_point(pos) {
+                    for row in &layout.flyout_rows {
+                        let shifted = Rect::new(
+                            row.rect.origin.x,
+                            row.rect.origin.y - self.flyout_scroll_y,
+                            row.rect.width(),
+                            row.rect.height(),
+                        );
+                        if shifted.contains_point(pos) && row.is_enabled() {
+                            return row.item_id();
+                        }
+                    }
+                }
+            }
+            return None;
+        }
+
+        // 2. Top 溢出下拉菜单优先。
+        if let Some(popup_r) = layout.overflow_popup_rect {
+            if popup_r.contains_point(pos) {
+                let list_vp = Rect::new(
+                    popup_r.origin.x,
+                    popup_r.origin.y + 4.0,
+                    popup_r.width(),
+                    (popup_r.height() - 8.0).max(0.0),
+                );
+                if list_vp.contains_point(pos) {
+                    for row in &layout.overflow_rows {
+                        let shifted = Rect::new(
+                            row.rect.origin.x,
+                            row.rect.origin.y - self.overflow_scroll_y,
+                            row.rect.width(),
+                            row.rect.height(),
+                        );
+                        if shifted.contains_point(pos) && row.is_enabled() {
+                            return row.item_id();
+                        }
+                    }
+                }
+            }
+            return None;
+        }
+
+        // 3. Overlay 浮层外无命中。
+        if let Some(overlay_r) = layout.overlay_rect
+            && !overlay_r.contains_point(pos)
+        {
+            return None;
+        }
+
+        // 4. 内置按钮与搜索槽位。
+        if layout
+            .back_button_rect
+            .is_some_and(|r| r.contains_point(pos))
+        {
+            return Some(NAVIGATION_VIEW_BACK_BUTTON_ID);
+        }
+        if layout
+            .pane_toggle_rect
+            .is_some_and(|r| r.contains_point(pos))
+        {
+            return Some(NAVIGATION_VIEW_PANE_TOGGLE_ID);
+        }
+        if layout
+            .overflow_button_rect
+            .is_some_and(|r| r.contains_point(pos))
+        {
+            return Some(NAVIGATION_VIEW_OVERFLOW_BUTTON_ID);
+        }
+        if layout.search_rect.is_some_and(|r| r.contains_point(pos)) {
+            return Some(NAVIGATION_VIEW_SEARCH_BUTTON_ID);
+        }
+
+        // 5. 叠加滚动条热区优先于下方菜单行。
+        if desc
+            .menu_scrollbar_desc(layout, self, false)
+            .is_some_and(|bar| bar.is_visible() && bar.track_rect().contains_point(pos))
+        {
+            return None;
+        }
+
+        // 6. 主菜单行（受视口裁剪）与吸底页脚/内置 Settings 行（不受主菜单视口裁剪）。
+        let in_menu_viewport = layout.is_top || layout.menu_viewport_rect.contains_point(pos);
+        for row in &layout.rows {
+            let is_main_menu_row = matches!(
+                row.kind,
+                NavigationViewRowKind::Item { .. }
+                    | NavigationViewRowKind::Header { .. }
+                    | NavigationViewRowKind::Separator { .. }
+            ) && row.rect.origin.y
+                < layout
+                    .footer_rect
+                    .origin
+                    .y
+                    .max(layout.menu_viewport_rect.max().y);
+            if is_main_menu_row && !in_menu_viewport {
+                continue;
+            }
+            if row.rect.contains_point(pos) && row.is_enabled() {
+                if let Some(id) = row.item_id() {
+                    return Some(id);
+                }
+            }
+        }
+        None
+    }
+
+    /// 处理指针移动：若正在拖拽滑块或排序条目则更新预览状态，否则同步窗格、滚动条、条目悬停与右键菜单悬停态。
     pub fn handle_pointer_move(
         &mut self,
         desc: &NavigationViewDesc,
@@ -1606,7 +1731,14 @@ impl NavigationViewState {
             .menu_scrollbar_desc(layout, self, false)
             .is_some_and(|bar| bar.is_visible() && bar.track_rect().contains_point(pos));
         let bar_changed = self.set_scrollbar_hovered(hovered);
-        pane_changed || bar_changed
+        let next_hovered_item = self.hit_test_item_id(desc, layout, pos);
+        let item_changed = if self.hovered_item_id != next_hovered_item {
+            self.hovered_item_id = next_hovered_item;
+            true
+        } else {
+            false
+        };
+        pane_changed || bar_changed || item_changed
     }
 
     /// 处理指针拖拽：支持 Left 窗格滚动条滑块拖拽以及 `4dp` 阈值排序 Preview 预览与 `24dp` 边缘自动滚动。
@@ -1741,6 +1873,9 @@ impl NavigationViewState {
         if self.drag_session.cancel() {
             changed = true;
         }
+        if self.hovered_item_id.take().is_some() {
+            changed = true;
+        }
         changed
     }
 
@@ -1854,6 +1989,9 @@ impl NavigationViewState {
             }
             self.commit_inline_rename(desc);
         }
+
+        // 同步按下点命中的条目悬停态，确保未先触发 PointerMove 时也能立刻呈现按下视觉反馈。
+        self.hovered_item_id = self.hit_test_item_id(desc, layout, pos);
 
         // 1. 优先命中子菜单 Flyout。
         if let Some(flyout_r) = layout.flyout_rect {
@@ -3141,6 +3279,8 @@ pub struct NavigationViewDesc {
     pub is_back_enabled: bool,
     /// 是否显示底部内置 `Settings` 项。
     pub is_settings_visible: bool,
+    /// 内置 `Settings` 项自定义显示文案（为 `None` 时默认显示 `"Settings"`）。
+    pub settings_label: Option<String>,
     /// 是否启用自定义标题栏顶部自动留白避让。
     pub is_title_bar_auto_padding_enabled: bool,
     /// 非 Minimal 模式下是否始终显示顶部 `Header` 页标题区。
@@ -3268,6 +3408,7 @@ impl NavigationViewDesc {
             is_back_button_visible: NavigationViewBackButtonVisible::Auto,
             is_back_enabled: false,
             is_settings_visible: true,
+            settings_label: None,
             is_title_bar_auto_padding_enabled: false,
             always_show_header: true,
             overflow_label_mode: NavigationViewOverflowLabelMode::MoreLabel,
@@ -3464,6 +3605,13 @@ impl NavigationViewDesc {
     #[must_use]
     pub const fn is_settings_visible(mut self, visible: bool) -> Self {
         self.is_settings_visible = visible;
+        self
+    }
+
+    /// 设置底部内置 `Settings` 项的本地化显示文案（默认 `"Settings"`）。
+    #[must_use]
+    pub fn settings_label(mut self, label: impl Into<String>) -> Self {
+        self.settings_label = Some(label.into());
         self
     }
 
@@ -5096,6 +5244,7 @@ pub fn emit_navigation_view(
             } else {
                 None
             },
+            desc.settings_label.as_deref().unwrap_or("Settings"),
             disabled,
             active_z,
             text_ctx,
@@ -5293,6 +5442,7 @@ pub fn emit_navigation_view(
                 hovered_id,
                 pressed_id,
                 state.focused_item_id,
+                desc.settings_label.as_deref().unwrap_or("Settings"),
                 disabled,
                 1,
                 text_ctx,
@@ -5367,6 +5517,7 @@ pub fn emit_navigation_view(
                 hovered_id,
                 pressed_id,
                 state.focused_item_id,
+                desc.settings_label.as_deref().unwrap_or("Settings"),
                 disabled,
                 1,
                 text_ctx,
@@ -5454,7 +5605,9 @@ pub fn emit_navigation_view(
                     | NavigationViewRowKind::FooterItem { item } => item.content.as_str(),
                     NavigationViewRowKind::Header { content } => content.as_str(),
                     NavigationViewRowKind::Separator { .. } => "Separator",
-                    NavigationViewRowKind::Settings => "Settings",
+                    NavigationViewRowKind::Settings => {
+                        desc.settings_label.as_deref().unwrap_or("Settings")
+                    }
                 })
                 .unwrap_or("Item");
             let ptr = state.drag_session.current_pointer();
@@ -5803,6 +5956,7 @@ fn emit_navigation_row(
     hovered_id: Option<u64>,
     pressed_id: Option<u64>,
     focused_id: Option<u64>,
+    settings_label: &str,
     disabled: bool,
     z: u16,
     text_ctx: &mut TextCtx<'_>,
@@ -5926,7 +6080,7 @@ fn emit_navigation_row(
                 parent_node,
                 row.rect,
                 NAVIGATION_VIEW_SETTINGS_ID,
-                "Settings",
+                settings_label,
                 Some(&settings_icon),
                 IconMotionOverride::Default,
                 None,
@@ -6329,7 +6483,10 @@ impl UiWidget for NavigationViewDesc {
                 state.selected_item_id = Some(sel);
             }
         }
-        state.hovered_item_id = self.hovered_item_id;
+        // 仅在调用方显式受控传入 `hovered_item_id` 时覆盖，避免每帧清空由 `PointerMove` 维护的内部悬停态。
+        if let Some(hovered) = self.hovered_item_id {
+            state.hovered_item_id = Some(hovered);
+        }
     }
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
@@ -7989,5 +8146,75 @@ mod tests {
                         && p.fill_token_or_uv != u32::from(Token::SURFACE.raw()))
             );
         }
+    }
+
+    #[test]
+    fn footer_settings_item_supports_hover_sync_and_selection_highlight() {
+        // 场景 A：关闭内置 Settings 并通过 footer_menu_items 挂载同 ID 的自定义设置项，选中与悬停均应生效。
+        let desc = NavigationViewDesc::new(
+            Rect::new(0.0, 0.0, 960.0, 640.0),
+            vec![NavigationViewMenuItem::item(NavigationViewItem::new(
+                1, "Home",
+            ))],
+        )
+        .is_settings_visible(false)
+        .footer_menu_items(vec![NavigationViewMenuItem::item(NavigationViewItem::new(
+            NAVIGATION_VIEW_SETTINGS_ID,
+            "Preferences",
+        ))])
+        .selected_item(Some(NAVIGATION_VIEW_SETTINGS_ID));
+
+        let mut state = NavigationViewState::from_desc(&desc);
+        assert_eq!(
+            state.effective_selected_id(&desc),
+            Some(NAVIGATION_VIEW_SETTINGS_ID),
+            "custom footer settings item must remain selectable when is_settings_visible is false"
+        );
+
+        let layout = desc.compute_layout(&state);
+        let settings_row = layout
+            .rows
+            .iter()
+            .find(|r| r.item_id() == Some(NAVIGATION_VIEW_SETTINGS_ID))
+            .expect("footer settings row must exist");
+
+        assert!(state.handle_pointer_move(&desc, &layout, settings_row.rect.center(), 10));
+        assert_eq!(state.hovered_item_id, Some(NAVIGATION_VIEW_SETTINGS_ID));
+
+        // UiWidget::sync_state 不得清空由 PointerMove 维护的内部悬停态。
+        <NavigationViewDesc as UiWidget>::sync_state(&desc, &mut state);
+        assert_eq!(state.hovered_item_id, Some(NAVIGATION_VIEW_SETTINGS_ID));
+
+        // 指针移出导航项后应清除悬停态。
+        assert!(state.handle_pointer_move(&desc, &layout, Vec2::new(600.0, 300.0), 20));
+        assert_eq!(state.hovered_item_id, None);
+
+        // 场景 B：内置 Settings 项支持本地化 settings_label 覆写与悬停命中。
+        let builtin_desc = NavigationViewDesc::new(
+            Rect::new(0.0, 0.0, 960.0, 640.0),
+            vec![NavigationViewMenuItem::item(NavigationViewItem::new(
+                1, "Home",
+            ))],
+        )
+        .is_settings_visible(true)
+        .settings_label("Preferences");
+        assert_eq!(builtin_desc.settings_label.as_deref(), Some("Preferences"));
+        let mut builtin_state = NavigationViewState::from_desc(&builtin_desc);
+        let builtin_layout = builtin_desc.compute_layout(&builtin_state);
+        let builtin_settings_row = builtin_layout
+            .rows
+            .iter()
+            .find(|r| matches!(r.kind, NavigationViewRowKind::Settings))
+            .expect("builtin settings row must exist");
+        assert!(builtin_state.handle_pointer_move(
+            &builtin_desc,
+            &builtin_layout,
+            builtin_settings_row.rect.center(),
+            30
+        ));
+        assert_eq!(
+            builtin_state.hovered_item_id,
+            Some(NAVIGATION_VIEW_SETTINGS_ID)
+        );
     }
 }

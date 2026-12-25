@@ -18,6 +18,7 @@ use crate::KeyDiscriminator;
 use crate::MAX_BUBBLE_DEPTH;
 use crate::MemoImpureSnapshot;
 use crate::NavSidebarIconWidget;
+use crate::NavigationContentPageConfig;
 use crate::PendingWidget;
 use crate::ROOT;
 use crate::ScrollScopeBeginSpec;
@@ -5245,6 +5246,7 @@ impl<'a> ViewBuilder<'a> {
             .padding(unbound_abi::Edges::all(16.0))
             .gap(10.0)
             .radius(radius);
+        node_desc.min_width = Dim::px(0.0);
         node_desc.flex_shrink = 0.0;
         let effective_key = self.scoped_key(key);
         let insert_idx = self.pending.len();
@@ -6600,6 +6602,84 @@ impl<'a> ViewBuilder<'a> {
             key,
             ContentTransitionHostDesc::navigation(pages, active_page_id, pane_mode),
             render_page,
+        )
+    }
+
+    /// 声明导航内容区标准可滚动页面容器（默认水平居中并按 `READABLE_FORM_MAX_WIDTH` 限宽）。
+    ///
+    /// - 默认居中常态：视口宽度大于 `config.max_width` 时自动水平居中，窄屏下随父容器等宽收缩；
+    /// - 全宽逃生舱：通过 `NavigationContentPageConfig::default().full_width()` 显式关闭居中限宽。
+    #[track_caller]
+    pub fn navigation_content_page(
+        &mut self,
+        key: u64,
+        scroll_persistence: unbound_widgets::ScrollPersistence,
+        config: NavigationContentPageConfig,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let mut scroll_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0))
+            .padding(config.padding);
+        scroll_desc.flex_grow = 1.0;
+        scroll_desc.min_width = Dim::px(0.0);
+        scroll_desc.min_height = Dim::px(0.0);
+
+        self.scroll_view(
+            key,
+            crate::ScrollViewConfig::vertical()
+                .layout(scroll_desc)
+                .persistence(scroll_persistence),
+            |sv| {
+                if config.centered {
+                    let mut center_desc = RawNodeDesc::container()
+                        .column()
+                        .width(Dim::percent(100.0))
+                        .align(unbound_abi::Align::Center);
+                    center_desc.min_width = Dim::px(0.0);
+                    center_desc.flex_shrink = 0.0;
+                    sv.container(mix_key(key, 0xc317_e201), center_desc, |center| {
+                        let clamped_max = if config.max_width.is_finite() && config.max_width > 0.0
+                        {
+                            config.max_width
+                        } else {
+                            unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH
+                        };
+                        let mut inner_desc = RawNodeDesc::container()
+                            .column()
+                            .width(Dim::percent(100.0))
+                            .gap(config.gap);
+                        inner_desc.max_width = Dim::px(clamped_max);
+                        inner_desc.min_width = Dim::px(0.0);
+                        inner_desc.flex_shrink = 0.0;
+                        center.container(mix_key(key, 0xc317_e202), inner_desc, build);
+                    });
+                } else {
+                    let mut full_desc = RawNodeDesc::container()
+                        .column()
+                        .width(Dim::percent(100.0))
+                        .gap(config.gap);
+                    full_desc.min_width = Dim::px(0.0);
+                    full_desc.flex_shrink = 0.0;
+                    sv.container(mix_key(key, 0xc317_e203), full_desc, build);
+                }
+            },
+        )
+    }
+
+    /// 以默认水平居中限宽配置声明导航内容区可滚动页面（零样板快捷方式）。
+    #[track_caller]
+    pub fn navigation_content_page_default(
+        &mut self,
+        key: u64,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        self.navigation_content_page(
+            key,
+            unbound_widgets::ScrollPersistence::Ephemeral,
+            NavigationContentPageConfig::default(),
+            build,
         )
     }
 
