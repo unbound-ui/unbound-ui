@@ -11,6 +11,7 @@ mod canvas_primitives_offscreen;
 mod control_plane_l3;
 mod devtools_a11y_full_matrix;
 mod devtools_frame_host_1501;
+mod devtools_host_gating_2916;
 mod devtools_inspector_l2;
 mod dnd_modifiers_and_proxy_regression;
 mod drag_guard_e2e_regression;

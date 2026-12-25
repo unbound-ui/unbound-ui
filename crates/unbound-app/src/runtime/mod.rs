@@ -1761,24 +1761,18 @@ pub(crate) struct AutoScrollSession {
 ///
 /// - 始终注册 [`unbound_input::BuiltinCommandGroup::WidgetContext`]（全部绑定显式控件语义上下文，无全局常驻热键）；
 /// - 仅在 `caps.desktop_commands == true` 时注册 [`unbound_input::BuiltinCommandGroup::DesktopShell`]；
-/// - 当 `caps.scale_osd == false` 时确保注销 `VIEW_ZOOM_*` 缩放命令。
+/// - 当 `caps.scale_osd == false` 时确保注销 `VIEW_ZOOM_*` 缩放命令；
+/// - `caps.devtools` 独立控制 `DEVTOOLS_TOGGLE` / `DEVTOOLS_PICK_NODE` / `devtools.toggle_dock`：
+///   `BareSurface` 下显式开启 `devtools` 时仅绑定 `Ctrl+Shift+I` 与 `Ctrl+Shift+C`（禁用单键 `F12`）；
+///   `!caps.devtools` 时注销调试热键确保透传；
+/// - `caps.perf_overlay` 独立控制 `PERF_MONITOR_TOGGLE`（`Ctrl+Shift+O`）：
+///   开启时注册，关闭时注销确保透传。
 pub(crate) fn runtime_command_registry_for_host(
     caps: &crate::host_capabilities::HostCapabilities,
 ) -> CommandRegistry {
     let mut registry = CommandRegistry::with_builtin_widget_context();
     if caps.desktop_commands {
         registry.register_builtin_desktop_shell();
-        if caps.devtools {
-            registry.register(
-                CommandMeta::new(
-                    "devtools.toggle_dock",
-                    "Toggle DevTools Dock Side",
-                    "Developer",
-                )
-                .with_source(CommandSource::Builtin)
-                .with_keywords(&["devtools", "dock", "right", "bottom"]),
-            );
-        }
         if !caps.scale_osd {
             let _ = registry.unregister(&CommandId::new(
                 unbound_input::builtin_commands::VIEW_ZOOM_IN,
@@ -1790,6 +1784,109 @@ pub(crate) fn runtime_command_registry_for_host(
                 unbound_input::builtin_commands::VIEW_ZOOM_RESET,
             ));
         }
+    }
+    if caps.devtools {
+        registry.register(
+            CommandMeta::new(
+                "devtools.toggle_dock",
+                "Toggle DevTools Dock Side",
+                "Developer",
+            )
+            .with_source(CommandSource::Builtin)
+            .with_keywords(&["devtools", "dock", "right", "bottom"]),
+        );
+        if caps.is_bare_surface() {
+            registry.register(
+                CommandMeta::new(
+                    unbound_input::builtin_commands::DEVTOOLS_TOGGLE,
+                    "Toggle DevTools",
+                    "Developer",
+                )
+                .with_source(CommandSource::Builtin)
+                .with_keywords(&["devtools", "inspector", "debug"])
+                .with_default_binding(unbound_input::DefaultBinding::press(
+                    unbound_input::InputChord::character('i')
+                        .with_ctrl()
+                        .with_shift(),
+                )),
+            );
+            registry.register(
+                CommandMeta::new(
+                    unbound_input::builtin_commands::DEVTOOLS_PICK_NODE,
+                    "Pick Element",
+                    "Developer",
+                )
+                .with_source(CommandSource::Builtin)
+                .with_keywords(&["devtools", "picker", "inspect", "element"])
+                .with_default_binding(unbound_input::DefaultBinding::press(
+                    unbound_input::InputChord::character('c')
+                        .with_ctrl()
+                        .with_shift(),
+                )),
+            );
+        } else if !caps.desktop_commands {
+            registry.register(
+                CommandMeta::new(
+                    unbound_input::builtin_commands::DEVTOOLS_TOGGLE,
+                    "Toggle DevTools",
+                    "Developer",
+                )
+                .with_source(CommandSource::Builtin)
+                .with_keywords(&["devtools", "inspector", "debug"])
+                .with_default_binding(unbound_input::DefaultBinding::press(
+                    unbound_input::InputChord::function(12),
+                ))
+                .with_default_binding(unbound_input::DefaultBinding::press(
+                    unbound_input::InputChord::character('i')
+                        .with_ctrl()
+                        .with_shift(),
+                )),
+            );
+            registry.register(
+                CommandMeta::new(
+                    unbound_input::builtin_commands::DEVTOOLS_PICK_NODE,
+                    "Pick Element",
+                    "Developer",
+                )
+                .with_source(CommandSource::Builtin)
+                .with_keywords(&["devtools", "picker", "inspect", "element"])
+                .with_default_binding(unbound_input::DefaultBinding::press(
+                    unbound_input::InputChord::character('c')
+                        .with_ctrl()
+                        .with_shift(),
+                )),
+            );
+        }
+    } else {
+        let _ = registry.unregister(&CommandId::new(
+            unbound_input::builtin_commands::DEVTOOLS_TOGGLE,
+        ));
+        let _ = registry.unregister(&CommandId::new(
+            unbound_input::builtin_commands::DEVTOOLS_PICK_NODE,
+        ));
+        let _ = registry.unregister(&CommandId::new("devtools.toggle_dock"));
+    }
+    if caps.perf_overlay {
+        if !caps.desktop_commands {
+            registry.register(
+                CommandMeta::new(
+                    unbound_input::builtin_commands::PERF_MONITOR_TOGGLE,
+                    "Toggle Performance Monitor",
+                    "Developer",
+                )
+                .with_source(CommandSource::Builtin)
+                .with_keywords(&["performance", "fps", "monitor", "hud"])
+                .with_default_binding(unbound_input::DefaultBinding::press(
+                    unbound_input::InputChord::character('o')
+                        .with_ctrl()
+                        .with_shift(),
+                )),
+            );
+        }
+    } else {
+        let _ = registry.unregister(&CommandId::new(
+            unbound_input::builtin_commands::PERF_MONITOR_TOGGLE,
+        ));
     }
     registry
 }
@@ -3985,8 +4082,9 @@ impl<A: Application> AppRuntime<A> {
             self.performance.set_custom_metric(label, value, detail);
         }
         if let Some(vis) = self.ctx.pending_perf_visible.take() {
-            self.performance.set_visible(vis);
-            if !vis && self.focus.focused().is_some_and(is_perf_monitor_focus_id) {
+            let effective_vis = vis && self.host_capabilities.perf_overlay;
+            self.performance.set_visible(effective_vis);
+            if !effective_vis && self.focus.focused().is_some_and(is_perf_monitor_focus_id) {
                 self.force_rebuild = true;
                 self.dirty |= DirtyFlags::PAINT;
             }
@@ -4000,9 +4098,6 @@ impl<A: Application> AppRuntime<A> {
                 self.force_rebuild = true;
                 self.dirty |= DirtyFlags::PAINT;
             }
-        }
-        if let Some(hotkey) = self.ctx.pending_perf_hotkey.take() {
-            self.performance.set_hotkey(hotkey);
         }
         self.ctx.perf_monitor_visible = self.performance.is_overlay_visible();
     }

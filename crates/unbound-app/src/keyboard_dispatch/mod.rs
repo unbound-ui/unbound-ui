@@ -652,21 +652,27 @@ impl<A: Application> AppRuntime<A> {
         }
         match command_id.as_str() {
             unbound_input::builtin_commands::DEVTOOLS_TOGGLE => {
-                if self.devtools_policy.allows_hotkeys() {
+                if self.host_capabilities.devtools && self.devtools_policy.allows_hotkeys() {
                     self.toggle_inspector();
                     return Some(DirtyFlags::PAINT);
                 }
                 None
             }
             unbound_input::builtin_commands::DEVTOOLS_PICK_NODE => {
-                if self.devtools_policy.allows_hotkeys() {
-                    self.toggle_devtools_pick();
+                if self.host_capabilities.devtools && self.devtools_policy.allows_hotkeys() {
+                    if self.host_capabilities.is_bare_surface() {
+                        let _ = self.toggle_inspect_intercept_mode();
+                    } else {
+                        self.toggle_devtools_pick();
+                    }
                     return Some(DirtyFlags::PAINT);
                 }
                 None
             }
             unbound_input::builtin_commands::PERF_MONITOR_TOGGLE => {
-                if self.performance.toggle_overlay_if_enabled() {
+                if self.host_capabilities.perf_overlay
+                    && self.performance.toggle_overlay_if_enabled()
+                {
                     self.ctx.perf_monitor_visible = self.performance.is_overlay_visible();
                     if !self.performance.is_overlay_visible()
                         && self
@@ -684,7 +690,7 @@ impl<A: Application> AppRuntime<A> {
                 None
             }
             unbound_input::builtin_commands::EXPLODED_VIEW_TOGGLE => {
-                if !self.devtools_policy.is_disabled() {
+                if self.host_capabilities.devtools && !self.devtools_policy.is_disabled() {
                     self.toggle_exploded_view();
                     return Some(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
                 }
@@ -819,14 +825,15 @@ impl<A: Application> AppRuntime<A> {
         let engine_transient_active = hotkey_recording
             || (pressed
                 && key == AppKey::Escape
-                && (exploded_escape_eligible
+                && (self.is_inspect_intercept_active()
+                    || exploded_escape_eligible
                     || self.external_drag_hover_active
                     || self.managed_external_drag_hud.is_some()
                     || self.pending_path_picker_drop.is_some()
                     || self.auto_scroll.is_some()
                     || self.drag_arbitrator.is_active()
                     || self.drag_guard.is_dragging()));
-        let use_passthrough_shortcuts = !self.effective_desktop_commands_enabled();
+        let use_passthrough_shortcuts = self.is_keyboard_input_passthrough_active();
         let shortcuts_active = if use_passthrough_shortcuts {
             !self.passthrough_shortcut_engine.bindings().is_empty()
         } else {
@@ -862,6 +869,14 @@ impl<A: Application> AppRuntime<A> {
         let routing_plan = InputArbiter::plan_key(&routing_snapshot, key, modifiers);
 
         // ── 第 1 级（EngineTransient）：瞬态交互安全逃生与快捷键录制 ──
+        if routing_plan.allows_stage(InputRoutingStage::EngineTransient)
+            && pressed
+            && key == AppKey::Escape
+            && self.is_inspect_intercept_active()
+        {
+            let _ = self.set_inspect_intercept_enabled(false);
+            return (DirtyFlags::PAINT, true);
+        }
         if routing_plan.allows_stage(InputRoutingStage::EngineTransient)
             && let Some(exploded_flags) = self.handle_exploded_escape(key, pressed)
         {

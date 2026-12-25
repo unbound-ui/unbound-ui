@@ -3772,7 +3772,27 @@ fn emit_toolbar(
         emitter,
         tooltip_targets,
     );
-    cur_x = exploded_rect.max().x;
+    cur_x = exploded_rect.max().x + gap;
+
+    // 1c. 审查拦截锁开关图标按钮（单色 FluentIcon::Lock，显式切换视口事件拦截态）。
+    let intercept_key = crate::devtools_inspect_intercept_button_key();
+    let intercept_rect = Rect::new(cur_x, btn_y, icon_btn_w, icon_btn_h);
+    emit_toolbar_icon_button(
+        intercept_key,
+        intercept_rect,
+        FluentIcon::Lock,
+        15.0,
+        state.inspect_intercept_mode,
+        false,
+        is_hovered(intercept_key),
+        strings.tooltip_inspect_intercept,
+        z_bg,
+        z_text,
+        out,
+        emitter,
+        tooltip_targets,
+    );
+    cur_x = intercept_rect.max().x;
 
     // 2. 竖向细分隔线（1px × 16px）。
     let sep_pad = if ultra_narrow { 2.0 } else { 4.0 };

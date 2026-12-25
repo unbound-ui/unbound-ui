@@ -116,10 +116,13 @@ impl<A: Application> AppRuntime<A> {
         self.exploded_view.is_active()
     }
 
-    /// 显式开启或关闭爆炸视图。
+    /// 显式开启或关闭爆炸视图（受 `host_capabilities.devtools` 与 `devtools_policy` 总开关门控）。
     pub fn set_exploded_view_enabled(&mut self, enabled: bool) {
         let reduced = self.exploded_reduced_motion();
         if enabled {
+            if !self.host_capabilities.devtools || self.devtools_policy.is_disabled() {
+                return;
+            }
             if !self.exploded_view.is_active() {
                 if !self.inspector.enabled() && !self.devtools_policy.is_disabled() {
                     self.inspector.set_enabled(true);
@@ -879,7 +882,7 @@ impl<A: Application> AppRuntime<A> {
             self.dirty |= DirtyFlags::PAINT;
             return Some((DirtyFlags::PAINT, true));
         }
-        if self.exploded_view.is_frozen() {
+        if self.exploded_view.is_frozen() || self.host_capabilities.is_bare_surface() {
             if !self.exploded_view.lock_camera {
                 self.exploded_view.transition = None;
                 self.exploded_view.camera.zoom_by_steps(delta.y);
@@ -945,7 +948,7 @@ impl<A: Application> AppRuntime<A> {
         if !self.exploded_view.is_active() {
             return ExplodedHostPointer::PassThrough2D;
         }
-        if self.exploded_view.is_frozen() {
+        if self.exploded_view.is_frozen() || self.host_capabilities.is_bare_surface() {
             return ExplodedHostPointer::Blocked;
         }
         let host_vp = self.devtools_content_viewport();
