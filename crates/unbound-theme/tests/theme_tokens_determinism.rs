@@ -8,13 +8,14 @@
 
 use std::collections::BTreeMap;
 
+use unbound_anim::MotionPolicy;
 use unbound_math::color::Color;
 use unbound_theme::{
     AccentBrand, BackgroundSettings, CornerContext, CornerOverride, CornerPreset,
     CornerRadiusScale, CornerRole, CornerSettings, FontSettings, LUT_BYTES, MAX_FONT_SIZE_PX,
     MAX_RADIUS_PX, MAX_SPACING_PX, MAX_TOKENS, MIN_FONT_SIZE_PX, OutlineSettings, Palette,
     ProductPreset, StyleCascade, StyleLayer, StyleTokenLayer, ThemeKind, ThemeLut, ThemeSet,
-    ThemeState, ThemeTransition, ThemeTransitionConfig, Token, ZoomLayers,
+    ThemeState, ThemeTransition, Token, ZoomLayers,
     interpolate_color_oklab, sanitize_font_size_token, sanitize_opacity_token,
     sanitize_radius_token, sanitize_spacing_token, sanitize_token_color, snap_ui_scale,
 };
@@ -112,22 +113,20 @@ fn theme_transition_roundtrip_converges_to_exact_target_lut() {
     let light_lut = ThemeLut::from_palette(set.palette(ThemeKind::Light));
     let dark_lut = ThemeLut::from_palette(set.palette(ThemeKind::Dark));
 
-    let mut transition = ThemeTransition::new(
-        set.palette(ThemeKind::Light),
-        ThemeTransitionConfig::from_millis(240),
-    );
+    let policy = MotionPolicy::default();
+    let mut transition = ThemeTransition::new(set.palette(ThemeKind::Light));
     assert_eq!(transition.lut().bytes(), light_lut.bytes());
 
-    transition.transition_to(set.palette(ThemeKind::Dark), 0.0);
-    let _ = transition.tick(0.12);
+    assert!(transition.begin(set.palette(ThemeKind::Dark), 0.0, 0.24));
+    assert!(transition.advance_with_policy(0.12, policy));
     assert!(transition.is_active());
-    let _ = transition.tick(0.30);
+    assert!(!transition.advance_with_policy(0.30, policy));
     assert!(!transition.is_active());
     assert_eq!(transition.lut().bytes(), dark_lut.bytes());
 
     // 反向切回浅色并推进至完成，必须与初始浅色 LUT 逐比特一致
-    transition.transition_to(set.palette(ThemeKind::Light), 1.0);
-    let _ = transition.tick(1.30);
+    assert!(transition.begin(set.palette(ThemeKind::Light), 1.0, 0.24));
+    assert!(!transition.advance_with_policy(1.30, policy));
     assert!(!transition.is_active());
     assert_eq!(transition.lut().bytes(), light_lut.bytes());
 }
