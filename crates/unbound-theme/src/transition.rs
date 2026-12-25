@@ -114,15 +114,7 @@ pub fn ease_out_cubic_bezier(t: f32) -> f32 {
 
 #[inline]
 fn sanitize_interp_color(c: Color) -> Color {
-    let r = if c.r.is_finite() { c.r } else { 0.0 };
-    let g = if c.g.is_finite() { c.g } else { 0.0 };
-    let b = if c.b.is_finite() { c.b } else { 0.0 };
-    let a = if c.a.is_finite() {
-        c.a.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    Color::new(r, g, b, a)
+    crate::sanitize_token_color(c)
 }
 
 /// 在 Oklab 感知空间插值 RGB、线性插值 Alpha，并对单侧全透明端点做防黑边处理。
@@ -165,7 +157,7 @@ fn pack_lut(colors: &[Color; MAX_TOKENS]) -> ThemeLut {
         let c = if idx == Token::NONE.index() {
             Color::TRANSPARENT
         } else {
-            *color
+            crate::sanitize_token_color(*color)
         };
         let packed = c.to_rgba16f();
         entries.push(packed);

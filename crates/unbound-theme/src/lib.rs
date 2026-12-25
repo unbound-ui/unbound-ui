@@ -12,6 +12,7 @@
 //! 两者均通过结构约束在此强制保证——[`ThemeState::switch`] 只会生成新的 LUT。
 //!
 
+pub mod cascade;
 pub mod corner;
 pub mod date_time_format;
 pub mod locale;
@@ -25,6 +26,11 @@ pub mod typography;
 pub mod win11;
 pub mod zoom;
 
+pub use cascade::{
+    MAX_FONT_SIZE_PX, MAX_RADIUS_PX, MAX_SPACING_PX, MIN_FONT_SIZE_PX, ResolvedStyleTokens,
+    StyleCascade, StyleLayer, StyleTokenLayer, sanitize_font_size_token, sanitize_opacity_token,
+    sanitize_radius_token, sanitize_spacing_token,
+};
 pub use corner::{
     CornerContext, CornerOverride, CornerPreset, CornerRadiusScale, CornerRole, CornerSettings,
     ResolvedCorner, WindowCornerTier, concentric_inner_radii, concentric_inner_radius,
@@ -1028,16 +1034,54 @@ pub struct Palette {
     entries: Vec<Color>,
 }
 
+/// 清洗主题令牌颜色通道，阻断 `NaN`、`±Inf`、负 RGB 与越界透明度穿透至 4 KiB RGBA16F LUT。
+///
+/// - RGB 通道：非有限值归零，有限值钳制至 `[0.0, 65504.0]`（兼顾线性 sRGB 与安全 HDR 半精度上限）；
+/// - Alpha 通道：非有限值归零，有限值严格钳制至 `[0.0, 1.0]`；
+/// - 负零（`-0.0`）规范化为 `+0.0`，确保跨运行逐比特一致。
+#[must_use]
+pub fn sanitize_token_color(color: Color) -> Color {
+    #[inline]
+    fn clean_rgb(v: f32) -> f32 {
+        if v.is_finite() {
+            let clamped = v.clamp(0.0, 65504.0);
+            if clamped == 0.0 { 0.0 } else { clamped }
+        } else {
+            0.0
+        }
+    }
+    #[inline]
+    fn clean_alpha(v: f32) -> f32 {
+        if v.is_finite() {
+            let clamped = v.clamp(0.0, 1.0);
+            if clamped == 0.0 { 0.0 } else { clamped }
+        } else {
+            0.0
+        }
+    }
+    Color::new(
+        clean_rgb(color.r),
+        clean_rgb(color.g),
+        clean_rgb(color.b),
+        clean_alpha(color.a),
+    )
+}
+
 impl Palette {
     /// 根据令牌 → 颜色映射构建调色板。
     ///
-    /// 未提及的令牌回退为 [`Color::TRANSPARENT`]；表长始终严格为 [`MAX_TOKENS`]。
+    /// 未提及的令牌回退为 [`Color::TRANSPARENT`]；表长始终严格为 [`MAX_TOKENS`]；
+    /// 所有输入颜色均经 [`sanitize_token_color`] 清洗，且 [`Token::NONE`] 恒定保持全透明。
     ///
     #[must_use]
     pub fn new(kind: ThemeKind, colors: &[(Token, Color)]) -> Self {
         let mut entries = vec![Color::TRANSPARENT; MAX_TOKENS];
         for (token, color) in colors {
-            entries[token.index()] = *color;
+            if *token == Token::NONE {
+                entries[Token::NONE.index()] = Color::TRANSPARENT;
+            } else {
+                entries[token.index()] = sanitize_token_color(*color);
+            }
         }
         Self { kind, entries }
     }
@@ -1055,13 +1099,19 @@ impl Palette {
     }
 
     /// 写入指定令牌（含 [`Token::custom`] 自定义槽位）的颜色。
+    ///
+    /// [`Token::NONE`] 恒定保持 [`Color::TRANSPARENT`]；其余令牌经 [`sanitize_token_color`] 清洗。
     pub fn set_color(&mut self, token: Token, color: Color) {
-        self.entries[token.index()] = color;
+        if token == Token::NONE {
+            self.entries[Token::NONE.index()] = Color::TRANSPARENT;
+        } else {
+            self.entries[token.index()] = sanitize_token_color(color);
+        }
     }
 
     /// 写入应用级自定义槽位（`offset: 0..=255` → `Token::custom(offset)`）的颜色。
     pub fn set_custom_color(&mut self, offset: u8, color: Color) {
-        self.entries[Token::custom(offset).index()] = color;
+        self.entries[Token::custom(offset).index()] = sanitize_token_color(color);
     }
 
     /// 读取应用级自定义槽位（`offset: 0..=255` → `Token::custom(offset)`）的颜色。
@@ -1117,7 +1167,11 @@ impl Palette {
     pub fn from_srgb8(kind: ThemeKind, colors: &[(Token, [u8; 4])]) -> Self {
         let mut entries = vec![Color::TRANSPARENT; MAX_TOKENS];
         for (token, rgba) in colors {
-            entries[token.index()] = Color::from_srgb8(rgba[0], rgba[1], rgba[2], rgba[3]);
+            if *token == Token::NONE {
+                entries[Token::NONE.index()] = Color::TRANSPARENT;
+            } else {
+                entries[token.index()] = Color::from_srgb8(rgba[0], rgba[1], rgba[2], rgba[3]);
+            }
         }
         Self { kind, entries }
     }
@@ -2158,7 +2212,19 @@ impl ThemeLut {
     /// 将调色板打包为扁平颜色表。
     #[must_use]
     pub fn from_palette(palette: &Palette) -> Self {
-        let entries: Vec<[u16; 4]> = palette.entries().iter().map(|c| c.to_rgba16f()).collect();
+        let entries: Vec<[u16; 4]> = palette
+            .entries()
+            .iter()
+            .enumerate()
+            .map(|(idx, c)| {
+                let safe = if idx == Token::NONE.index() {
+                    Color::TRANSPARENT
+                } else {
+                    sanitize_token_color(*c)
+                };
+                safe.to_rgba16f()
+            })
+            .collect();
         let mut bytes = Vec::with_capacity(LUT_BYTES);
         for entry in &entries {
             for channel in entry {
@@ -2186,7 +2252,7 @@ impl ThemeLut {
             let c = if idx == Token::NONE.index() {
                 Color::TRANSPARENT
             } else {
-                *color
+                sanitize_token_color(*color)
             };
             let packed = c.to_rgba16f();
             self.entries[idx] = packed;
@@ -2579,7 +2645,7 @@ mod tests {
     /// 每个语义令牌都拥有各自独立的槽位。
     #[test]
     fn the_semantic_tokens_never_share_a_slot() {
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = std::collections::BTreeSet::new();
         for token in TOKENS {
             assert!(
                 seen.insert(token.raw()),
@@ -2694,7 +2760,7 @@ mod tests {
 
     #[test]
     fn token_ids_are_stable_and_unique() {
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = std::collections::BTreeSet::new();
         for token in TOKENS {
             assert!(seen.insert(token.raw()), "duplicate token {}", token.raw());
         }
@@ -2712,7 +2778,7 @@ mod tests {
 
     #[test]
     fn token_names_cover_all_defined_tokens_uniquely_and_reject_unknown_ids() {
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = std::collections::BTreeSet::new();
         let none_name = Token::NONE.name().expect("Token::NONE must have a name");
         assert_eq!(none_name, "NONE");
         assert!(seen.insert(none_name));
