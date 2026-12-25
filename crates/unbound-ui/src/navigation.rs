@@ -25,7 +25,7 @@ pub use unbound_app::{
     SkeletonPresetWidget, SkeletonState, SpinnerDesc, SpinnerState, SpinnerWidget, TransitionMode,
     infer_horizontal_transition, infer_navigation_transition, infer_vertical_transition,
 };
-pub use unbound_app::{CommandId, KeyChord};
+pub use unbound_app::{CommandId, KeyChord, NavigationContentPageConfig};
 pub use unbound_widgets::PersistKey;
 pub use unbound_widgets::navigation_view::{
     DEFAULT_NAVIGATION_VIEW_REORDER_PERSIST_KEY, NAVIGATION_VIEW_SETTINGS_ID,
@@ -46,6 +46,54 @@ use crate::canvas::UiCanvas;
 /// 默认导航壳层保留节点 ID。
 const DEFAULT_NAV_SHELL_NODE_ID: u64 = 0x4E41_5653_0001;
 
+/// 导航壳层内容区默认水平布局策略。
+///
+/// 导航承载的常规页面默认采用水平居中并约束最大可读宽度（`READABLE_FORM_MAX_WIDTH`），
+/// 特殊全宽画布/表格页可通过 [`NavigationContentLayout::FullWidth`] 显式退出居中约束。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NavigationContentLayout {
+    /// 默认水平居中并按最大可读宽度约束内容列（默认 `1000.0` 逻辑像素）。
+    Centered { max_width: f32 },
+    /// 显式全宽铺满右侧内容区（用于画布、宽表格或自定义多栏页面）。
+    FullWidth,
+}
+
+impl Default for NavigationContentLayout {
+    fn default() -> Self {
+        Self::Centered {
+            max_width: unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH,
+        }
+    }
+}
+
+impl NavigationContentLayout {
+    /// 将给定容器矩形按当前内容布局策略投影为有效内容矩形。
+    #[must_use]
+    pub fn apply(&self, bounds: Rect) -> Rect {
+        match *self {
+            Self::Centered { max_width } => {
+                let limit = if max_width.is_finite() && max_width > 0.0 {
+                    max_width
+                } else {
+                    unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH
+                };
+                if bounds.width() <= limit {
+                    bounds
+                } else {
+                    let offset_x = (bounds.width() - limit) * 0.5;
+                    Rect::new(
+                        bounds.origin.x + offset_x,
+                        bounds.origin.y,
+                        limit,
+                        bounds.height(),
+                    )
+                }
+            }
+            Self::FullWidth => bounds,
+        }
+    }
+}
+
 /// 开箱即用的高层导航壳层封装，托管布局、云母透明导航轨与点击/拖拽/悬停路由。
 #[derive(Clone, Debug)]
 pub struct NavigationShell {
@@ -56,6 +104,7 @@ pub struct NavigationShell {
     last_tick: Option<Instant>,
     motion_policy: MotionPolicy,
     page_transition: PageTransitionState,
+    content_layout: NavigationContentLayout,
 }
 
 impl NavigationShell {
@@ -78,6 +127,7 @@ impl NavigationShell {
             last_tick: None,
             motion_policy: MotionPolicy::normal(),
             page_transition: PageTransitionState::new(initial_selected),
+            content_layout: NavigationContentLayout::default(),
         }
     }
 
@@ -114,6 +164,38 @@ impl NavigationShell {
     pub fn with_settings_visible(mut self, visible: bool) -> Self {
         self.desc.is_settings_visible = visible;
         self
+    }
+
+    /// 设置底部内置 `Settings` 导航项的本地化显示文案（默认 `"Settings"`）。
+    #[must_use]
+    pub fn with_settings_label(mut self, label: impl Into<String>) -> Self {
+        self.desc = self.desc.settings_label(label);
+        self
+    }
+
+    /// 配置内容区默认水平布局策略（默认居中限宽 `READABLE_FORM_MAX_WIDTH`）。
+    #[must_use]
+    pub const fn with_content_layout(mut self, layout: NavigationContentLayout) -> Self {
+        self.content_layout = layout;
+        self
+    }
+
+    /// 显式将内容区切换为全宽模式（退出默认居中限宽约束）。
+    #[must_use]
+    pub const fn with_full_width_content(mut self) -> Self {
+        self.content_layout = NavigationContentLayout::FullWidth;
+        self
+    }
+
+    /// 动态更新内容区水平布局策略。
+    pub fn set_content_layout(&mut self, layout: NavigationContentLayout) {
+        self.content_layout = layout;
+    }
+
+    /// 读取当前内容区水平布局策略。
+    #[must_use]
+    pub const fn content_layout(&self) -> NavigationContentLayout {
+        self.content_layout
     }
 
     /// 设置初始选中的导航项 ID。
@@ -344,6 +426,20 @@ impl NavigationShell {
     #[must_use]
     pub fn content_body_rect(&self) -> Rect {
         self.last_layout.content_body_rect()
+    }
+
+    /// 按当前 [`NavigationContentLayout`] 策略（默认水平居中限宽）投影后的内容区内部矩形。
+    #[must_use]
+    pub fn centered_content_rect(&self) -> Rect {
+        self.content_layout
+            .apply(self.last_layout.content_inner_rect)
+    }
+
+    /// 按当前 [`NavigationContentLayout`] 策略（默认水平居中限宽）投影后的避让页头内容体矩形。
+    #[must_use]
+    pub fn centered_content_body_rect(&self) -> Rect {
+        self.content_layout
+            .apply(self.last_layout.content_body_rect())
     }
 
     /// 最近一次布局求解得到的导航轨矩形。
@@ -852,5 +948,29 @@ mod tests {
         let _ = shell.tick(f32::INFINITY);
         assert!(shell.layout().pane_rect.size.x.is_finite());
         assert!(shell.layout().content_rect.size.x.is_finite());
+    }
+
+    #[test]
+    fn navigation_shell_centers_content_by_default_and_allows_full_width_opt_out() {
+        let items = vec![NavigationViewMenuItem::Item(
+            NavigationViewItem::new(1, "Home").with_id("home"),
+        )];
+        let mut shell = NavigationShell::new(items).with_selected(1);
+        shell.sync_bounds(Rect::new(0.0, 0.0, 1800.0, 900.0));
+
+        let inner = shell.content_inner_rect();
+        let centered = shell.centered_content_rect();
+        assert!(inner.width() > 1000.0);
+        assert!((centered.width() - 1000.0).abs() < 1e-3);
+        assert!(centered.origin.x > inner.origin.x);
+        assert!((centered.center().x - inner.center().x).abs() < 1e-3);
+
+        // 显式全宽逃生舱应完整铺满内容区。
+        let mut full_shell = shell.with_full_width_content();
+        full_shell.sync_bounds(Rect::new(0.0, 0.0, 1800.0, 900.0));
+        assert_eq!(
+            full_shell.centered_content_rect(),
+            full_shell.content_inner_rect()
+        );
     }
 }

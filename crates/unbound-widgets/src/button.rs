@@ -1170,8 +1170,17 @@ pub fn emit_button_with_tokens(
     }
 
     // 标签：与按钮同 `z`，稍后通过 `SubElement::Content` 绘制。
+    // 只要存在前置/后置图元、加载态 Spinner、预留加载槽或下拉箭头，就必须按 `cursor` 重排标签，
+    // 防止直调 `emit_button` 且未显式开启 `centre_label` 时图标与文字贴紧或重叠。
     if !hide_label_for_loading && let Some(ink) = ink {
-        if desc.centre_label || desc.left_align {
+        if desc.centre_label
+            || desc.left_align
+            || desc.loading
+            || desc.reserve_loading_slot
+            || leading_shell_icon
+            || trailing_shell_icon
+            || desc.dropdown_chevron
+        {
             let offset = Vec2::new(
                 cursor - ink.min().x,
                 rect.center().y - (ink.min().y + ink.height() * 0.5),
@@ -2430,5 +2439,43 @@ mod tests {
         let cy = arcs[0].local_pos[1] + arcs[0].size[1] * 0.5;
         assert!((cx - btn_rect.center().x).abs() < 1e-3);
         assert!((cy - btn_rect.center().y).abs() < 1e-3);
+    }
+
+    #[test]
+    fn loading_button_keeps_content_gap_between_spinner_and_label() {
+        // 宽按钮（无前置图标）进入加载态时，即便未显式设置 centre_label，Spinner 与文字也必须保持 BUTTON_CONTENT_GAP 间距。
+        let btn_rect = Rect::new(0.0, 0.0, 180.0, 40.0);
+        let mut loading_btn = ButtonDesc::new(btn_rect, "Running...")
+            .with_size(ButtonSize::Lg)
+            .with_loading(true);
+        loading_btn.centre_label = false;
+
+        let mut glyphs = vec![GlyphQuad {
+            rect: Rect::new(60.0, 12.0, 60.0, 16.0),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            layer: 0,
+            color: false,
+            msdf: false,
+            phase: 0,
+        }];
+        let out = emit_button(1, &loading_btn, ControlState::default(), &mut glyphs);
+        let arc = out
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::Arc)
+            .expect("loading spinner arc must be emitted");
+        let glyph = out
+            .primitives
+            .iter()
+            .find(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
+            .expect("label glyph must be emitted on wide loading button");
+        let spinner_center_x = arc.local_pos[0] + arc.size[0] * 0.5;
+        let spinner_visual_right = spinner_center_x + BUTTON_LOADING_SIZE * 0.5;
+        let label_left = glyph.local_pos[0];
+        let gap = label_left - spinner_visual_right;
+        assert!(
+            (gap - BUTTON_CONTENT_GAP).abs() < 0.5,
+            "spinner visual right ({spinner_visual_right}) and label left ({label_left}) must keep BUTTON_CONTENT_GAP ({BUTTON_CONTENT_GAP}), got {gap}"
+        );
     }
 }

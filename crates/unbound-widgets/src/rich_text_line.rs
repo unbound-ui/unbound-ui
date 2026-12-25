@@ -95,6 +95,12 @@ impl RichTextLineDesc {
         }
     }
 
+    /// 构造默认开启自动换行与顶部对齐的富文本描述符（适用于卡片正文、更新说明等容器内长文本）。
+    #[must_use]
+    pub fn wrapped(text: impl Into<String>, spans: Vec<TextSpan>) -> Self {
+        Self::new(Rect::ZERO, text, spans).with_word_wrap(true)
+    }
+
     /// Override the base text style.
     #[must_use]
     pub fn with_base_style(mut self, style: TextStyle) -> Self {

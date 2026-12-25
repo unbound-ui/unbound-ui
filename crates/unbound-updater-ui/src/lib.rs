@@ -4,10 +4,12 @@
 //! 本 crate 重导出 `unbound-updater` 全部公开类型，便于宿主应用一站式接入更新引擎与设置中心。
 
 pub mod i18n;
+pub mod network_client;
 pub mod runtime;
 pub mod staging_hygiene;
 
 pub use i18n::{UpdaterUiStrings, managed_readonly_hint_for_locale};
+pub use network_client::{UnifiedDownloadClient, network_profile_from_settings_store};
 pub use runtime::{
     AppUpdaterConfig, AppUpdaterRuntime, BridgeEventOutcome, BridgeHostAction,
     ConnectivityDiagnostic, DEFAULT_AUTO_CHECK_RETRY_DELAYS, DEFAULT_AUTO_DOWNLOAD_RETRY_DELAYS,

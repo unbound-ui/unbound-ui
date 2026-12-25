@@ -1467,14 +1467,15 @@ impl UiWidget for ButtonDesc {
         if desc.loading {
             desc.loading_phase = state.phase();
         }
-        desc.centre_label =
-            desc.effective_widget_icon() != crate::shell::WidgetIcon::None || desc.dropdown_chevron;
         let has_widget_icon = desc.effective_widget_icon() != crate::shell::WidgetIcon::None;
+        // 加载态或预留加载槽时同样存在前置图元，必须开启内容组居中以保证 Spinner 与文字间距恒定。
+        desc.centre_label =
+            has_widget_icon || desc.dropdown_chevron || desc.loading || desc.reserve_loading_slot;
         let icon_extra = if has_widget_icon {
             desc.effective_icon_size()
                 .max(crate::button::BUTTON_LOADING_SIZE)
                 + crate::button::BUTTON_CONTENT_GAP
-        } else if desc.reserve_loading_slot {
+        } else if desc.reserve_loading_slot || desc.loading {
             crate::button::BUTTON_LOADING_SIZE + crate::button::BUTTON_CONTENT_GAP
         } else {
             0.0

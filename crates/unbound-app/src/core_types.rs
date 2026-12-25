@@ -1439,6 +1439,62 @@ pub enum LogicalScrollSource {
     BringIntoView,
 }
 
+/// 导航内容区可滚动页面布局配置（默认水平居中并按 `READABLE_FORM_MAX_WIDTH` 限宽）。
+///
+/// 特殊全宽页面（如画布、宽表格或自定义多栏布局）可通过 [`Self::full_width`] 显式退出默认居中约束。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NavigationContentPageConfig {
+    /// 是否默认水平居中并约束最大可读宽度（默认 `true`）。
+    pub centered: bool,
+    /// 居中模式下的最大可读内容宽度（默认 `READABLE_FORM_MAX_WIDTH = 1000.0`）。
+    pub max_width: f32,
+    /// 滚动视口内边距（默认左右 `28px`、上 `24px`、下 `32px`）。
+    pub padding: unbound_abi::Edges,
+    /// 内容列内部垂直间距（默认 `20px`）。
+    pub gap: f32,
+}
+
+impl Default for NavigationContentPageConfig {
+    fn default() -> Self {
+        Self {
+            centered: true,
+            max_width: unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH,
+            padding: unbound_abi::Edges::ltrb(28.0, 24.0, 28.0, 32.0),
+            gap: 20.0,
+        }
+    }
+}
+
+impl NavigationContentPageConfig {
+    /// 显式切换为全宽模式（关闭默认水平居中与最大宽度约束）。
+    #[must_use]
+    pub const fn full_width(mut self) -> Self {
+        self.centered = false;
+        self
+    }
+
+    /// 覆写居中模式下的最大内容宽度（逻辑像素）。
+    #[must_use]
+    pub const fn max_width(mut self, max_width: f32) -> Self {
+        self.max_width = max_width;
+        self
+    }
+
+    /// 覆写滚动视口内边距。
+    #[must_use]
+    pub const fn padding(mut self, padding: unbound_abi::Edges) -> Self {
+        self.padding = padding;
+        self
+    }
+
+    /// 覆写内容列内部垂直间距。
+    #[must_use]
+    pub const fn gap(mut self, gap: f32) -> Self {
+        self.gap = gap;
+        self
+    }
+}
+
 /// 声明式滚动视图配置对象（统一取代 `scroll_view*` 与 `adaptive_scroll_view*` 系列重载）。
 #[derive(Clone, Debug)]
 pub struct ScrollViewConfig {

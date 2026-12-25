@@ -616,9 +616,9 @@ pub use context::motion::resolve_background_picture_path;
 pub use core_types::{
     AnimationDemand, AppEvent, AppEventSender, AppKey, DirtyFlags, EdgeAutoScrollLease,
     ErasedUiWidget, ImeUpdate, KeyDiscriminator, LogicalScrollSource, LogicalViewportArea,
-    Modifiers, PresentShortCircuitInput, ROOT, ScrollViewConfig, TabHitTarget,
-    VirtualViewportConfig, apply_pointer_move_frame_pacing, combine_widget_zoom, const_fnv1a_hash,
-    cursor_icon_from_kind, cursor_kind_from_node_icon, mix_key,
+    Modifiers, NavigationContentPageConfig, PresentShortCircuitInput, ROOT, ScrollViewConfig,
+    TabHitTarget, VirtualViewportConfig, apply_pointer_move_frame_pacing, combine_widget_zoom,
+    const_fnv1a_hash, cursor_icon_from_kind, cursor_kind_from_node_icon, mix_key,
     should_short_circuit_identical_present,
 };
 pub(crate) use core_types::{
