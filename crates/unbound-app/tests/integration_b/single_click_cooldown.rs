@@ -241,20 +241,21 @@ fn single_click_cooldown_pre_gate_protects_overlay_light_dismiss() {
     let _ = rt.frame(0.016);
     assert!(rt.app().popover_open, "popover should be open after click");
 
-    // 冷却期内（dt = 36ms < 100ms）在浮层外部产生微动左键按下与释放：不得误关浮层。
+    // 冷却期内（dt = 36ms < 100ms）在原触发按钮上产生同目标微动左键按下与释放：
+    // 仍被前置闸门拦截，不得误关刚打开的浮层。
     let _ = rt.frame(0.020);
-    let _ = rt.pointer_down(outside_pos, PointerButton::Left);
+    let _ = rt.pointer_down(btn_center, PointerButton::Left);
     let _ = rt.frame(0.005);
-    let _ = rt.pointer_up(outside_pos, PointerButton::Left);
+    let _ = rt.pointer_up(btn_center, PointerButton::Left);
     let _ = rt.frame(0.016);
     assert!(
         rt.app().popover_open,
-        "chatter within cooldown must not light-dismiss newly opened popover"
+        "same-target chatter within cooldown must not light-dismiss newly opened popover"
     );
     assert!(rt.app().overlay_dismissals.is_empty());
 
-    // 超过冷却期后再点击浮层外部：正常触发轻关闭。
-    let _ = rt.frame(0.100);
+    // 仍在冷却期内（dt = 57ms < 100ms）快速点击浮层外部空白处（非同目标微动）：
+    // 放行外部轻退逻辑，正常触发轻关闭。
     let _ = rt.pointer_down(outside_pos, PointerButton::Left);
     let _ = rt.pointer_up(outside_pos, PointerButton::Left);
     let _ = rt.frame(0.016);

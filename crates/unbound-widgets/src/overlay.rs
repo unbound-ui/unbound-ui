@@ -1186,11 +1186,35 @@ impl OverlayKind {
         )
     }
 
-    /// 当指针命中该浮层时，是否应视为遮挡其下方的受管轻退目标（`Toast` / `Tooltip` / `HoverPreview` 对下层轻退透明）。
+    /// 当指针命中该浮层时，是否应视为遮挡其下方的受管轻退目标。
+    ///
+    /// 仅交互阻断层（`Modal` / `Popover` / `Menu`）构成遮挡；非阻断常驻层
+    /// （`FloatingChrome` / `WindowOverlay` / `Toast` / `Tooltip` / `HoverPreview`）
+    /// 对下层可轻退目标透明。
     #[inline]
     #[must_use]
     pub const fn occludes_lower_dismiss_targets(self) -> bool {
-        !matches!(self, Self::Toast | Self::Tooltip | Self::HoverPreview)
+        !self.is_non_blocking()
+    }
+
+    /// 判断在外部点击级联轻退扫描中，该浮层是否作为阻断屏障（`hit_barrier`）截断下层轻退。
+    ///
+    /// 统一遮挡与轻退屏障真值源（ADR-0150）：
+    /// - `Modal`：全屏模态屏障，无论点击位置均无条件阻断下层轻退；
+    /// - `Popover` / `Menu`：点击命中自身边界内时阻断下层轻退，边界外时轻退并继续向下级联；
+    /// - `Toast`：边界外时完全透明跳过；命中自身边界内时阻断下层轻退以维持既有 Toast 交互保护；
+    /// - `FloatingChrome` / `WindowOverlay` / `HoverPreview` / `Tooltip`：永不阻断下层轻退。
+    #[inline]
+    #[must_use]
+    pub const fn blocks_outside_light_dismiss_cascade(self, point_inside: bool) -> bool {
+        match self {
+            Self::Modal => true,
+            Self::Popover | Self::Menu | Self::Toast => point_inside,
+            Self::FloatingChrome
+            | Self::WindowOverlay
+            | Self::HoverPreview
+            | Self::Tooltip => false,
+        }
     }
 }
 
@@ -2016,6 +2040,31 @@ impl OverlayStack {
             .map(|(_, entry)| entry)
     }
 
+    /// 返回当前可见且可轻关闭（非 `Tooltip`，即 `Popover` / `Menu`）的最顶层浮层条目，
+    /// 跳过栈顶非轻退常驻层（`FloatingChrome` / `WindowOverlay` / `Toast` / `HoverPreview`）；
+    /// 若其上方存在 `Modal` 屏障则返回 `None`。
+    #[must_use]
+    pub fn top_light_dismiss(&self) -> Option<&OverlayEntry> {
+        let mut visible: Vec<(usize, u64)> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(idx, entry)| !entry.anchor_clipped && !self.is_escape_only(*idx))
+            .map(|(idx, _)| (idx, self.key_of_index(idx)))
+            .collect();
+        visible.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+        for (idx, _) in visible {
+            let entry = &self.entries[idx];
+            if entry.kind == OverlayKind::Modal {
+                return None;
+            }
+            if entry.kind != OverlayKind::Tooltip && entry.kind.light_dismiss() {
+                return Some(entry);
+            }
+        }
+        None
+    }
+
     /// 锚点仍在裁剪区域内的所有条目（忽略仅注册 `Escape` 退栈的轻量条目）。
     ///
     /// 绘制时遍历此方法而非 [`Self::entries`]，以便锚点被裁剪时隐藏弹窗但保留在栈中。
@@ -2120,17 +2169,37 @@ impl OverlayStack {
     }
 
     /// 处理外部点击：当点击点位于最顶层可轻触关闭浮层的边界外时关闭它。
+    ///
+    /// 与 [`Self::peek_outside_cascade`] 共享 [`OverlayKind::blocks_outside_light_dismiss_cascade`]
+    /// 契约：跳过非轻退常驻层（`FloatingChrome` / `WindowOverlay` / `HoverPreview` / 未命中的 `Toast`），
+    /// 遇 `Modal` 或命中 `Popover` / `Menu` / `Toast` 自身边界时即止。
     pub fn close_outside(&mut self, point: Vec2) -> Option<u64> {
-        let (_, entry) = self
+        let mut visible: Vec<(usize, u64)> = self
             .entries
             .iter()
             .enumerate()
             .filter(|(idx, entry)| !entry.anchor_clipped && !self.is_escape_only(*idx))
-            .max_by_key(|(idx, _)| self.key_of_index(*idx))?;
-        if !entry.kind.light_dismiss() || entry.bounds.contains_point(point) {
-            return None;
+            .map(|(idx, _)| (idx, self.key_of_index(idx)))
+            .collect();
+        visible.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+
+        let mut target_node = None;
+        for (idx, _) in visible {
+            let entry = &self.entries[idx];
+            let point_inside = entry.bounds.contains_point(point);
+            if entry.kind.blocks_outside_light_dismiss_cascade(point_inside) {
+                return None;
+            }
+            if !entry.kind.light_dismiss() {
+                continue;
+            }
+            if entry.kind == OverlayKind::Tooltip && point_inside {
+                return None;
+            }
+            target_node = Some(entry.node);
+            break;
         }
-        let node = entry.node;
+        let node = target_node?;
         self.close(node);
         Some(node)
     }
@@ -2157,16 +2226,17 @@ impl OverlayStack {
                 result.closed_nodes.push(entry.node);
                 continue;
             }
-            if entry.kind == OverlayKind::HoverPreview {
-                // HoverPreview 生命周期由 HoverPreviewSession 唯一托管：对外部点击级联透明，
-                // 不置 hit_barrier 截断下层 Popover / Menu 轻关闭，也不越权写入 closed_nodes。
-                continue;
-            }
             if hit_barrier {
                 continue;
             }
-            if !entry.kind.light_dismiss() || entry.bounds.contains_point(point) {
+            let point_inside = entry.bounds.contains_point(point);
+            if entry.kind.blocks_outside_light_dismiss_cascade(point_inside) {
                 hit_barrier = true;
+                continue;
+            }
+            if !entry.kind.light_dismiss() {
+                // 非模态常驻层（FloatingChrome / WindowOverlay / HoverPreview / 未命中的 Toast）
+                // 自身不轻退，也不阻断下层 Popover / Menu 轻退。
                 continue;
             }
             result.closed_nodes.push(entry.node);
@@ -4183,6 +4253,115 @@ mod tests {
         let preview_inside = stack.peek_outside_cascade(inside_preview);
         assert_eq!(preview_inside.closed_nodes, vec![101]);
         assert!(!preview_inside.closed_nodes.contains(&202));
+    }
+
+    #[test]
+    fn outside_dismiss_skips_higher_floating_chrome_window_overlay_and_missed_toast_while_modal_blocks()
+    {
+        let popover_rect = Rect::new(20.0, 60.0, 180.0, 140.0);
+        let menu_rect = Rect::new(220.0, 60.0, 160.0, 120.0);
+        let chrome_rect = Rect::new(420.0, 40.0, 200.0, 48.0);
+        let win_overlay_rect = Rect::new(420.0, 120.0, 200.0, 64.0);
+        let toast_rect = Rect::new(420.0, 220.0, 240.0, 56.0);
+        let blank_outside = Vec2::new(760.0, 420.0);
+
+        // 1. Popover/Menu 低于后挂载的 FloatingChrome / WindowOverlay / Toast：
+        //    点击外部空白处时，三类非轻退常驻层均透明跳过，下层 Popover 与 Menu 全部轻退。
+        let mut stack = OverlayStack::new();
+        stack.push(OverlayEntry::popover(
+            1,
+            OverlayAnchor::Mounted(MountedKey::from_raw(10)),
+            popover_rect,
+        ));
+        stack.push(OverlayEntry::menu(2, 20, menu_rect));
+        stack.push(OverlayEntry::floating_chrome(3, chrome_rect));
+        stack.push(OverlayEntry::window_overlay(4, win_overlay_rect));
+        stack.push(OverlayEntry::toast(5, toast_rect));
+
+        // top_light_dismiss 跳过栈顶非轻退层，准确返回最顶层 Menu。
+        assert_eq!(stack.top_light_dismiss().map(|e| e.node), Some(2));
+
+        let preview = stack.peek_outside_cascade(blank_outside);
+        assert_eq!(preview.closed_nodes, vec![2, 1]);
+        assert!(preview.closed_non_tooltip);
+        assert!(preview.consumes_outside_pointer);
+
+        // close_outside 同样跳过栈顶非轻退常驻层，关闭最顶层 Menu。
+        let mut single_stack = stack.clone();
+        assert_eq!(single_stack.close_outside(blank_outside), Some(2));
+        assert!(!single_stack.contains(2));
+        assert!(single_stack.contains(1));
+        assert!(single_stack.contains(3));
+        assert!(single_stack.contains(4));
+        assert!(single_stack.contains(5));
+
+        // 2. 点击命中 FloatingChrome 或 WindowOverlay 自身区域时，允许下层 Popover/Menu 正常轻退。
+        let inside_chrome = chrome_rect.center();
+        let chrome_preview = stack.peek_outside_cascade(inside_chrome);
+        assert_eq!(chrome_preview.closed_nodes, vec![2, 1]);
+        assert!(chrome_preview.closed_non_tooltip);
+
+        let inside_win_overlay = win_overlay_rect.center();
+        let win_preview = stack.peek_outside_cascade(inside_win_overlay);
+        assert_eq!(win_preview.closed_nodes, vec![2, 1]);
+        assert!(win_preview.closed_non_tooltip);
+
+        // 3. 点击命中 Toast 自身区域时，维持 ADR-0150 交互保护契约，阻断下层 Popover/Menu 轻退。
+        let inside_toast = toast_rect.center();
+        let toast_preview = stack.peek_outside_cascade(inside_toast);
+        assert!(toast_preview.closed_nodes.is_empty());
+        assert!(!toast_preview.closed_non_tooltip);
+        let mut toast_single = stack.clone();
+        assert_eq!(toast_single.close_outside(inside_toast), None);
+
+        // 真正执行级联关闭（点击 FloatingChrome 自身）：仅关下层 Menu/Popover，保留三类常驻层。
+        let actual = stack.close_outside_cascade_result(inside_chrome);
+        assert_eq!(actual.closed_nodes, vec![2, 1]);
+        assert!(!stack.contains(1));
+        assert!(!stack.contains(2));
+        assert!(stack.contains(3));
+        assert!(stack.contains(4));
+        assert!(stack.contains(5));
+
+        // 4. Modal 仍作为全屏屏障无条件阻断下层轻退（含点击 Modal 外部与内部）。
+        let mut modal_stack = OverlayStack::new();
+        modal_stack.push(OverlayEntry::popover(
+            11,
+            OverlayAnchor::Mounted(MountedKey::from_raw(110)),
+            popover_rect,
+        ));
+        modal_stack.push(OverlayEntry::modal(
+            12,
+            Rect::new(100.0, 100.0, 300.0, 200.0),
+            ScopeId::from_raw(12),
+        ));
+        assert_eq!(modal_stack.top_light_dismiss(), None);
+        assert!(
+            modal_stack
+                .peek_outside_cascade(blank_outside)
+                .closed_nodes
+                .is_empty()
+        );
+        assert_eq!(modal_stack.close_outside(blank_outside), None);
+        assert!(modal_stack.contains(11));
+        assert!(modal_stack.contains(12));
+
+        // 5. 统一真值源校验：occludes_lower_dismiss_targets 与 is_non_blocking 严格互补。
+        for kind in [
+            OverlayKind::FloatingChrome,
+            OverlayKind::WindowOverlay,
+            OverlayKind::Popover,
+            OverlayKind::Menu,
+            OverlayKind::HoverPreview,
+            OverlayKind::Tooltip,
+            OverlayKind::Toast,
+            OverlayKind::Modal,
+        ] {
+            assert_eq!(
+                kind.occludes_lower_dismiss_targets(),
+                !kind.is_non_blocking()
+            );
+        }
     }
 
     #[test]
