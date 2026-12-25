@@ -270,6 +270,7 @@ fn headless_multi_window_host_preserves_hooks_extensions_and_viewport() {
             })),
             on_harness_ready: None,
             smoke_frames: None,
+            ..HeadlessMultiWindowHooks::default()
         };
         run_headless_multi_window_host_with_hooks(
             primary_cfg,

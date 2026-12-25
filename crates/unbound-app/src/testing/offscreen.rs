@@ -297,6 +297,21 @@ pub struct OffscreenTestHarness<A: Application> {
 impl<A: Application> OffscreenTestHarness<A> {
     /// 尝试构造 L3 离屏测试宿主；当环境中无可用 Vulkan/软光栅设备时返回 `Err` 供测试显式跳过。
     pub fn try_new(app: A, width: u32, height: u32) -> Result<Self, OffscreenInitError> {
+        Self::try_new_with_host_capabilities(
+            app,
+            width,
+            height,
+            crate::host_capabilities::HostCapabilities::desktop_app(),
+        )
+    }
+
+    /// 按显式 [`crate::host_capabilities::HostCapabilities`] 尝试构造 L3 离屏测试宿主。
+    pub fn try_new_with_host_capabilities(
+        app: A,
+        width: u32,
+        height: u32,
+        host_capabilities: crate::host_capabilities::HostCapabilities,
+    ) -> Result<Self, OffscreenInitError> {
         let w = width.max(1);
         let h = height.max(1);
         let gpu = shared_offscreen_gpu()?;
@@ -317,7 +332,11 @@ impl<A: Application> OffscreenTestHarness<A> {
             return Err(OffscreenInitError::RendererInit(err.to_string()));
         }
 
-        let mut runtime = AppRuntime::new(app, Vec2::new(w as f32, h as f32));
+        let mut runtime = AppRuntime::with_host_capabilities(
+            app,
+            Vec2::new(w as f32, h as f32),
+            host_capabilities,
+        );
         let video_tier = renderer.video_upload_capabilities().active_tier;
         runtime.asset_hub_mut().set_video_upload_tier(video_tier);
         let bc7_caps = renderer.compressed_texture_capabilities();

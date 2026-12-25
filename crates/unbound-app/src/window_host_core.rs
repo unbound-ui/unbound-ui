@@ -1761,7 +1761,7 @@ pub(crate) struct WindowAppearanceHost<'a> {
     pub(crate) renderer: &'a mut Option<Renderer>,
     pub(crate) surface_alpha: &'a mut SurfaceAlpha,
     pub(crate) swapchain_dirty: &'a mut bool,
-    pub(crate) app_icon: &'a crate::icon::AppIcon,
+    pub(crate) app_icon: Option<&'a crate::icon::AppIcon>,
     pub(crate) applied_icon_dark: &'a mut Option<bool>,
 }
 
@@ -1814,9 +1814,11 @@ impl WindowAppearanceHost<'_> {
         self.apply_appearance_diff(window, diff);
         let is_dark = is_dark_window_icon_theme(theme);
         if *self.applied_icon_dark != Some(is_dark) {
-            let icon = self.app_icon.to_window_icon_for_theme(is_dark);
-            if !icon.is_empty() {
-                let _ = window.set_window_icon(&icon);
+            if let Some(app_icon) = self.app_icon {
+                let icon = app_icon.to_window_icon_for_theme(is_dark);
+                if !icon.is_empty() {
+                    let _ = window.set_window_icon(&icon);
+                }
             }
             *self.applied_icon_dark = Some(is_dark);
         }

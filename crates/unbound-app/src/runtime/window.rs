@@ -310,7 +310,7 @@ impl<A: Application> AppRuntime<A> {
                 crate::splash::WakeHandle::new(),
             ),
             last_seen_external_drag_probe_gen: 0,
-            managed_external_drag_hud_enabled: true,
+            managed_external_drag_hud_enabled: host_capabilities.external_drag_hud,
             managed_external_drag_hud: None,
             active_managed_external_drag_hud_carrier: None,
             drag_proxy_content: None,
@@ -419,6 +419,10 @@ impl<A: Application> AppRuntime<A> {
             last_programmatic_focus_key: None,
             host_capabilities,
         };
+        // 按单窗宿主能力同步跨窗停靠开关。
+        runtime
+            .ctx
+            .set_dock_drop_enabled(host_capabilities.cross_window_docking);
         // `init` 中调度的定时器相对于零时钟可能已到期；
         // 在首帧推进越过它之前先将其入队，并同步 `init` 期间入队的 3D 网格视口命令。
         runtime.collect_timer_requests();

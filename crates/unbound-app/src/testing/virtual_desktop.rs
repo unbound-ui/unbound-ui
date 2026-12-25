@@ -555,11 +555,37 @@ impl<A: Application> VirtualDesktopHarness<A> {
     where
         F: MultiWindowFactory<A> + 'static,
     {
+        Self::new_with_host(
+            primary_config,
+            crate::host_capabilities::HostCapabilities::desktop_app(),
+            factory,
+        )
+    }
+
+    /// 按显式主窗宿主能力创建纯 CPU L2 无头多窗虚拟桌面测试宿主。
+    #[must_use]
+    pub fn new_with_host<F>(
+        primary_config: WindowConfig,
+        host_capabilities: crate::host_capabilities::HostCapabilities,
+        factory: F,
+    ) -> Self
+    where
+        F: MultiWindowFactory<A> + 'static,
+    {
         let primary_id = WindowId(1);
         let default_monitors = vec![default_primary_monitor()];
-        let mut coordinator = MultiWindowCoordinator::new(primary_config.clone(), factory);
+        let primary_config = host_capabilities.apply_to_window_config(primary_config);
+        let mut coordinator = MultiWindowCoordinator::new_with_host(
+            primary_config.clone(),
+            host_capabilities,
+            factory,
+        );
         coordinator.set_headless_work_areas(default_monitors.clone());
-        coordinator.register_headless_window(primary_id, primary_config);
+        coordinator.register_headless_window_with_host(
+            primary_id,
+            primary_config,
+            host_capabilities,
+        );
         coordinator.simulate_window_focus_event(primary_id, true);
 
         Self {
@@ -611,8 +637,25 @@ impl<A: Application> VirtualDesktopHarness<A> {
     where
         F: MultiWindowFactory<A> + 'static,
     {
+        Self::try_new_offscreen_with_host(
+            primary_config,
+            crate::host_capabilities::HostCapabilities::desktop_app(),
+            factory,
+        )
+    }
+
+    /// 按显式主窗宿主能力尝试创建启用 L3 多窗离屏 Vulkan 渲染模式的虚拟桌面测试宿主。
+    #[cfg(feature = "offscreen")]
+    pub fn try_new_offscreen_with_host<F>(
+        primary_config: WindowConfig,
+        host_capabilities: crate::host_capabilities::HostCapabilities,
+        factory: F,
+    ) -> Result<Self, OffscreenInitError>
+    where
+        F: MultiWindowFactory<A> + 'static,
+    {
         let _ = shared_offscreen_gpu()?;
-        let mut harness = Self::new(primary_config, factory);
+        let mut harness = Self::new_with_host(primary_config, host_capabilities, factory);
         harness.offscreen_enabled = true;
         Ok(harness)
     }
@@ -958,9 +1001,56 @@ impl<A: Application> VirtualDesktopHarness<A> {
         self.coordinator.drag_proxy_ghost()
     }
 
+    /// 查询指定窗口绑定的宿主能力快照。
+    #[must_use]
+    pub fn window_host_capabilities(
+        &self,
+        id: WindowId,
+    ) -> Option<crate::host_capabilities::HostCapabilities> {
+        self.coordinator.window_host_capabilities(id)
+    }
+
+    /// 查询指定窗口绑定的宿主预设档位。
+    #[must_use]
+    pub fn window_host_profile(
+        &self,
+        id: WindowId,
+    ) -> Option<crate::host_capabilities::HostProfile> {
+        self.coordinator.window_host_profile(id)
+    }
+
     /// 通过真实 [`WindowLaunchToken`] 配对流程打开一扇新窗口（支持标准副窗、幽灵窗与浮岛）。
     pub fn open_window(&mut self, config: WindowConfig) -> WindowId {
         self.open_window_with_token(config).0
+    }
+
+    /// 按显式单窗 [`crate::host_capabilities::HostCapabilities`] 打开一扇新窗口（支持混合拓扑，如 BareSurface 主窗 + DesktopApp 调试窗）。
+    pub fn open_window_with_host(
+        &mut self,
+        mut config: WindowConfig,
+        host_capabilities: crate::host_capabilities::HostCapabilities,
+    ) -> WindowId {
+        let token = config
+            .launch_token
+            .unwrap_or_else(|| self.coordinator.allocate_launch_token());
+        config.launch_token = Some(token);
+        let config = host_capabilities.apply_to_window_config(config);
+        self.coordinator
+            .queue_window_with_host(config, host_capabilities);
+        let popped = self
+            .coordinator
+            .take_pending_window_by_token(token)
+            .expect("just queued window request");
+        let id = self.allocate_window_id();
+        let paired = self
+            .coordinator
+            .register_headless_window_by_token(id, token);
+        if paired.is_none() {
+            self.coordinator
+                .register_headless_window_with_host(id, popped, host_capabilities);
+        }
+        self.sync_single_window_scale_from_monitors(id);
+        id
     }
 
     /// 通过真实 [`WindowLaunchToken`] 配对流程打开新窗口，同时返回配对令牌。
