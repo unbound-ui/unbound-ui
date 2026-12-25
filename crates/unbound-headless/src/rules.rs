@@ -146,12 +146,20 @@ fn escape(input: &str) -> String {
     out
 }
 
+struct SweepEntry<'a> {
+    min_x: f32,
+    max_x: f32,
+    min_y: f32,
+    max_y: f32,
+    node: &'a crate::frame::NodeSnapshot,
+}
+
 /// 运行全部检查器。诊断结果按 `(rule, node)` 排序以确保输出确定性。
 ///
 #[must_use]
 pub fn check(frame: &Frame) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
-    let mut flow: Vec<&crate::frame::NodeSnapshot> = Vec::new();
+    let mut flow: Vec<SweepEntry<'_>> = Vec::new();
     for node in &frame.nodes {
         check_node_finite(frame, node, &mut diagnostics);
         check_node_kind(frame, node, &mut diagnostics);
@@ -338,40 +346,61 @@ fn check_node_kind(
 fn check_node_siblings<'a>(
     frame: &'a Frame,
     parent: &crate::frame::NodeSnapshot,
-    flow: &mut Vec<&'a crate::frame::NodeSnapshot>,
+    flow: &mut Vec<SweepEntry<'a>>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     if parent.children.len() < 2 {
         return;
     }
     flow.clear();
-    flow.extend(
-        parent
-            .children
-            .iter()
-            .filter_map(|id| frame.get(*id))
-            .filter(|node| !node.overlays_siblings && node.rect.is_finite()),
-    );
+    for &id in &parent.children {
+        let Some(node) = frame.get(id) else {
+            continue;
+        };
+        if node.overlays_siblings || !node.rect.is_finite() {
+            continue;
+        }
+        let min_x = node.rect.origin.x;
+        let min_y = node.rect.origin.y;
+        let size_x = node.rect.size.x;
+        let size_y = node.rect.size.y;
+        if size_x <= 0.5 || size_y <= 0.5 {
+            continue;
+        }
+        let max_x = min_x + size_x;
+        let max_y = min_y + size_y;
+        if !max_x.is_finite() || !max_y.is_finite() {
+            continue;
+        }
+        flow.push(SweepEntry {
+            min_x,
+            max_x,
+            min_y,
+            max_y,
+            node,
+        });
+    }
     if flow.len() < 2 {
         return;
     }
     if flow.len() == 2 {
-        let (a, b) = if flow[0].rect.min().x <= flow[1].rect.min().x {
-            (flow[0], flow[1])
+        let (a, b) = if flow[0].min_x <= flow[1].min_x {
+            (&flow[0], &flow[1])
         } else {
-            (flow[1], flow[0])
+            (&flow[1], &flow[0])
         };
-        if b.rect.min().x < a.rect.max().x {
-            let overlap = a.rect.intersect(&b.rect);
-            if overlap.size.x > 0.5 && overlap.size.y > 0.5 {
+        if b.min_x < a.max_x - 0.5 && b.max_y > a.min_y + 0.5 && b.min_y < a.max_y - 0.5 {
+            let overlap_x = a.max_x.min(b.max_x) - b.min_x;
+            let overlap_y = a.max_y.min(b.max_y) - a.min_y.max(b.min_y);
+            if overlap_x > 0.5 && overlap_y > 0.5 {
                 push_snapshot(
                     frame,
                     diagnostics,
                     Rule::NoSiblingOverlap,
-                    b,
+                    b.node,
                     format!(
                         "overlaps sibling {} by {}×{}",
-                        a.id, overlap.size.x, overlap.size.y
+                        a.node.id, overlap_x, overlap_y
                     ),
                 );
             }
@@ -379,28 +408,39 @@ fn check_node_siblings<'a>(
         return;
     }
     flow.sort_unstable_by(|a, b| {
-        a.rect
-            .min()
-            .x
-            .total_cmp(&b.rect.min().x)
-            .then_with(|| a.id.cmp(&b.id))
+        a.min_x
+            .total_cmp(&b.min_x)
+            .then_with(|| a.node.id.cmp(&b.node.id))
     });
     for (i, a) in flow.iter().enumerate() {
+        let a_max_x = a.max_x;
+        let a_max_x_pad = a_max_x - 0.5;
+        let a_min_y = a.min_y;
+        let a_max_y = a.max_y;
+        let a_min_y_pad = a_min_y + 0.5;
+        let a_max_y_pad = a_max_y - 0.5;
         for b in &flow[i + 1..] {
-            if b.rect.min().x >= a.rect.max().x {
+            if b.min_x >= a_max_x_pad {
                 break;
             }
-            let overlap = a.rect.intersect(&b.rect);
+            if b.max_y <= a_min_y_pad || b.min_y >= a_max_y_pad {
+                continue;
+            }
+            let overlap_x = a_max_x.min(b.max_x) - b.min_x;
+            if overlap_x <= 0.5 {
+                continue;
+            }
+            let overlap_y = a_max_y.min(b.max_y) - a_min_y.max(b.min_y);
             // Sub-pixel touching is rounding error, not a layout defect.
-            if overlap.size.x > 0.5 && overlap.size.y > 0.5 {
+            if overlap_y > 0.5 {
                 push_snapshot(
                     frame,
                     diagnostics,
                     Rule::NoSiblingOverlap,
-                    b,
+                    b.node,
                     format!(
                         "overlaps sibling {} by {}×{}",
-                        a.id, overlap.size.x, overlap.size.y
+                        a.node.id, overlap_x, overlap_y
                     ),
                 );
             }
@@ -930,5 +970,38 @@ mod tests {
                 && !json.contains(",-inf"),
             "{json}"
         );
+    }
+
+    #[test]
+    fn same_column_grid_overlap_and_subpixel_touch_are_classified_accurately() {
+        let mut b = root();
+        // Two non-overlapping cells in the same column, plus a 0.5px sub-pixel touch.
+        b.open(NodeKind::Container, rect(0.0, 0.0, 40.0, 40.0), "Col0Row0");
+        b.close();
+        b.open(
+            NodeKind::Container,
+            rect(0.0, 39.5, 40.0, 40.0),
+            "Col0Touch",
+        );
+        b.close();
+        // One real vertical overlap in the same column (10px overlap).
+        let overlap_id = b.open(
+            NodeKind::Container,
+            rect(0.0, 69.5, 40.0, 40.0),
+            "Col0Overlap",
+        );
+        b.close();
+        // Another column separated on X, plus a degenerate hairline sibling.
+        b.open(NodeKind::Container, rect(40.0, 0.0, 40.0, 40.0), "Col1Row0");
+        b.close();
+        b.open(NodeKind::Container, rect(0.0, 0.0, 0.5, 40.0), "Hairline");
+        b.close();
+        b.close();
+
+        let diagnostics = check(&b.build());
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].rule, Rule::NoSiblingOverlap);
+        assert_eq!(diagnostics[0].node, overlap_id);
+        assert!(diagnostics[0].message.contains("40×10"), "{diagnostics:?}");
     }
 }
