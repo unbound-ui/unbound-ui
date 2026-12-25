@@ -241,7 +241,6 @@ pub(crate) fn visible_line_range_with_padding(
     (first_line, end_line)
 }
 
-
 /// 单行内的词法高亮片段（按字符列区间 `[start_col, end_col)` 着色）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct CodeHighlightSpan {
@@ -397,6 +396,8 @@ struct EditorSnapshot {
     source: String,
     cursor_line: usize,
     cursor_col: usize,
+    /// 快照对应的内容状态代际号（用于撤销/重做精准命中 `save_point`）。
+    content_generation: u64,
 }
 
 /// `emit_laid_out` 阶段使用的内部可变软换行缓存载荷（保证布局宽度变化时仅重建一次，后续静帧零开销）。
@@ -514,6 +515,12 @@ pub struct CodeEditorState {
     pub(crate) wrap_layout_build_count: u64,
     /// 布局后渲染期内部可变软换行缓存（当布局实测宽度与描述符宽度不一致时避免每帧重建）。
     pub(crate) emit_wrap_cache: WrapRenderCache,
+    /// 当前缓冲区内容对应的唯一状态代际号（初始或文档重置为 `0`）。
+    content_generation: u64,
+    /// 下一次新编辑分配的内容状态代际号（严格单调递增，确保分叉后永不与旧保存点碰撞）。
+    next_content_generation: u64,
+    /// 上次保存点对应的内容状态代际号（`None` 表示保存点已因编辑分叉或栈裁剪失效）。
+    saved_generation: Option<u64>,
     undo_stack: Vec<EditorSnapshot>,
     redo_stack: Vec<EditorSnapshot>,
 }
@@ -550,6 +557,9 @@ impl Default for CodeEditorState {
             wrap_layout_strategy: SoftWrapStrategy::Grapheme,
             wrap_layout_build_count: 0,
             emit_wrap_cache: WrapRenderCache::default(),
+            content_generation: 0,
+            next_content_generation: 1,
+            saved_generation: Some(0),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }
@@ -578,6 +588,9 @@ impl PartialEq for CodeEditorState {
             && self.drag_anchor == other.drag_anchor
             && self.revision == other.revision
             && self.preferred_visual_col == other.preferred_visual_col
+            && self.content_generation == other.content_generation
+            && self.next_content_generation == other.next_content_generation
+            && self.saved_generation == other.saved_generation
             && self.undo_stack == other.undo_stack
             && self.redo_stack == other.redo_stack
     }
@@ -774,6 +787,9 @@ impl CodeEditorState {
     ) {
         self.source = new_source;
         self.revision = 0;
+        self.content_generation = 0;
+        self.next_content_generation = 1;
+        self.saved_generation = Some(0);
         self.undo_stack.clear();
         self.redo_stack.clear();
         let max_line = self.line_count().saturating_sub(1);
@@ -806,9 +822,47 @@ impl CodeEditorState {
         self.synced_source_epoch = Some(epoch);
     }
 
-    /// 切换只读/可编辑模式。
+    /// 切换只读/可编辑模式（保持滚动偏移、光标位置、选区、撤销栈与保存点状态完全连续）。
     pub fn set_read_only(&mut self, read_only: bool) {
         self.read_only = read_only;
+    }
+
+    /// 将当前缓冲区内容代际标记为已保存（`save_point`）。
+    ///
+    /// 后续通过 `undo()` / `redo()` 回到该保存点时 [`Self::is_dirty`] 自动归零；
+    /// 若在撤销后产生新编辑分叉覆盖该保存点，则保存点失效并持续保持 `is_dirty() == true`。
+    pub fn mark_saved(&mut self) {
+        self.saved_generation = Some(self.content_generation);
+    }
+
+    /// 返回当前缓冲区是否存在相对上次保存点未保存的变更。
+    #[must_use]
+    pub const fn is_dirty(&self) -> bool {
+        match self.saved_generation {
+            Some(saved) => self.content_generation != saved,
+            None => true,
+        }
+    }
+
+    /// 返回当前缓冲区内容对应的状态代际号。
+    #[must_use]
+    pub const fn content_generation(&self) -> u64 {
+        self.content_generation
+    }
+
+    /// 返回当前仍可达的保存点代际号（若已因编辑分叉或撤销栈容量裁剪而不可达则返回 `None`）。
+    #[must_use]
+    pub const fn save_point_generation(&self) -> Option<u64> {
+        self.saved_generation
+    }
+
+    /// 在外部只读数据源整体替换后重置保存点为洁净态。
+    pub(crate) fn reset_save_point_clean(&mut self) {
+        self.content_generation = 0;
+        self.next_content_generation = 1;
+        self.saved_generation = Some(0);
+        self.undo_stack.clear();
+        self.redo_stack.clear();
     }
 
     /// 返回源码总行数（空源码计为 1 行，零堆分配）。
@@ -903,8 +957,11 @@ impl CodeEditorState {
     #[must_use]
     pub fn hit_test_line_col(&self, rect: Rect, pos: Vec2) -> (usize, usize) {
         let digits = (self.line_count().max(1).ilog10() as usize + 1).max(3);
-        let natural =
-            gutter_width_for_digits_zoomed(digits, self.effective_font_size(), self.effective_zoom());
+        let natural = gutter_width_for_digits_zoomed(
+            digits,
+            self.effective_font_size(),
+            self.effective_zoom(),
+        );
         let gutter_w = if rect.width().is_finite() && rect.width() > 0.0 {
             natural.min((rect.width() * 0.35).max(0.0))
         } else {
@@ -966,29 +1023,53 @@ impl CodeEditorState {
         (line_idx, char_idx)
     }
 
-    fn push_bounded_snapshot(stack: &mut Vec<EditorSnapshot>, snapshot: EditorSnapshot) {
+    fn push_bounded_snapshot(
+        stack: &mut Vec<EditorSnapshot>,
+        snapshot: EditorSnapshot,
+        saved_generation: Option<u64>,
+    ) -> bool {
+        let mut evicted_saved = false;
         stack.push(snapshot);
         // 双重上限裁剪：同时约束快照条数与累计源码字节数（始终至少保留最新 1 条）。
         while stack.len() > CODE_EDITOR_MAX_UNDO_SNAPSHOTS {
-            stack.remove(0);
+            let removed = stack.remove(0);
+            if saved_generation == Some(removed.content_generation) {
+                evicted_saved = true;
+            }
         }
         let mut total_bytes: usize = stack.iter().map(|s| s.source.len()).sum();
         while stack.len() > 1 && total_bytes > CODE_EDITOR_MAX_UNDO_TOTAL_BYTES {
             let removed = stack.remove(0);
             total_bytes = total_bytes.saturating_sub(removed.source.len());
+            if saved_generation == Some(removed.content_generation) {
+                evicted_saved = true;
+            }
         }
+        evicted_saved
     }
 
     fn push_undo_snapshot(&mut self) {
-        Self::push_bounded_snapshot(
+        let evicted_saved = Self::push_bounded_snapshot(
             &mut self.undo_stack,
             EditorSnapshot {
                 source: self.source.clone(),
                 cursor_line: self.cursor_line,
                 cursor_col: self.cursor_col,
+                content_generation: self.content_generation,
             },
+            self.saved_generation,
         );
+        let redo_had_saved = self.saved_generation.is_some_and(|saved| {
+            self.redo_stack
+                .iter()
+                .any(|s| s.content_generation == saved)
+        });
         self.redo_stack.clear();
+        if evicted_saved || redo_had_saved {
+            self.saved_generation = None;
+        }
+        self.content_generation = self.next_content_generation;
+        self.next_content_generation = self.next_content_generation.saturating_add(1);
     }
 
     fn update_selection(&mut self, prev: (usize, usize), extend: bool) {
@@ -1240,8 +1321,11 @@ impl CodeEditorState {
     /// 调整垂直与水平滚动偏移以确保当前光标处于视口可见范围内。
     pub fn ensure_cursor_visible(&mut self, viewport: Rect) {
         let digits = (self.line_count().max(1).ilog10() as usize + 1).max(3);
-        let natural =
-            gutter_width_for_digits_zoomed(digits, self.effective_font_size(), self.effective_zoom());
+        let natural = gutter_width_for_digits_zoomed(
+            digits,
+            self.effective_font_size(),
+            self.effective_zoom(),
+        );
         let gutter_w = if viewport.width().is_finite() && viewport.width() > 0.0 {
             natural.min((viewport.width() * 0.35).max(0.0))
         } else {
@@ -1458,18 +1542,20 @@ impl CodeEditorState {
     pub fn move_line_end_wrapped(&mut self, max_cols: usize, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
         self.ensure_wrap_layout(max_cols, self.wrap_strategy);
-        if let Some((sub, is_last_sub, logical_end)) = self.wrap_layout.as_ref().and_then(|layout| {
-            let (_, sub_idx) = layout.logical_col_to_sub_line(
-                self.cursor_line,
-                self.cursor_col,
-                self.cursor_wrap_end,
-            )?;
-            let subs = layout.sub_lines(self.cursor_line);
-            let sub = *subs.get(sub_idx)?;
-            let is_last_sub = sub_idx + 1 >= subs.len();
-            let logical_end = subs.last().map_or(0, |s| s.char_end);
-            Some((sub, is_last_sub, logical_end))
-        }) {
+        if let Some((sub, is_last_sub, logical_end)) =
+            self.wrap_layout.as_ref().and_then(|layout| {
+                let (_, sub_idx) = layout.logical_col_to_sub_line(
+                    self.cursor_line,
+                    self.cursor_col,
+                    self.cursor_wrap_end,
+                )?;
+                let subs = layout.sub_lines(self.cursor_line);
+                let sub = *subs.get(sub_idx)?;
+                let is_last_sub = sub_idx + 1 >= subs.len();
+                let logical_end = subs.last().map_or(0, |s| s.char_end);
+                Some((sub, is_last_sub, logical_end))
+            })
+        {
             let already_at_sub_end =
                 self.cursor_col == sub.char_end && (is_last_sub || self.cursor_wrap_end);
             if !already_at_sub_end {
@@ -1922,17 +2008,23 @@ impl CodeEditorState {
         let Some(prev) = self.undo_stack.pop() else {
             return false;
         };
-        Self::push_bounded_snapshot(
+        let evicted_saved = Self::push_bounded_snapshot(
             &mut self.redo_stack,
             EditorSnapshot {
                 source: self.source.clone(),
                 cursor_line: self.cursor_line,
                 cursor_col: self.cursor_col,
+                content_generation: self.content_generation,
             },
+            self.saved_generation,
         );
+        if evicted_saved {
+            self.saved_generation = None;
+        }
         self.source = prev.source;
         self.cursor_line = prev.cursor_line;
         self.cursor_col = prev.cursor_col;
+        self.content_generation = prev.content_generation;
         self.selection = None;
         self.preferred_visual_col = None;
         self.cursor_wrap_end = false;
@@ -1950,17 +2042,23 @@ impl CodeEditorState {
         let Some(next) = self.redo_stack.pop() else {
             return false;
         };
-        Self::push_bounded_snapshot(
+        let evicted_saved = Self::push_bounded_snapshot(
             &mut self.undo_stack,
             EditorSnapshot {
                 source: self.source.clone(),
                 cursor_line: self.cursor_line,
                 cursor_col: self.cursor_col,
+                content_generation: self.content_generation,
             },
+            self.saved_generation,
         );
+        if evicted_saved {
+            self.saved_generation = None;
+        }
         self.source = next.source;
         self.cursor_line = next.cursor_line;
         self.cursor_col = next.cursor_col;
+        self.content_generation = next.content_generation;
         self.selection = None;
         self.preferred_visual_col = None;
         self.cursor_wrap_end = false;
@@ -3072,44 +3170,50 @@ fn render_code_editor_chrome<'a>(
                 }
             }
         } else {
-        let vis_start = s_line.max(first_line);
-        let vis_end = e_line.min(end_line.saturating_sub(1));
-        if vis_start <= vis_end && s_line <= e_line {
-            for li in vis_start..=vis_end {
-                if !is_line_visible(li) {
-                    continue;
-                }
-                let line_opt = line_lookup(li);
-                let start_c = if li == s_line { s_col } else { 0 };
-                let end_c = if li == e_line {
-                    e_col
-                } else {
-                    line_opt.map_or(start_c + 1, |l| l.chars().count() + 1)
-                };
-                let x0 = x_for_line_col(li, line_opt, start_c);
-                let x1 = if li < e_line && line_opt.is_none() {
-                    text_clip_right
-                } else if li < e_line {
-                    if let Some(layout) = shaped_lookup(li) {
-                        let line_end_col = line_opt.map_or(end_c, |l| l.chars().count());
-                        text_origin_x + layout.x_for_col(line_end_col) + layout.col_advance
-                            - scroll_x
-                    } else {
-                        let end_vis = line_opt
-                            .map_or(end_c, |l| line_visual_cols_up_to(l, l.chars().count()) + 1);
-                        text_origin_x + end_vis as f32 * col_w - scroll_x
+            let vis_start = s_line.max(first_line);
+            let vis_end = e_line.min(end_line.saturating_sub(1));
+            if vis_start <= vis_end && s_line <= e_line {
+                for li in vis_start..=vis_end {
+                    if !is_line_visible(li) {
+                        continue;
                     }
-                } else {
-                    x_for_line_col(li, line_opt, end_c)
-                };
-                if let Some((sx, sw)) =
-                    clip_horizontal_strip(x0, x1, text_clip_left, text_clip_right)
-                {
-                    let y = line_y_for(li);
-                    sel_strips.push(Rect::new(sx, y + 1.0, sw.max(2.0), (line_h - 2.0).max(4.0)));
+                    let line_opt = line_lookup(li);
+                    let start_c = if li == s_line { s_col } else { 0 };
+                    let end_c = if li == e_line {
+                        e_col
+                    } else {
+                        line_opt.map_or(start_c + 1, |l| l.chars().count() + 1)
+                    };
+                    let x0 = x_for_line_col(li, line_opt, start_c);
+                    let x1 = if li < e_line && line_opt.is_none() {
+                        text_clip_right
+                    } else if li < e_line {
+                        if let Some(layout) = shaped_lookup(li) {
+                            let line_end_col = line_opt.map_or(end_c, |l| l.chars().count());
+                            text_origin_x + layout.x_for_col(line_end_col) + layout.col_advance
+                                - scroll_x
+                        } else {
+                            let end_vis = line_opt.map_or(end_c, |l| {
+                                line_visual_cols_up_to(l, l.chars().count()) + 1
+                            });
+                            text_origin_x + end_vis as f32 * col_w - scroll_x
+                        }
+                    } else {
+                        x_for_line_col(li, line_opt, end_c)
+                    };
+                    if let Some((sx, sw)) =
+                        clip_horizontal_strip(x0, x1, text_clip_left, text_clip_right)
+                    {
+                        let y = line_y_for(li);
+                        sel_strips.push(Rect::new(
+                            sx,
+                            y + 1.0,
+                            sw.max(2.0),
+                            (line_h - 2.0).max(4.0),
+                        ));
+                    }
                 }
             }
-        }
         }
     }
 
@@ -3230,8 +3334,7 @@ fn render_code_editor_chrome<'a>(
         } else if wv.ime_override.is_some() {
             x_for_vrow_col(wv, cursor_vrow, cursor_sub_local_col)
         } else {
-            x_for_vrow_col(wv, cursor_vrow, cursor_sub_local_col)
-                + ime_offset_vis as f32 * col_w
+            x_for_vrow_col(wv, cursor_vrow, cursor_sub_local_col) + ime_offset_vis as f32 * col_w
         }
     } else if let Some(layout) = shaped_lookup(desc.cursor_line) {
         if let Some((_, ime_caret_x, _)) = layout.ime_x {
@@ -3373,9 +3476,7 @@ fn render_code_editor_chrome<'a>(
             let line_opt = line_lookup(m_line);
             let x0 = x_for_line_col(m_line, line_opt, m_start);
             let x1 = x_for_line_col(m_line, line_opt, m_end);
-            if let Some((mx, mw)) =
-                clip_horizontal_strip(x0, x1, text_clip_left, text_clip_right)
-            {
+            if let Some((mx, mw)) = clip_horizontal_strip(x0, x1, text_clip_left, text_clip_right) {
                 let my = line_y_for(m_line);
                 let mut match_prim = surface(
                     Rect::new(mx, my + 1.0, mw.max(2.0), (line_h - 2.0).max(4.0)),
@@ -3399,8 +3500,8 @@ fn render_code_editor_chrome<'a>(
                 continue;
             }
             let start_x = x_for_vrow_col(wv, seg_vrow, local_s);
-            let end_x = x_for_vrow_col(wv, seg_vrow, local_e)
-                .max(start_x + vrow_col_advance(wv, seg_vrow));
+            let end_x =
+                x_for_vrow_col(wv, seg_vrow, local_e).max(start_x + vrow_col_advance(wv, seg_vrow));
             if let Some((ux, uw)) =
                 clip_horizontal_strip(start_x, end_x, text_clip_left, text_clip_right)
             {
@@ -3428,12 +3529,9 @@ fn render_code_editor_chrome<'a>(
             let pw = (line_visual_cols_up_to(preedit, usize::MAX) as f32 * col_w).max(col_w);
             (sx, sx + pw)
         };
-        if let Some((ux, uw)) = clip_horizontal_strip(
-            start_x,
-            end_x,
-            text_clip_left,
-            text_clip_right,
-        ) {
+        if let Some((ux, uw)) =
+            clip_horizontal_strip(start_x, end_x, text_clip_left, text_clip_right)
+        {
             primitives.push(surface(
                 Rect::new(ux, cursor_line_y + line_h - 2.0, uw, 2.0),
                 0.0,
@@ -3957,115 +4055,171 @@ mod tests {
         let col_w = monospace_col_advance(state.font_size);
 
         // 单击定位 + 拖拽选区。
-        assert!(desc.reduce(
-            &mut state,
-            rect,
-            &WidgetInputEvent::PointerDown {
-                button: unbound_input::PointerButton::Left,
-                pos: Vec2::new(text_x + col_w * 2.0, CODE_EDITOR_PADDING_Y + 4.0),
-                click_count: 1,
-                shift: false,
-            }, &crate::WidgetReduceCtx::default()
-        ).is_consumed());
+        assert!(
+            desc.reduce(
+                &mut state,
+                rect,
+                &WidgetInputEvent::PointerDown {
+                    button: unbound_input::PointerButton::Left,
+                    pos: Vec2::new(text_x + col_w * 2.0, CODE_EDITOR_PADDING_Y + 4.0),
+                    click_count: 1,
+                    shift: false,
+                },
+                &crate::WidgetReduceCtx::default()
+            )
+            .is_consumed()
+        );
         assert!(state.drag_selecting);
         let line_h = state.line_height;
-        assert!(desc.reduce(
-            &mut state,
-            rect,
-            &WidgetInputEvent::PointerDrag {
-                pos: Vec2::new(text_x + col_w * 6.0, CODE_EDITOR_PADDING_Y + line_h + 4.0),
-            }, &crate::WidgetReduceCtx::default()
-        ).is_consumed());
+        assert!(
+            desc.reduce(
+                &mut state,
+                rect,
+                &WidgetInputEvent::PointerDrag {
+                    pos: Vec2::new(text_x + col_w * 6.0, CODE_EDITOR_PADDING_Y + line_h + 4.0),
+                },
+                &crate::WidgetReduceCtx::default()
+            )
+            .is_consumed()
+        );
         assert!(state.selection.is_some());
-        assert!(desc.reduce(
-            &mut state,
-            rect,
-            &WidgetInputEvent::PointerUp {
-                button: unbound_input::PointerButton::Left,
-                pos: Vec2::new(text_x + col_w * 6.0, CODE_EDITOR_PADDING_Y + line_h),
-            }, &crate::WidgetReduceCtx::default()
-        ).is_consumed());
+        assert!(
+            desc.reduce(
+                &mut state,
+                rect,
+                &WidgetInputEvent::PointerUp {
+                    button: unbound_input::PointerButton::Left,
+                    pos: Vec2::new(text_x + col_w * 6.0, CODE_EDITOR_PADDING_Y + line_h),
+                },
+                &crate::WidgetReduceCtx::default()
+            )
+            .is_consumed()
+        );
         assert!(!state.drag_selecting);
 
         // 滚轮向下滚动与翻页。
-        assert!(desc.reduce(
-            &mut state,
-            rect,
-            &WidgetInputEvent::Wheel {
-                delta: Vec2::new(0.0, -2.0),
-            }, &crate::WidgetReduceCtx::default()
-        ).is_consumed());
+        assert!(
+            desc.reduce(
+                &mut state,
+                rect,
+                &WidgetInputEvent::Wheel {
+                    delta: Vec2::new(0.0, -2.0),
+                },
+                &crate::WidgetReduceCtx::default()
+            )
+            .is_consumed()
+        );
         assert!(state.scroll_y > 0.0);
         let before_page = state.cursor_line;
-        assert!(desc.reduce(
-            &mut state,
-            rect,
-            &WidgetInputEvent::KeyDown(KeyChord {
-                key: KeyName::Named("PageDown"),
-                ctrl: false,
-                shift: false,
-                alt: false,
-                meta: false,
-            }), &crate::WidgetReduceCtx::default()
-        ).is_consumed());
+        assert!(
+            desc.reduce(
+                &mut state,
+                rect,
+                &WidgetInputEvent::KeyDown(KeyChord {
+                    key: KeyName::Named("PageDown"),
+                    ctrl: false,
+                    shift: false,
+                    alt: false,
+                    meta: false,
+                }),
+                &crate::WidgetReduceCtx::default()
+            )
+            .is_consumed()
+        );
         assert!(state.cursor_line > before_page);
 
         // IME 预编辑、取消与提交闭环。
-        assert!(desc.reduce(
-            &mut state,
-            rect,
-            &WidgetInputEvent::ImePreedit {
-                text: "zhong".to_owned(),
-                cursor: Some(5),
-            }, &crate::WidgetReduceCtx::default()
-        ).is_consumed());
+        assert!(
+            desc.reduce(
+                &mut state,
+                rect,
+                &WidgetInputEvent::ImePreedit {
+                    text: "zhong".to_owned(),
+                    cursor: Some(5),
+                },
+                &crate::WidgetReduceCtx::default()
+            )
+            .is_consumed()
+        );
         assert_eq!(state.ime_preedit.as_deref(), Some("zhong"));
-        assert!(desc.reduce(&mut state, rect, &WidgetInputEvent::ImeCancel, &crate::WidgetReduceCtx::default()).is_consumed());
+        assert!(
+            desc.reduce(
+                &mut state,
+                rect,
+                &WidgetInputEvent::ImeCancel,
+                &crate::WidgetReduceCtx::default()
+            )
+            .is_consumed()
+        );
         assert!(state.ime_preedit.is_none());
-        assert!(desc.reduce(
-            &mut state,
-            rect,
-            &WidgetInputEvent::ImeCommit("ok".to_owned()), &crate::WidgetReduceCtx::default()
-        ).is_consumed());
+        assert!(
+            desc.reduce(
+                &mut state,
+                rect,
+                &WidgetInputEvent::ImeCommit("ok".to_owned()),
+                &crate::WidgetReduceCtx::default()
+            )
+            .is_consumed()
+        );
         assert!(state.source.contains("ok"));
 
         // 只读模式下拦截写入、删除与 IME 提交，但允许导航与选区。
         let ro_desc = desc.clone().with_read_only(true);
         ro_desc.sync_state(&mut state);
         let snapshot = state.source.clone();
-        assert!(!ro_desc.reduce(
-            &mut state,
-            rect,
-            &WidgetInputEvent::TextInput("blocked".to_owned()), &crate::WidgetReduceCtx::default()
-        ).is_consumed());
-        assert!(!ro_desc.reduce(
-            &mut state,
-            rect,
-            &WidgetInputEvent::ImeCommit("blocked".to_owned()), &crate::WidgetReduceCtx::default()
-        ).is_consumed());
-        assert!(!ro_desc.reduce(
-            &mut state,
-            rect,
-            &WidgetInputEvent::KeyDown(KeyChord {
-                key: KeyName::Named("Backspace"),
-                ctrl: false,
-                shift: false,
-                alt: false,
-                meta: false,
-            }), &crate::WidgetReduceCtx::default()
-        ).is_consumed());
+        assert!(
+            !ro_desc
+                .reduce(
+                    &mut state,
+                    rect,
+                    &WidgetInputEvent::TextInput("blocked".to_owned()),
+                    &crate::WidgetReduceCtx::default()
+                )
+                .is_consumed()
+        );
+        assert!(
+            !ro_desc
+                .reduce(
+                    &mut state,
+                    rect,
+                    &WidgetInputEvent::ImeCommit("blocked".to_owned()),
+                    &crate::WidgetReduceCtx::default()
+                )
+                .is_consumed()
+        );
+        assert!(
+            !ro_desc
+                .reduce(
+                    &mut state,
+                    rect,
+                    &WidgetInputEvent::KeyDown(KeyChord {
+                        key: KeyName::Named("Backspace"),
+                        ctrl: false,
+                        shift: false,
+                        alt: false,
+                        meta: false,
+                    }),
+                    &crate::WidgetReduceCtx::default()
+                )
+                .is_consumed()
+        );
         assert_eq!(state.source, snapshot);
-        assert!(ro_desc.reduce(
-            &mut state,
-            rect,
-            &WidgetInputEvent::KeyDown(KeyChord {
-                key: KeyName::Named("ArrowRight"),
-                ctrl: false,
-                shift: false,
-                alt: false,
-                meta: false,
-            }), &crate::WidgetReduceCtx::default()
-        ).is_consumed());
+        assert!(
+            ro_desc
+                .reduce(
+                    &mut state,
+                    rect,
+                    &WidgetInputEvent::KeyDown(KeyChord {
+                        key: KeyName::Named("ArrowRight"),
+                        ctrl: false,
+                        shift: false,
+                        alt: false,
+                        meta: false,
+                    }),
+                    &crate::WidgetReduceCtx::default()
+                )
+                .is_consumed()
+        );
     }
 
     #[test]
@@ -4217,9 +4371,10 @@ mod tests {
             (f32::NAN, 10, 13.0, 1.0),
         ];
         for (rect_w, total_lines, font_size, zoom) in cases {
-            let desc = CodeEditorDesc::new(Rect::new(0.0, 0.0, rect_w.max(0.0), 120.0), total_lines, 0)
-                .with_font_size(font_size)
-                .with_zoom(zoom);
+            let desc =
+                CodeEditorDesc::new(Rect::new(0.0, 0.0, rect_w.max(0.0), 120.0), total_lines, 0)
+                    .with_font_size(font_size)
+                    .with_zoom(zoom);
             let digits = desc.gutter_digits(total_lines);
             let view_w = compute_code_editor_text_view_width(rect_w, digits, font_size, zoom);
             if rect_w.is_finite() && rect_w > 0.0 {
@@ -4275,45 +4430,45 @@ mod tests {
                 );
             };
 
-        // 单行插入
-        state.move_cursor_to(0, 5, false);
-        assert!(state.insert_text("XYZ"));
-        assert_synced(&state, "single-line insert");
+            // 单行插入
+            state.move_cursor_to(0, 5, false);
+            assert!(state.insert_text("XYZ"));
+            assert_synced(&state, "single-line insert");
 
-        // 单行退格
-        assert!(state.backspace());
-        assert_synced(&state, "single-line backspace");
+            // 单行退格
+            assert!(state.backspace());
+            assert_synced(&state, "single-line backspace");
 
-        // 单行前向删除 (delete / delete_forward)
-        assert!(state.delete());
-        assert_synced(&state, "single-line delete");
-        assert!(state.delete_forward());
-        assert_synced(&state, "single-line delete_forward");
+            // 单行前向删除 (delete / delete_forward)
+            assert!(state.delete());
+            assert_synced(&state, "single-line delete");
+            assert!(state.delete_forward());
+            assert_synced(&state, "single-line delete_forward");
 
-        // 跨行插入（拆分为 3 行）
-        assert!(state.insert_text("lineA\nlineB_long_text_012345\nlineC"));
-        assert_synced(&state, "multiline insert");
+            // 跨行插入（拆分为 3 行）
+            assert!(state.insert_text("lineA\nlineB_long_text_012345\nlineC"));
+            assert_synced(&state, "multiline insert");
 
-        // 行首退格合并相邻两行
-        state.move_cursor_to(1, 0, false);
-        assert!(state.backspace());
-        assert_synced(&state, "newline backspace merge");
+            // 行首退格合并相邻两行
+            state.move_cursor_to(1, 0, false);
+            assert!(state.backspace());
+            assert_synced(&state, "newline backspace merge");
 
-        // 行尾前向删除合并相邻两行
-        let line0_len = state.line_str(0).map_or(0, |l| l.chars().count());
-        state.move_cursor_to(0, line0_len, false);
-        assert!(state.delete());
-        assert_synced(&state, "newline delete merge");
+            // 行尾前向删除合并相邻两行
+            let line0_len = state.line_str(0).map_or(0, |l| l.chars().count());
+            state.move_cursor_to(0, line0_len, false);
+            assert!(state.delete());
+            assert_synced(&state, "newline delete merge");
 
-        // 跨行选区替换（插入多行）
-        state.selection = Some(((0, 2), (2, 3)));
-        assert!(state.insert_text("repl1\nrepl2"));
-        assert_synced(&state, "multiline selection replace");
+            // 跨行选区替换（插入多行）
+            state.selection = Some(((0, 2), (2, 3)));
+            assert!(state.insert_text("repl1\nrepl2"));
+            assert_synced(&state, "multiline selection replace");
 
-        // 跨行选区退格删除
-        state.selection = Some(((0, 1), (1, 2)));
-        assert!(state.backspace());
-        assert_synced(&state, "multiline selection backspace");
+            // 跨行选区退格删除
+            state.selection = Some(((0, 1), (1, 2)));
+            assert!(state.backspace());
+            assert_synced(&state, "multiline selection backspace");
         }
     }
 
@@ -4330,5 +4485,198 @@ mod tests {
         assert!(a11y.actions.contains(A11yAction::Focus));
         assert!(a11y.actions.contains(A11yAction::SetTextSelection));
         assert!(a11y.actions.contains(A11yAction::ReplaceSelectedText));
+    }
+
+    #[test]
+    fn save_point_tracks_dirty_across_undo_redo_and_fork_invalidation() {
+        let mut ed = CodeEditorState::new("hello");
+        assert!(!ed.is_dirty());
+        assert_eq!(ed.content_generation(), 0);
+        assert_eq!(ed.save_point_generation(), Some(0));
+
+        // 连续编辑两次 -> dirty 为 true。
+        ed.move_line_end(false);
+        assert!(ed.insert_text(" world"));
+        assert!(ed.is_dirty());
+        let gen_after_edit1 = ed.content_generation();
+        assert!(ed.insert_text("!"));
+        assert!(ed.is_dirty());
+        assert_ne!(ed.content_generation(), gen_after_edit1);
+
+        // 多次撤销回到初始保存点 -> 自动归零 dirty。
+        assert!(ed.undo());
+        assert!(ed.is_dirty());
+        assert!(ed.undo());
+        assert!(!ed.is_dirty());
+        assert_eq!(ed.source, "hello");
+
+        // 重做到中间态并显式标记保存点 -> dirty 归零。
+        assert!(ed.redo());
+        assert!(ed.is_dirty());
+        ed.mark_saved();
+        assert!(!ed.is_dirty());
+        assert_eq!(ed.save_point_generation(), Some(gen_after_edit1));
+
+        // 继续编辑后撤销回保存点 -> dirty 归零；再撤销越过保存点 -> dirty 重新为 true；重做回保存点 -> dirty 再次归零。
+        assert!(ed.insert_text("?"));
+        assert!(ed.is_dirty());
+        assert!(ed.undo());
+        assert!(!ed.is_dirty());
+        assert!(ed.undo());
+        assert!(ed.is_dirty());
+        assert!(ed.redo());
+        assert!(!ed.is_dirty());
+        assert_eq!(ed.source, "hello world");
+
+        // 撤销越过保存点（此时保存点位于 redo_stack）后产生新编辑分叉 -> 覆盖保存点并永久保持 dirty = true。
+        assert!(ed.undo());
+        assert!(ed.is_dirty());
+        assert!(ed.insert_text(" rust"));
+        assert!(ed.is_dirty());
+        assert_eq!(ed.save_point_generation(), None);
+
+        // 分叉后无论继续撤销回初始状态或重做，均保持 dirty = true，直到重新 mark_saved()。
+        assert!(ed.undo());
+        assert!(ed.is_dirty());
+        assert!(!ed.undo());
+        assert!(ed.is_dirty());
+        assert!(ed.redo());
+        assert!(ed.is_dirty());
+
+        ed.mark_saved();
+        assert!(!ed.is_dirty());
+        assert_eq!(ed.save_point_generation(), Some(ed.content_generation()));
+
+        // 文档代际切换时重置保存点为洁净态。
+        ed.reset_for_source_epoch(
+            2,
+            "fresh".to_owned(),
+            0,
+            0,
+            None,
+            Vec::new(),
+            None,
+            Vec2::ZERO,
+        );
+        assert!(!ed.is_dirty());
+        assert_eq!(ed.content_generation(), 0);
+        assert_eq!(ed.save_point_generation(), Some(0));
+    }
+
+    #[test]
+    fn save_point_invalidated_when_undo_stack_evicts_saved_snapshot() {
+        let mut ed = CodeEditorState::new("seed");
+        assert!(!ed.is_dirty());
+        for i in 0..=CODE_EDITOR_MAX_UNDO_SNAPSHOTS {
+            assert!(ed.insert_text(&format!("_{i}")));
+        }
+        assert!(ed.is_dirty());
+        assert_eq!(ed.save_point_generation(), None);
+
+        // 撤销完所有剩余快照，因初始保存点已被容量裁剪，仍保持 dirty = true。
+        while ed.undo() {
+            assert!(ed.is_dirty());
+        }
+        assert!(ed.is_dirty());
+    }
+
+    #[test]
+    fn read_only_dynamic_toggle_preserves_scroll_cursor_selection_and_save_point() {
+        let rect = Rect::new(0.0, 0.0, 480.0, 160.0);
+        let lines: Vec<String> = (0..40)
+            .map(|i| format!("let line_{i:02} = compute_value({i});"))
+            .collect();
+        let source_arc: Arc<str> = Arc::from(lines.join("\n"));
+
+        // 1. source_epoch 路径：同一 WidgetKey 状态在 read_only true <-> false 动态切换，滚动/光标/选区/脏态完全连续。
+        let desc_ro = CodeEditorDesc::new(rect, lines.len(), 0)
+            .with_source_epoch(1)
+            .with_initial_source(Arc::clone(&source_arc))
+            .with_read_only(true);
+        let mut state = desc_ro.initial_state();
+        assert!(state.read_only);
+        assert!(!state.is_dirty());
+
+        state.scroll_y = 180.0;
+        state.scroll_x = 42.0;
+        state.cursor_line = 12;
+        state.cursor_col = 8;
+        state.selection = Some(((11, 4), (12, 8)));
+
+        let desc_rw = desc_ro.clone().with_read_only(false);
+        desc_rw.sync_state(&mut state);
+        assert!(!state.read_only);
+        assert_eq!(state.scroll_y, 180.0);
+        assert_eq!(state.scroll_x, 42.0);
+        assert_eq!((state.cursor_line, state.cursor_col), (12, 8));
+        assert_eq!(state.selection, Some(((11, 4), (12, 8))));
+        assert!(!state.is_dirty());
+
+        // 切到可编辑态后立即输入替换选区，随后切回只读态：缓冲修改、滚动与新选区全部连续保留。
+        assert!(
+            desc_rw
+                .reduce(
+                    &mut state,
+                    rect,
+                    &WidgetInputEvent::TextInput("EDITED".to_owned()),
+                    &crate::WidgetReduceCtx::default(),
+                )
+                .is_consumed()
+        );
+        assert!(state.is_dirty());
+        let edited_source = state.source.clone();
+        state.scroll_y = 210.0;
+        state.scroll_x = 24.0;
+        state.selection = Some(((11, 4), (11, 10)));
+        let edited_cursor = (state.cursor_line, state.cursor_col);
+
+        desc_ro.sync_state(&mut state);
+        assert!(state.read_only);
+        assert_eq!(state.source, edited_source);
+        assert_eq!(state.scroll_y, 210.0);
+        assert_eq!(state.scroll_x, 24.0);
+        assert_eq!((state.cursor_line, state.cursor_col), edited_cursor);
+        assert_eq!(state.selection, Some(((11, 4), (11, 10))));
+        assert!(state.is_dirty());
+
+        // 只读态拒绝写入，切回可编辑态后撤销可回到初始保存点归零 dirty。
+        assert!(
+            !desc_ro
+                .reduce(
+                    &mut state,
+                    rect,
+                    &WidgetInputEvent::TextInput("BLOCKED".to_owned()),
+                    &crate::WidgetReduceCtx::default(),
+                )
+                .is_consumed()
+        );
+        desc_rw.sync_state(&mut state);
+        assert!(!state.read_only);
+        assert_eq!(state.scroll_y, 210.0);
+        assert_eq!(state.scroll_x, 24.0);
+        assert!(state.undo());
+        assert!(!state.is_dirty());
+
+        // 2. 非 epoch with_lines 路径：编辑后切回只读态同样不覆写源码、不跳变滚动/光标/选区。
+        let legacy_rw = CodeEditorDesc::new(rect, lines.len(), 0)
+            .with_lines(lines.clone())
+            .with_read_only(false);
+        let mut legacy_state = legacy_rw.initial_state();
+        legacy_state.scroll_y = 96.0;
+        legacy_state.scroll_x = 18.0;
+        legacy_state.move_cursor_to(3, 4, false);
+        assert!(legacy_state.insert_text("PATCH"));
+        legacy_state.selection = Some(((3, 4), (3, 9)));
+        let legacy_snapshot = legacy_state.source.clone();
+
+        let legacy_ro = legacy_rw.clone().with_read_only(true);
+        legacy_ro.sync_state(&mut legacy_state);
+        assert!(legacy_state.read_only);
+        assert_eq!(legacy_state.source, legacy_snapshot);
+        assert_eq!(legacy_state.scroll_y, 96.0);
+        assert_eq!(legacy_state.scroll_x, 18.0);
+        assert_eq!((legacy_state.cursor_line, legacy_state.cursor_col), (3, 9));
+        assert_eq!(legacy_state.selection, Some(((3, 4), (3, 9))));
+        assert!(legacy_state.is_dirty());
     }
 }
