@@ -18,6 +18,7 @@ pub mod dnd;
 pub mod exploded;
 pub mod focus;
 pub mod hit;
+pub mod ime;
 pub mod keymap;
 pub mod pointer;
 pub mod router;
@@ -64,6 +65,10 @@ pub use hit::{
     ClipRect, DEBUG_LAYER, HitLayer, HitPolicyFlags, HitRegion, ResizeEdge, Shape, UI_LAYER, pick,
     pick_index, pick_stack, point_in_obb, point_in_polygon, point_in_rotated_rect, resize_edge,
     rounded_rect_sdf, superellipse_rect_sdf,
+};
+pub use ime::{
+    ImeCompositionAction, ImeCompositionInterruptPolicy, ImeCompositionPhase,
+    ImeCompositionState, ImeInputEvent, ImePreedit,
 };
 pub use keymap::{KeyBinding, KeyChord, KeyName, Keymap};
 pub use pointer::{Buttons, PointerButton, PointerConfig, PointerEvent, PointerState};

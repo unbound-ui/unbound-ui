@@ -197,6 +197,15 @@ impl InputKey {
         matches!(self, Self::Mouse(_) | Self::Wheel(_))
     }
 
+    /// 规范化输入键位（ASCII 字符键统一转为小写，确保大小写等价匹配）。
+    #[must_use]
+    pub const fn normalized(self) -> Self {
+        match self {
+            Self::Char(ch) => Self::Char(ch.to_ascii_lowercase()),
+            other => other,
+        }
+    }
+
     /// 返回输入键位的可读标签。
     #[must_use]
     pub fn label(self) -> String {
@@ -439,6 +448,30 @@ impl InputChord {
         !self.ctrl && !self.alt && !self.meta
     }
 
+    /// 规范化统一和弦：
+    /// 1. 将 ASCII 字符主键统一转为小写（消除 Shift / CapsLock 造成的大小写漂移）；
+    /// 2. 当主键为独立修饰键 [`InputKey::Modifier`] 时，清除与主键自身重叠的修饰标志位，
+    ///    保留其余同时按下的异类修饰键（例如 `Ctrl+Shift` 中以 `Shift` 为主键时保留 `ctrl: true`）。
+    #[must_use]
+    pub const fn normalized(self) -> Self {
+        let key = self.key.normalized();
+        let (mut ctrl, mut shift, mut alt, mut meta) = (self.ctrl, self.shift, self.alt, self.meta);
+        match key {
+            InputKey::Modifier(ModifierKey::Ctrl) => ctrl = false,
+            InputKey::Modifier(ModifierKey::Shift) => shift = false,
+            InputKey::Modifier(ModifierKey::Alt) => alt = false,
+            InputKey::Modifier(ModifierKey::Meta) => meta = false,
+            _ => {}
+        }
+        Self {
+            key,
+            ctrl,
+            shift,
+            alt,
+            meta,
+        }
+    }
+
     /// 格式化为人类可读的快捷键文本（例如 `Ctrl+Shift+P`）。
     #[must_use]
     pub fn display_label(self) -> String {
@@ -525,6 +558,12 @@ impl InputSequence {
         self.0.len() > 1
     }
 
+    /// 返回所有步骤均已规范化的和弦序列副本。
+    #[must_use]
+    pub fn normalized(&self) -> Self {
+        Self(self.0.iter().copied().map(InputChord::normalized).collect())
+    }
+
     /// 格式化为序列文本（例如 `Ctrl+K, Ctrl+M`）。
     #[must_use]
     pub fn display_label(&self) -> String {
@@ -605,6 +644,16 @@ impl DragDirection {
             Self::Right => delta.x > 0.0 && delta.x.abs() >= delta.y.abs(),
             Self::Up => delta.y < 0.0 && delta.y.abs() >= delta.x.abs(),
             Self::Down => delta.y > 0.0 && delta.y.abs() >= delta.x.abs(),
+        }
+    }
+
+    /// 返回方向约束特异度（单向 `2` > 轴向 `1` > 任意 `0`），用于确定性仲裁优先级。
+    #[must_use]
+    pub const fn specificity(self) -> u8 {
+        match self {
+            Self::Left | Self::Right | Self::Up | Self::Down => 2,
+            Self::Horizontal | Self::Vertical => 1,
+            Self::Any => 0,
         }
     }
 
@@ -851,6 +900,7 @@ struct ResolvedBinding<A> {
     phase: TriggerPhase,
     context: Option<String>,
     priority_rank: usize,
+    registration_idx: usize,
 }
 
 /// 待确认的单击（等待双击时间窗结束）或延后的按下。
@@ -997,7 +1047,7 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
                 now,
             } => {
                 self.flush_timeouts(now, &mut out);
-                self.handle_repeat(chord, &mut out);
+                self.handle_repeat(chord, now, context_stack, &mut out);
             }
             ShortcutInputEvent::Release {
                 chord,
@@ -1121,13 +1171,15 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
         now: f64,
         out: &mut Vec<ShortcutMatch<A>>,
     ) {
+        let chord = chord.normalized();
         if self.try_advance_sequence(chord, context_stack, now, out) {
             return;
         }
         let candidates = self.resolve_single_candidates(chord, context_stack);
         if let Some(b) = candidates
             .into_iter()
-            .find(|c| matches!(c.phase, TriggerPhase::Press | TriggerPhase::Click))
+            .filter(|c| matches!(c.phase, TriggerPhase::Press | TriggerPhase::Click))
+            .max_by_key(|c| (c.priority_rank, c.registration_idx))
         {
             out.push(ShortcutMatch {
                 action: b.action,
@@ -1146,6 +1198,7 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
         context_stack: &[&str],
         out: &mut Vec<ShortcutMatch<A>>,
     ) {
+        let chord = chord.normalized();
         // 挂起序列状态下按下无修饰 Esc：立即退出挂起态并消费本次按键。
         if self.pending_sequence.is_some() && chord.key.is_escape() && chord.has_no_modifiers() {
             self.pending_sequence = None;
@@ -1264,6 +1317,25 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
             }
         }
 
+        // Press 与 PressRepeat 语义互斥：按 (上下文深度, 注册顺序) 确定性仲裁，绝不同时双发。
+        if let (Some(pb), Some(rb)) = (&press_b, &repeat_b) {
+            if (rb.priority_rank, rb.registration_idx) > (pb.priority_rank, pb.registration_idx) {
+                press_b = None;
+            } else {
+                repeat_b = None;
+            }
+        }
+
+        // 拖拽候选按 (上下文深度降序, 方向特异度降序, 注册顺序降序) 确定性排序，
+        // 防止外层或后注册的宽泛 Drag(Any) 抢占内层/定向拖拽绑定。
+        drag_candidates.sort_by_key(|(dir, binding)| {
+            core::cmp::Reverse((
+                binding.priority_rank,
+                dir.specificity(),
+                binding.registration_idx,
+            ))
+        });
+
         // 判断 Press 是否存在竞争阶段（Click / DoubleTap / Hold / Drag）。
         let press_has_competition =
             click_b.is_some() || has_double_tap || hold_b.is_some() || !drag_candidates.is_empty();
@@ -1322,14 +1394,34 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
         }
     }
 
-    fn handle_repeat(&mut self, chord: InputChord, out: &mut Vec<ShortcutMatch<A>>) {
+    fn handle_repeat(
+        &mut self,
+        chord: InputChord,
+        now: f64,
+        context_stack: &[&str],
+        out: &mut Vec<ShortcutMatch<A>>,
+    ) {
+        if !now.is_finite() {
+            return;
+        }
+        let chord = chord.normalized();
         let Some(active) = &self.active_press else {
             return;
         };
-        if active.chord != chord || active.consumed_by_hold_or_drag {
+        if active.down_time.is_finite() && now < active.down_time {
+            return;
+        }
+        if active.chord != chord
+            || active.consumed_by_hold_or_drag
+            || active.hold_candidate.is_some()
+            || active.competes_with_double_tap
+        {
             return;
         }
         if let Some(ref rb) = active.has_repeat {
+            if Self::context_rank(rb.context.as_deref(), context_stack).is_none() {
+                return;
+            }
             out.push(ShortcutMatch {
                 action: rb.action.clone(),
                 phase: TriggerPhase::PressRepeat,
@@ -1349,7 +1441,8 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
         let Some(active) = self.active_press.take() else {
             return;
         };
-        if active.chord.key != chord.key {
+        let norm_key = chord.normalized().key;
+        if active.chord.key != norm_key {
             // 释放的是其他键（例如先松修饰键），保留主键的 active_press。
             self.active_press = Some(active);
             return;
@@ -1454,7 +1547,11 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
         // 查找更长序列的前缀匹配。
         let has_longer_prefix = self.bindings.iter().any(|b| {
             b.sequence.len() > len
-                && b.sequence.steps()[..len] == pending.steps[..]
+                && b.sequence.steps()[..len]
+                    .iter()
+                    .copied()
+                    .map(InputChord::normalized)
+                    .eq(pending.steps.iter().copied())
                 && Self::context_rank(b.context.as_deref(), context_stack).is_some()
         });
         if has_longer_prefix {
@@ -1468,9 +1565,10 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
     }
 
     fn has_sequence_starting_with(&self, chord: InputChord, context_stack: &[&str]) -> bool {
+        let norm = chord.normalized();
         self.bindings.iter().any(|b| {
             b.sequence.len() > 1
-                && b.sequence.first() == Some(chord)
+                && b.sequence.first().map(InputChord::normalized) == Some(norm)
                 && Self::context_rank(b.context.as_deref(), context_stack).is_some()
         })
     }
@@ -1481,8 +1579,16 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
         context_stack: &[&str],
     ) -> Option<ResolvedBinding<A>> {
         let mut best: Option<ResolvedBinding<A>> = None;
-        for b in self.bindings.iter().rev() {
-            if b.sequence.steps() != steps {
+        for (idx, b) in self.bindings.iter().enumerate().rev() {
+            if b.sequence.len() != steps.len()
+                || !b
+                    .sequence
+                    .steps()
+                    .iter()
+                    .copied()
+                    .map(InputChord::normalized)
+                    .eq(steps.iter().copied())
+            {
                 continue;
             }
             if let Some(rank) = Self::context_rank(b.context.as_deref(), context_stack) {
@@ -1492,6 +1598,7 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
                         phase: b.phase,
                         context: b.context.clone(),
                         priority_rank: rank,
+                        registration_idx: idx,
                     });
                 }
             }
@@ -1505,9 +1612,11 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
         chord: InputChord,
         context_stack: &[&str],
     ) -> Vec<ResolvedBinding<A>> {
+        let norm = chord.normalized();
         let mut best_per_phase: Vec<ResolvedBinding<A>> = Vec::new();
-        for b in self.bindings.iter().rev() {
-            if b.sequence.len() != 1 || b.sequence.first() != Some(chord) {
+        for (idx, b) in self.bindings.iter().enumerate().rev() {
+            if b.sequence.len() != 1 || b.sequence.first().map(InputChord::normalized) != Some(norm)
+            {
                 continue;
             }
             let Some(rank) = Self::context_rank(b.context.as_deref(), context_stack) else {
@@ -1520,6 +1629,7 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
                         phase: b.phase,
                         context: b.context.clone(),
                         priority_rank: rank,
+                        registration_idx: idx,
                     };
                 }
             } else {
@@ -1528,6 +1638,7 @@ impl<A: Clone + PartialEq> ShortcutEngine<A> {
                     phase: b.phase,
                     context: b.context.clone(),
                     priority_rank: rank,
+                    registration_idx: idx,
                 });
             }
         }

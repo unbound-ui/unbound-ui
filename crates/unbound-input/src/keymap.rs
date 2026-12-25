@@ -29,6 +29,18 @@ pub enum KeyName {
     Function(u8),
 }
 
+impl KeyName {
+    /// 规范化按键名称（ASCII 字符键统一转为小写，确保大小写输入等价匹配）。
+    #[must_use]
+    pub const fn normalized(self) -> Self {
+        match self {
+            Self::Char(ch) => Self::Char(ch.to_ascii_lowercase()),
+            Self::Named(name) => Self::Named(name),
+            Self::Function(num) => Self::Function(num),
+        }
+    }
+}
+
 /// 按键及必须同时按住的修饰键。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct KeyChord {
@@ -95,6 +107,18 @@ impl KeyChord {
     pub const fn with_meta(mut self) -> Self {
         self.meta = true;
         self
+    }
+
+    /// 规范化按键和弦（将 ASCII 字符键统一转为小写，保持修饰键位不变）。
+    #[must_use]
+    pub const fn normalized(self) -> Self {
+        Self {
+            key: self.key.normalized(),
+            ctrl: self.ctrl,
+            shift: self.shift,
+            alt: self.alt,
+            meta: self.meta,
+        }
     }
 }
 
@@ -205,38 +229,30 @@ impl Keymap {
     /// `now` 为运行时时钟（单位：秒）；仅用于序列时间窗判断，
     /// 因此测试中每次按键均可传入 `0.0`。
     pub fn feed(&mut self, chord: KeyChord, context: Option<&str>, now: f64) -> Option<u64> {
+        let norm_chord = chord.normalized();
         if let Some(pending) = self.pending.take() {
             let dt = now - pending.started;
             if dt.is_finite() && dt >= 0.0 && dt <= self.sequence_window {
-                let hit = self
-                    .bindings
-                    .iter()
-                    .rev()
-                    .find(|binding| {
-                        binding.prefix == Some(pending.prefix)
-                            && binding.chord == chord
-                            && Self::context_matches(binding.context, context)
-                    })
-                    .map(|binding| binding.action);
-                if hit.is_some() {
-                    return hit;
+                if let Some(action) = self.match_sequence(pending.prefix, norm_chord, context) {
+                    return Some(action);
                 }
                 // 第二组和弦不属于该序列，但它本身仍可能开启或触发另一条绑定，
                 // 因此继续向下匹配。
             }
         }
 
-        if let Some(action) = self.match_single(chord, context) {
+        if let Some(action) = self.match_single(norm_chord, context) {
             return Some(action);
         }
 
         if now.is_finite() {
             let arms_sequence = self.bindings.iter().any(|binding| {
-                binding.prefix == Some(chord) && Self::context_matches(binding.context, context)
+                binding.prefix.map(KeyChord::normalized) == Some(norm_chord)
+                    && Self::context_matches(binding.context, context)
             });
             if arms_sequence {
                 self.pending = Some(PendingSequence {
-                    prefix: chord,
+                    prefix: norm_chord,
                     started: now,
                 });
             }
@@ -244,12 +260,42 @@ impl Keymap {
         None
     }
 
+    /// 双组序列匹配：精确上下文严格优先于全局绑定；同作用域内最近注册优先。
+    fn match_sequence(
+        &self,
+        prefix: KeyChord,
+        chord: KeyChord,
+        context: Option<&str>,
+    ) -> Option<u64> {
+        let norm_prefix = prefix.normalized();
+        let norm_chord = chord.normalized();
+        let mut global_fallback = None;
+        for binding in self.bindings.iter().rev() {
+            if binding.prefix.map(KeyChord::normalized) != Some(norm_prefix)
+                || binding.chord.normalized() != norm_chord
+            {
+                continue;
+            }
+            match binding.context {
+                Some(_) if Self::context_matches(binding.context, context) => {
+                    return Some(binding.action);
+                }
+                None if global_fallback.is_none() => {
+                    global_fallback = Some(binding.action);
+                }
+                _ => {}
+            }
+        }
+        global_fallback
+    }
+
     /// 单组和弦匹配：精确上下文优先于全局绑定；
     /// 同一作用域内，最近注册的绑定优先（单趟逆序扫描）。
     fn match_single(&self, chord: KeyChord, context: Option<&str>) -> Option<u64> {
+        let norm_chord = chord.normalized();
         let mut global_fallback = None;
         for binding in self.bindings.iter().rev() {
-            if binding.prefix.is_some() || binding.chord != chord {
+            if binding.prefix.is_some() || binding.chord.normalized() != norm_chord {
                 continue;
             }
             match binding.context {
