@@ -815,10 +815,15 @@ impl<'a> ViewBuilder<'a> {
             // 左区为可压缩的等权伸缩容器（`flex_grow = 1` + `min_width = 68`）：
             // 空间充足时它与右区等分留白，使 `center` 插槽保持视觉居中；
             // 空间不足时先压缩左侧留白，绝不挤走上方的窗口控制按钮。
+            let left_padding = if !desc.show_bottom_divider && !desc.show_title {
+                4.0
+            } else {
+                12.0
+            };
             let mut left_desc = RawNodeDesc::container()
                 .row()
                 .align(unbound_abi::Align::Center)
-                .padding(unbound_abi::Edges::trbl(12.0, 0.0, 0.0, 0.0))
+                .padding(unbound_abi::Edges::trbl(left_padding, 0.0, 0.0, 0.0))
                 .gap(8.0)
                 .flags(unbound_abi::NodeFlags::CLIP)
                 .flex_grow(1.0);
