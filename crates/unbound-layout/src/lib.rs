@@ -50,19 +50,66 @@ impl LayoutStats {
 // 浮点安全清洗与位级比较辅助
 // ---------------------------------------------------------------------------
 
+/// 布局坐标与尺寸的安全有限上限（逻辑像素，`2^24` 在 `f32` 中精确表示），
+/// 防止极端有限值在 Taffy 内部加减或长宽比乘除时溢出为 `Inf` / `NaN`。
+const MAX_LAYOUT_COORD: f32 = 16_777_216.0;
+/// `flex_grow` / `flex_shrink` / `fr` 权重的安全上限，防止多项求和溢出 `f32`。
+const MAX_FLEX_FACTOR: f32 = 1_000_000.0;
+/// 百分比换算比例的安全上限（对应 `1_000_000%`），避免极端百分比乘以视口尺寸溢出。
+const MAX_PERCENT_FRACTION: f32 = 10_000.0;
+/// 长宽比安全下限（`1:10_000`），防止 `width / aspect_ratio` 溢出为 `+Inf`。
+const MIN_ASPECT_RATIO: f32 = 1e-4;
+/// 长宽比安全上限（`10_000:1`），防止 `height * aspect_ratio` 溢出为 `+Inf`。
+const MAX_ASPECT_RATIO: f32 = 1e4;
+
 #[inline]
 fn sanitize_finite(v: f32) -> f32 {
-    if v.is_finite() { v } else { 0.0 }
+    if v.is_finite() {
+        v.clamp(-MAX_LAYOUT_COORD, MAX_LAYOUT_COORD)
+    } else {
+        0.0
+    }
 }
 
 #[inline]
 fn sanitize_non_negative(v: f32) -> f32 {
-    if v.is_finite() { v.max(0.0) } else { 0.0 }
+    if v.is_finite() {
+        v.clamp(0.0, MAX_LAYOUT_COORD)
+    } else {
+        0.0
+    }
 }
 
 #[inline]
 fn sanitize_viewport_axis(v: f32) -> f32 {
-    if v.is_finite() { v.max(1.0) } else { 1.0 }
+    if v.is_finite() {
+        v.clamp(1.0, MAX_LAYOUT_COORD)
+    } else {
+        1.0
+    }
+}
+
+#[inline]
+fn sanitize_flex_factor(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, MAX_FLEX_FACTOR)
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn sanitize_percent_fraction(v: f32) -> f32 {
+    if v.is_finite() {
+        (v / 100.0).clamp(0.0, MAX_PERCENT_FRACTION)
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn sanitize_aspect_ratio(v: f32) -> Option<f32> {
+    (v.is_finite() && v > 0.0).then(|| v.clamp(MIN_ASPECT_RATIO, MAX_ASPECT_RATIO))
 }
 
 #[inline]
@@ -96,7 +143,7 @@ fn opt_vec2_eq_bits(a: Option<Vec2>, b: Option<Vec2>) -> bool {
 fn dim(d: Dim) -> Dimension {
     match d.kind() {
         DimUnit::Px => Dimension::length(sanitize_non_negative(d.value)),
-        DimUnit::Percent => Dimension::percent(sanitize_non_negative(d.value / 100.0)),
+        DimUnit::Percent => Dimension::percent(sanitize_percent_fraction(d.value)),
         // `fr` 是网格概念；作为 flex basis 时，直接使用字面值是最合理的近似。
         //
         DimUnit::Fr => Dimension::length(sanitize_non_negative(d.value)),
@@ -107,7 +154,16 @@ fn dim(d: Dim) -> Dimension {
 fn inset(d: Dim) -> LengthPercentageAuto {
     match d.kind() {
         DimUnit::Px => LengthPercentageAuto::length(sanitize_finite(d.value)),
-        DimUnit::Percent => LengthPercentageAuto::percent(sanitize_non_negative(d.value / 100.0)),
+        DimUnit::Percent => LengthPercentageAuto::percent(sanitize_percent_fraction(d.value)),
+        _ => LengthPercentageAuto::auto(),
+    }
+}
+
+/// 将 `min_size` / `max_size` 约束转换为非负 Taffy 长度或百分比（禁止负宽高下界/上界）。
+fn size_bound(d: Dim) -> LengthPercentageAuto {
+    match d.kind() {
+        DimUnit::Px => LengthPercentageAuto::length(sanitize_non_negative(d.value)),
+        DimUnit::Percent => LengthPercentageAuto::percent(sanitize_percent_fraction(d.value)),
         _ => LengthPercentageAuto::auto(),
     }
 }
@@ -139,7 +195,7 @@ fn grid_track<S: taffy::style::CheapCloneStr>(d: Dim) -> taffy::style::GridTempl
                 MaxTrackSizingFunction::percent(percent),
             )
         }
-        DimUnit::Fr => style_helpers::flex(sanitize_non_negative(d.value)),
+        DimUnit::Fr => style_helpers::flex(sanitize_flex_factor(d.value)),
         DimUnit::Auto => style_helpers::minmax(
             MinTrackSizingFunction::auto(),
             MaxTrackSizingFunction::auto(),
@@ -257,12 +313,12 @@ fn style_for_desc(d: &RawNodeDesc) -> Style {
             height: dim(d.height),
         },
         min_size: taffy::Size {
-            width: inset(d.min_width),
-            height: inset(d.min_height),
+            width: size_bound(d.min_width),
+            height: size_bound(d.min_height),
         },
         max_size: taffy::Size {
-            width: inset(d.max_width),
-            height: inset(d.max_height),
+            width: size_bound(d.max_width),
+            height: size_bound(d.max_height),
         },
         padding: taffy::Rect {
             left: fixed(d.padding.left),
@@ -286,8 +342,8 @@ fn style_for_desc(d: &RawNodeDesc) -> Style {
             width: fixed(d.gap_column),
             height: fixed(d.gap_row),
         },
-        flex_grow: sanitize_non_negative(d.flex_grow),
-        flex_shrink: sanitize_non_negative(d.flex_shrink),
+        flex_grow: sanitize_flex_factor(d.flex_grow),
+        flex_shrink: sanitize_flex_factor(d.flex_shrink),
         flex_basis: dim(d.flex_basis),
         position: match d.position_kind() {
             Position::Relative => taffy::Position::Relative,
@@ -331,8 +387,8 @@ fn style_for_desc(d: &RawNodeDesc) -> Style {
         },
         ..Default::default()
     };
-    if d.aspect_ratio.is_finite() && d.aspect_ratio > 0.0 {
-        style.aspect_ratio = Some(d.aspect_ratio);
+    if let Some(ratio) = sanitize_aspect_ratio(d.aspect_ratio) {
+        style.aspect_ratio = Some(ratio);
     }
     // `fr` 表示“可用空间的份额”，而非像素值。若将其直接映射为字面 `1.0` 像素，
     // 会导致 `Dim::fr(1.0)` 节点宽度只有 1 像素；份额应表示为 `flex-grow` 配合零基准。
@@ -344,10 +400,10 @@ fn style_for_desc(d: &RawNodeDesc) -> Style {
         //
         style.flex_grow = match (width_fr, height_fr) {
             (true, true) => {
-                sanitize_non_negative(d.width.value).max(sanitize_non_negative(d.height.value))
+                sanitize_flex_factor(d.width.value).max(sanitize_flex_factor(d.height.value))
             }
-            (true, false) => sanitize_non_negative(d.width.value),
-            (false, true) => sanitize_non_negative(d.height.value),
+            (true, false) => sanitize_flex_factor(d.width.value),
+            (false, true) => sanitize_flex_factor(d.height.value),
             (false, false) => 0.0,
         };
         style.flex_basis = Dimension::length(0.0);
@@ -421,7 +477,7 @@ fn definite_size(world: &UiWorld, id: NodeId) -> (Option<f32>, Option<f32>) {
     };
     let px = |d: Dim| {
         if d.unit == DimUnit::Px as u8 && d.value.is_finite() {
-            Some(d.value.max(0.0))
+            Some(sanitize_non_negative(d.value))
         } else {
             None
         }
@@ -1161,12 +1217,12 @@ impl LayoutEngine {
             let boundary = boundaries[0];
             let prev_size = self.previous_boundary_size(world, boundary);
             let available_space = Vec2::new(
-                if prev_size.x > 0.0 {
+                if prev_size.x.is_finite() && prev_size.x > 0.0 {
                     prev_size.x
                 } else {
                     viewport.x
                 },
-                if prev_size.y > 0.0 {
+                if prev_size.y.is_finite() && prev_size.y > 0.0 {
                     prev_size.y
                 } else {
                     viewport.y
@@ -1418,8 +1474,23 @@ where
     if !wraps {
         return measure_leaf(input, style, Some(id), world);
     }
-    let known_width = input.known_dimensions.width.or(input.parent_size.width);
-    let raw_intrinsic = measure_fn(id, known_width, input.available_space);
+    let known_width = input
+        .known_dimensions
+        .width
+        .or(input.parent_size.width)
+        .filter(|w| w.is_finite())
+        .map(sanitize_non_negative);
+    let available_space = taffy::Size {
+        width: match input.available_space.width {
+            AvailableSpace::Definite(v) => AvailableSpace::Definite(sanitize_non_negative(v)),
+            other => other,
+        },
+        height: match input.available_space.height {
+            AvailableSpace::Definite(v) => AvailableSpace::Definite(sanitize_non_negative(v)),
+            other => other,
+        },
+    };
+    let raw_intrinsic = measure_fn(id, known_width, available_space);
     let intrinsic = Vec2::new(
         sanitize_non_negative(raw_intrinsic.x),
         sanitize_non_negative(raw_intrinsic.y),
@@ -3277,5 +3348,296 @@ mod tests {
         engine.solve_subtree(&mut w, doomed, viewport);
         engine.solve_boundaries(&mut w, &[doomed], viewport);
         assert_eq!(engine.rect(keep), Some(keep_before));
+    }
+
+    /// 辅助断言：检查树中所有节点的布局矩形均为有限且非负尺寸。
+    fn assert_all_rects_finite_non_negative(engine: &LayoutEngine, ids: &[NodeId]) {
+        for &id in ids {
+            let rect = engine.rect(id).expect("node must have a layout rect");
+            assert!(
+                rect.origin.x.is_finite()
+                    && rect.origin.y.is_finite()
+                    && rect.size.x.is_finite()
+                    && rect.size.y.is_finite(),
+                "node {id:?} produced non-finite rect: {rect:?}"
+            );
+            assert!(
+                rect.size.x >= 0.0 && rect.size.y >= 0.0,
+                "node {id:?} produced negative size: {rect:?}"
+            );
+        }
+    }
+
+    /// Flex / Grid / Block 容器在零值、负值、`NaN`、`±Inf` 与极大有限约束下不得 panic，
+    /// 且全部输出矩形必须有限、非负。
+    #[test]
+    fn degenerate_zero_negative_non_finite_and_extreme_constraints_flex_grid_block() {
+        let bad_values = [
+            0.0,
+            -0.0,
+            -1.0,
+            -1000.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MAX,
+            f32::MIN,
+        ];
+        let viewports = [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(-100.0, -50.0),
+            Vec2::new(f32::NAN, f32::INFINITY),
+            Vec2::new(f32::NEG_INFINITY, f32::MAX),
+            Vec2::new(800.0, 600.0),
+        ];
+
+        for viewport in viewports {
+            let mut w = UiWorld::new();
+            let root = w.root();
+            w.node_mut(root).desc.width = Dim::px(viewport.x);
+            w.node_mut(root).desc.height = Dim::px(viewport.y);
+
+            let mut all_ids = vec![root];
+            for display in [Display::Flex, Display::Grid, Display::Block] {
+                let mut container = RawNodeDesc::container();
+                container.display = display as u8;
+                container.width = Dim::px(f32::MAX);
+                container.height = Dim::percent(f32::MAX);
+                container.gap_column = f32::INFINITY;
+                container.gap_row = -12.0;
+                container.padding = Edges {
+                    left: f32::NAN,
+                    top: -8.0,
+                    right: f32::INFINITY,
+                    bottom: f32::MAX,
+                };
+                container.margin = Edges {
+                    left: f32::NEG_INFINITY,
+                    top: f32::NAN,
+                    right: f32::MAX,
+                    bottom: -4.0,
+                };
+                container.border_width = -3.0;
+                if display == Display::Grid {
+                    container.grid_col_count = 4;
+                    container.grid_row_count = 3;
+                    container.grid_cols[0] = Dim::px(-20.0);
+                    container.grid_cols[1] = Dim::percent(f32::NAN);
+                    container.grid_cols[2] = Dim::fr(f32::MAX);
+                    container.grid_cols[3] = Dim::fr(f32::INFINITY);
+                    container.grid_rows[0] = Dim::px(f32::MAX);
+                    container.grid_rows[1] = Dim::percent(-50.0);
+                    container.grid_rows[2] = Dim::fr(-2.0);
+                }
+                let box_id = w.insert(root, container, loc());
+                all_ids.push(box_id);
+
+                for &v in &bad_values {
+                    let mut child = RawNodeDesc::container();
+                    child.width = Dim::px(v);
+                    child.height = Dim::px(v);
+                    child.min_width = Dim::px(v);
+                    child.min_height = Dim::px(v);
+                    child.max_width = Dim::px(v);
+                    child.max_height = Dim::px(v);
+                    child.flex_grow = v;
+                    child.flex_shrink = v;
+                    child.flex_basis = Dim::percent(v);
+                    child.grid_col_start = i16::MIN;
+                    child.grid_col_span = u8::MAX;
+                    let cid = w.insert(box_id, child, loc());
+                    w.node_mut(cid).measure = Some(Vec2::new(v, v));
+                    all_ids.push(cid);
+                }
+            }
+
+            let mut engine = LayoutEngine::new();
+            engine.solve(&mut w, root, viewport);
+            assert_all_rects_finite_non_negative(&engine, &all_ids);
+        }
+    }
+
+    /// 极端长宽比（极小正数、极大有限值、零、负数、`NaN`、`±Inf`）在定宽/定高/自动尺寸下
+    /// 均不得触发溢出或 panic，且布局矩形保持有限非负。
+    #[test]
+    fn extreme_aspect_ratios_produce_finite_non_negative_rects() {
+        let ratios = [
+            0.0,
+            -2.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MIN_POSITIVE,
+            1e-38,
+            1e-6,
+            1e-4,
+            1e4,
+            1e6,
+            1e38,
+            f32::MAX,
+        ];
+        let mut w = UiWorld::new();
+        let root = w.root();
+        w.node_mut(root).desc.width = Dim::px(640.0);
+        w.node_mut(root).desc.height = Dim::px(480.0);
+
+        let mut ids = vec![root];
+        for &ratio in &ratios {
+            // 仅定宽 + 极端长宽比
+            let mut fixed_w = RawNodeDesc::container();
+            fixed_w.width = Dim::px(200.0);
+            fixed_w.height = Dim::AUTO;
+            fixed_w.aspect_ratio = ratio;
+            ids.push(w.insert(root, fixed_w, loc()));
+
+            // 仅定高 + 极端长宽比
+            let mut fixed_h = RawNodeDesc::container();
+            fixed_h.width = Dim::AUTO;
+            fixed_h.height = Dim::px(200.0);
+            fixed_h.aspect_ratio = ratio;
+            ids.push(w.insert(root, fixed_h, loc()));
+
+            // 极大定宽 + 极端长宽比
+            let mut huge_w = RawNodeDesc::container();
+            huge_w.width = Dim::px(f32::MAX);
+            huge_w.height = Dim::AUTO;
+            huge_w.aspect_ratio = ratio;
+            ids.push(w.insert(root, huge_w, loc()));
+        }
+
+        let mut engine = LayoutEngine::new();
+        engine.solve(&mut w, root, Vec2::new(640.0, 480.0));
+        assert_all_rects_finite_non_negative(&engine, &ids);
+    }
+
+    /// 负值 `min_size`/`max_size` 应收敛为非负，倒置约束（`min > max`）不得产生负尺寸或 panic。
+    #[test]
+    fn negative_and_inverted_min_max_bounds_are_sanitized() {
+        let mut w = UiWorld::new();
+        let root = w.root();
+        w.node_mut(root).desc.width = Dim::px(400.0);
+        w.node_mut(root).desc.height = Dim::px(300.0);
+
+        let mut neg_bounds = RawNodeDesc::container();
+        neg_bounds.min_width = Dim::px(-50.0);
+        neg_bounds.min_height = Dim::px(-30.0);
+        neg_bounds.max_width = Dim::px(-10.0);
+        neg_bounds.max_height = Dim::px(-5.0);
+        neg_bounds.width = Dim::px(100.0);
+        neg_bounds.height = Dim::px(80.0);
+        let neg_id = w.insert(root, neg_bounds, loc());
+
+        let mut inverted = RawNodeDesc::container();
+        inverted.min_width = Dim::px(180.0);
+        inverted.max_width = Dim::px(60.0);
+        inverted.min_height = Dim::px(90.0);
+        inverted.max_height = Dim::px(30.0);
+        let inv_id = w.insert(root, inverted, loc());
+
+        let mut engine = LayoutEngine::new();
+        engine.solve(&mut w, root, Vec2::new(400.0, 300.0));
+        assert_all_rects_finite_non_negative(&engine, &[root, neg_id, inv_id]);
+
+        let neg_rect = engine.rect(neg_id).expect("neg rect");
+        assert_eq!(neg_rect.size, Vec2::new(0.0, 0.0));
+
+        let inv_rect = engine.rect(inv_id).expect("inverted rect");
+        assert!(inv_rect.size.x >= 180.0 - 0.01);
+        assert!(inv_rect.size.y >= 90.0 - 0.01);
+    }
+
+    /// 相同退化约束树在多个独立 `LayoutEngine` 实例与重复求解间必须产生位级确定性输出。
+    #[test]
+    fn layout_solve_is_deterministic_under_degenerate_constraints() {
+        fn build_world() -> (UiWorld, Vec<NodeId>) {
+            let mut w = UiWorld::new();
+            let root = w.root();
+            w.node_mut(root).desc.width = Dim::px(360.0);
+            w.node_mut(root).desc.height = Dim::px(240.0);
+            w.node_mut(root).desc.gap_row = f32::NAN;
+            let mut ids = vec![root];
+
+            let mut grid = RawNodeDesc::container();
+            grid.display = Display::Grid as u8;
+            grid.grid_col_count = 3;
+            grid.grid_cols[0] = Dim::fr(1.0);
+            grid.grid_cols[1] = Dim::fr(f32::INFINITY);
+            grid.grid_cols[2] = Dim::px(-10.0);
+            let grid_id = w.insert(root, grid, loc());
+            ids.push(grid_id);
+
+            let mut item1 = RawNodeDesc::container();
+            item1.width = Dim::px(120.0);
+            item1.aspect_ratio = 1e-38;
+            ids.push(w.insert(grid_id, item1, loc()));
+
+            let mut item2 = RawNodeDesc::container();
+            item2.width = Dim::px(f32::NAN);
+            item2.height = Dim::px(50.0);
+            item2.aspect_ratio = 1e38;
+            ids.push(w.insert(grid_id, item2, loc()));
+
+            let text = w.insert(root, RawNodeDesc::text().flags(NodeFlags::WRAP), loc());
+            w.set_text(text, "wrapped");
+            ids.push(text);
+            (w, ids)
+        }
+
+        let (mut w1, ids1) = build_world();
+        let (mut w2, ids2) = build_world();
+        let mut e1 = LayoutEngine::new();
+        let mut e2 = LayoutEngine::new();
+        let viewport = Vec2::new(360.0, 240.0);
+        let measure = |_id: NodeId, known_w: Option<f32>, _avail: taffy::Size<AvailableSpace>| {
+            let w = known_w.unwrap_or(100.0);
+            Vec2::new(w.min(120.0), 32.0)
+        };
+        let root1 = w1.root();
+        let root2 = w2.root();
+        e1.solve_with_measurer(&mut w1, root1, viewport, measure);
+        e2.solve_with_measurer(&mut w2, root2, viewport, measure);
+
+        for (&a, &b) in ids1.iter().zip(ids2.iter()) {
+            let ra = e1.rect(a).expect("rect a");
+            let rb = e2.rect(b).expect("rect b");
+            assert_eq!(ra.origin.x.to_bits(), rb.origin.x.to_bits());
+            assert_eq!(ra.origin.y.to_bits(), rb.origin.y.to_bits());
+            assert_eq!(ra.size.x.to_bits(), rb.size.x.to_bits());
+            assert_eq!(ra.size.y.to_bits(), rb.size.y.to_bits());
+        }
+    }
+
+    /// 自动换行叶节点测量回调必须接收清洗后的非负有限约束，且回调返回非有限/负值时
+    /// 布局结果仍保持有限非负。
+    #[test]
+    fn measure_wrapped_leaf_sanitizes_degenerate_measurer_inputs_and_outputs() {
+        let mut w = UiWorld::new();
+        let root = w.root();
+        w.node_mut(root).desc.width = Dim::px(f32::NAN);
+        w.node_mut(root).desc.height = Dim::px(f32::NEG_INFINITY);
+
+        let text = w.insert(root, RawNodeDesc::text().flags(NodeFlags::WRAP), loc());
+        w.set_text(text, "degenerate text");
+        w.node_mut(text).desc.width = Dim::px(-20.0);
+
+        let mut engine = LayoutEngine::new();
+        engine.solve_with_measurer(
+            &mut w,
+            root,
+            Vec2::new(f32::NAN, -10.0),
+            |_id, known_w, avail| {
+                if let Some(w_val) = known_w {
+                    assert!(w_val.is_finite() && w_val >= 0.0);
+                }
+                if let AvailableSpace::Definite(v) = avail.width {
+                    assert!(v.is_finite() && v >= 0.0);
+                }
+                if let AvailableSpace::Definite(v) = avail.height {
+                    assert!(v.is_finite() && v >= 0.0);
+                }
+                Vec2::new(f32::NAN, f32::NEG_INFINITY)
+            },
+        );
+        assert_all_rects_finite_non_negative(&engine, &[root, text]);
     }
 }

@@ -111,10 +111,11 @@ impl TextStyle {
         }
     }
 
-    /// 样式的默认度量（基于字号与行高推导）。
+    /// 样式的默认度量（基于字号与行高推导，对非有限或越界输入做安全收敛）。
     #[must_use]
     pub fn metrics(&self) -> Metrics {
-        let line_height = if self.line_height > 0.0 {
+        let font_size = sanitize_font_size(self.font_size);
+        let raw_line_height = if self.line_height.is_finite() && self.line_height > 0.0 {
             self.line_height
         } else {
             // WinUI 的行高约为字号的 1.4 倍：Segoe UI Variable 在 14px 下
@@ -122,9 +123,10 @@ impl TextStyle {
             //
             // 旧值 1.2 过密——同一段文字在 Win11 与本渲染器里几乎少掉一整行
             // 的呼吸，是「界面不像 Win11」最容易被察觉、却最容易被忽略的一项。
-            (self.font_size * 1.4).round()
+            (font_size * 1.4).round()
         };
-        Metrics::new(self.font_size, line_height)
+        let line_height = raw_line_height.clamp(1.0, MAX_LINE_HEIGHT);
+        Metrics::new(font_size, line_height)
     }
 
     /// 样式的稳定哈希，用作缓存键的一部分。浮点数按位转换，
@@ -358,6 +360,9 @@ impl ShapedText {
     ///
     #[must_use]
     pub fn nearest_glyph(&self, p: Vec2) -> Option<(usize, f32)> {
+        if !p.x.is_finite() || !p.y.is_finite() {
+            return None;
+        }
         let mut best: Option<(usize, f32)> = None;
         for (i, g) in self.glyphs.iter().enumerate() {
             let dx = (p.x - g.x).abs();
@@ -378,10 +383,18 @@ impl ShapedText {
     ///
     #[must_use]
     pub fn hit_test_point(&self, point: Vec2, text: &str) -> usize {
-        if self.glyphs.is_empty() || text.is_empty() {
+        if self.glyphs.is_empty() || text.is_empty() || point.x.is_nan() || point.y.is_nan() {
             return 0;
         }
-        let line_h = self.line_height.max(1.0);
+        let point = Vec2::new(
+            point.x.clamp(-MAX_LAYOUT_WIDTH, MAX_LAYOUT_WIDTH),
+            point.y.clamp(-MAX_LAYOUT_WIDTH, MAX_LAYOUT_WIDTH),
+        );
+        let line_h = if self.line_height.is_finite() {
+            self.line_height.max(1.0)
+        } else {
+            1.0
+        };
         // 按 Y 坐标将字形分组到各行；选取距离 point.y 最近的行。
         let mut best_line_y = self.glyphs[0].y;
         let mut best_dy = (point.y - (best_line_y + line_h * 0.5)).abs();
@@ -393,8 +406,8 @@ impl ShapedText {
             }
         }
         let next_boundary = |byte: usize| -> usize {
-            let b = byte.min(text.len());
-            let mut idx = b + 1;
+            let b = floor_utf8_boundary(text, byte);
+            let mut idx = b.saturating_add(1).min(text.len());
             while idx < text.len() && !text.is_char_boundary(idx) {
                 idx += 1;
             }
@@ -415,13 +428,13 @@ impl ShapedText {
                 return if g.is_rtl() {
                     next_boundary(g.cluster as usize)
                 } else {
-                    (g.cluster as usize).min(text.len())
+                    floor_utf8_boundary(text, g.cluster as usize)
                 };
             }
         }
         let last = line_glyphs[line_glyphs.len() - 1];
         if last.is_rtl() {
-            (last.cluster as usize).min(text.len())
+            floor_utf8_boundary(text, last.cluster as usize)
         } else {
             next_boundary(last.cluster as usize)
         }
@@ -2390,6 +2403,17 @@ impl TextEngine {
         max_width: f32,
     ) -> (WrappedText, bool) {
         let metrics = self.effective_metrics(style);
+        if text.is_empty() {
+            return (
+                WrappedText {
+                    lines: Vec::new(),
+                    width: 0.0,
+                    height: 0.0,
+                    line_height: metrics.line_height,
+                },
+                false,
+            );
+        }
         self.ensure_buffer(metrics);
         let wrap = match self.settings.line_break {
             LineBreakMode::Word => cosmic_text::Wrap::Word,
@@ -2415,21 +2439,51 @@ impl TextEngine {
             if !has_missing && run.glyphs.iter().any(|g| g.glyph_id == 0) {
                 has_missing = true;
             }
-            line_height = run.line_height;
-            height = height.max(run.line_top + run.line_height);
-            width = width.max(run.line_w);
-            let line_base = line_starts.get(run.line_i).copied().unwrap_or(0);
-            let (rel_start, rel_end) = match (run.glyphs.first(), run.glyphs.last()) {
-                (Some(first), Some(last)) => (first.start, last.end),
-                _ => (0, 0),
+            let run_line_h = if run.line_height.is_finite() && run.line_height > 0.0 {
+                run.line_height
+            } else {
+                metrics.line_height
             };
-            let start = line_base + rel_start;
-            let end = line_base + rel_end;
+            let run_w = if run.line_w.is_finite() {
+                run.line_w.max(0.0)
+            } else {
+                0.0
+            };
+            let run_top = if run.line_top.is_finite() {
+                run.line_top.max(0.0)
+            } else {
+                0.0
+            };
+            let run_baseline = if run.line_y.is_finite() {
+                run.line_y
+            } else {
+                0.0
+            };
+            line_height = run_line_h;
+            height = height.max(run_top + run_line_h);
+            width = width.max(run_w);
+            let line_base = line_starts.get(run.line_i).copied().unwrap_or(0);
+            // `run.glyphs` 在 RTL / BiDi 段落中按视觉顺序排列，直接取首尾会导致
+            // `first.start > last.end`；此处扫描整行取逻辑最小起点与最大终点，
+            // 并对齐至合法 UTF-8 字符边界，确保 `start <= end <= text.len()` 恒成立。
+            let (rel_start, rel_end) = if run.glyphs.is_empty() {
+                (0, 0)
+            } else {
+                let mut min_start = usize::MAX;
+                let mut max_end = 0usize;
+                for g in run.glyphs {
+                    min_start = min_start.min(g.start);
+                    max_end = max_end.max(g.end);
+                }
+                (min_start, max_end)
+            };
+            let start = floor_utf8_boundary(text, line_base.saturating_add(rel_start));
+            let end = floor_utf8_boundary(text, line_base.saturating_add(rel_end)).max(start);
             lines.push(TextLine {
-                start: start as u32,
-                end: (end as u32).min(text.len() as u32),
-                width: run.line_w,
-                baseline: run.line_y,
+                start: u32::try_from(start).unwrap_or(u32::MAX),
+                end: u32::try_from(end).unwrap_or(u32::MAX),
+                width: run_w,
+                baseline: run_baseline,
             });
         }
         (
@@ -2563,12 +2617,19 @@ impl TextEngine {
         let Some(last) = out.lines.last_mut() else {
             return Arc::new(out);
         };
-        let start = usize::try_from(last.start).unwrap_or(0);
+        let start = floor_utf8_boundary(text, usize::try_from(last.start).unwrap_or(0));
         let tail = text.get(start..).unwrap_or("");
         let dots = self.measure("\u{2026}", style).x;
         let (cut, visible_width) = self.elision_cut_with_shaped(tail, style, max_width, dots, None);
-        last.end = u32::try_from(start + cut).unwrap_or(u32::MAX);
-        last.width = visible_width + dots;
+        let end = floor_utf8_boundary(text, start.saturating_add(cut)).max(start);
+        last.start = u32::try_from(start).unwrap_or(u32::MAX);
+        last.end = u32::try_from(end).unwrap_or(u32::MAX);
+        let line_w = visible_width + dots;
+        last.width = if line_w.is_finite() {
+            line_w.max(0.0)
+        } else {
+            0.0
+        };
         out.width = out.lines.iter().map(|line| line.width).fold(0.0, f32::max);
         out.height = out.lines.len() as f32 * out.line_height;
         let out = Arc::new(out);
@@ -2599,6 +2660,9 @@ impl TextEngine {
         spans: &[TextSpan],
         max_width: Option<f32>,
     ) -> Arc<ShapedText> {
+        if text.is_empty() {
+            return Arc::new(ShapedText::default());
+        }
         let _ = self.sync_shared_fonts();
         const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
         const FNV_PRIME: u64 = 0x100_0000_01b3;
@@ -2634,6 +2698,10 @@ impl TextEngine {
             // 导致 `cursor` 停留在多字节字符中间、进而静默丢弃后续全部文本。
             let start = floor_utf8_boundary(text, span.range.start.min(text.len()));
             let end = floor_utf8_boundary(text, span.range.end.min(text.len()));
+            // 忽略空范围或倒置范围（`start >= end`），避免提前输出间隙却未推进 `cursor` 造成重复文本。
+            if end <= start {
+                continue;
+            }
             if start > cursor {
                 if let Some(gap) = text.get(cursor..start) {
                     let ea = self.resolve_east_asian_family(gap, base).map(str::to_owned);
@@ -3888,5 +3956,257 @@ mod tests {
         let tail_only = e.shape("tail", &style);
         assert!(rich.width >= tail_only.width);
         assert!(rich.glyphs.len() >= tail_only.glyphs.len());
+    }
+
+    #[test]
+    fn empty_string_across_all_text_entry_points_is_zero_and_deterministic() {
+        let mut e = engine();
+        let style = TextStyle::sized(14.0);
+        let widths = [
+            0.0,
+            -10.0,
+            1.0,
+            120.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+
+        let shaped = e.shape("", &style);
+        assert!(shaped.is_empty());
+        assert_eq!(shaped.width, 0.0);
+        assert_eq!(shaped.height, 0.0);
+        assert_eq!(shaped.line_count, 0);
+        assert_eq!(e.measure("", &style), Vec2::ZERO);
+        assert_eq!(
+            shaped.hit_test_point(Vec2::new(f32::NAN, f32::INFINITY), ""),
+            0
+        );
+        assert_eq!(shaped.hit_byte_index("", Vec2::new(-10.0, 5.0)), 0);
+        assert_eq!(shaped.caret_at_byte(0), None);
+        assert!(shaped.selection_rects(0..10).is_empty());
+
+        for &w in &widths {
+            let sw = e.shape_wrapped("", &style, w);
+            assert!(sw.is_empty());
+            assert_eq!(sw.width, 0.0);
+            assert_eq!(sw.height, 0.0);
+
+            let wr = e.wrap("", &style, w);
+            assert!(wr.lines.is_empty());
+            assert_eq!(wr.width, 0.0);
+            assert_eq!(wr.height, 0.0);
+            assert!(wr.line_height.is_finite() && wr.line_height > 0.0);
+
+            let wc = e.wrap_clamped("", &style, w, 2);
+            assert!(wc.lines.is_empty());
+            assert_eq!(wc.width, 0.0);
+            assert_eq!(wc.height, 0.0);
+
+            let el = e.shape_elided("", &style, w);
+            assert!(el.is_empty());
+            assert_eq!(el.width, 0.0);
+
+            let rich = e.shape_rich(
+                "",
+                &style,
+                &[TextSpan::new(0..5, style.clone(), Token::PRIMARY)],
+                Some(w),
+            );
+            assert!(rich.is_empty());
+            assert_eq!(rich.width, 0.0);
+        }
+    }
+
+    #[test]
+    fn ultra_long_spaceless_word_wraps_and_elides_without_panic() {
+        let mut e = engine();
+        let style = TextStyle::sized(14.0);
+        let long_word = "a".repeat(2048);
+        let widths = [
+            0.0,
+            -5.0,
+            1.0,
+            24.0,
+            64.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+
+        for mode in [
+            LineBreakMode::Word,
+            LineBreakMode::Anywhere,
+            LineBreakMode::None,
+        ] {
+            let prev = e.settings().clone();
+            let next = TextRenderSettings {
+                line_break: mode,
+                ..prev.clone()
+            };
+            e.apply_settings(&prev, &next);
+
+            for &w in &widths {
+                let wrapped = e.wrap(&long_word, &style, w);
+                assert!(wrapped.width.is_finite() && wrapped.width >= 0.0);
+                assert!(wrapped.height.is_finite() && wrapped.height >= 0.0);
+                assert!(!wrapped.lines.is_empty());
+                for line in &wrapped.lines {
+                    let s = line.start as usize;
+                    let end = line.end as usize;
+                    assert!(s <= end && end <= long_word.len());
+                    assert!(long_word.is_char_boundary(s));
+                    assert!(long_word.is_char_boundary(end));
+                    assert!(long_word.get(s..end).is_some());
+                    assert!(line.width.is_finite() && line.width >= 0.0);
+                }
+
+                let shaped = e.shape_wrapped(&long_word, &style, w);
+                assert!(shaped.width.is_finite() && shaped.width >= 0.0);
+                assert!(shaped.height.is_finite() && shaped.height >= 0.0);
+
+                let clamped = e.wrap_clamped(&long_word, &style, w, 2);
+                assert!(clamped.lines.len() <= 2);
+                assert!(clamped.width.is_finite() && clamped.width >= 0.0);
+
+                let elided = e.shape_elided(&long_word, &style, w);
+                assert!(elided.width.is_finite() && elided.width >= 0.0);
+            }
+
+            if mode == LineBreakMode::Anywhere {
+                let multi = e.wrap(&long_word, &style, 64.0);
+                assert!(
+                    multi.lines.len() > 2,
+                    "Anywhere mode must split ultra-long spaceless word into multiple lines"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn multibyte_unicode_cjk_combining_rtl_and_emoji_wrap_without_panic() {
+        let mut e = engine();
+        let style = TextStyle::sized(16.0);
+        // 覆盖 CJK、组合变音符、希伯来语 RTL/BiDi、4 字节 Emoji、旗帜与 ZWJ 复合 Emoji。
+        let samples = [
+            "\u{4E2D}\u{6587}\u{6392}\u{7248}\u{8FB9}\u{754C}\u{6D4B}\u{8BD5}\u{65E0}\u{7A7A}\u{683C}\u{957F}\u{53E5}", // lang-ok
+            "caf\u{0065}\u{0301} na\u{0069}\u{0308}ve r\u{0065}\u{0301}sum\u{0065}\u{0301}",
+            "Hello \u{05E9}\u{05DC}\u{05D5}\u{05DD} \u{0645}\u{0631}\u{062D}\u{0628}\u{0627} World 123", // lang-ok
+            "\u{1F680}\u{1F525}\u{1F389}\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}\u{1F1FA}\u{1F1F8}",
+            "prefix-\u{1F468}\u{200D}\u{1F4BB}-\u{4E2D}\u{6587}-\u{05E9}\u{05DC}\u{05D5}\u{05DD}-suffix", // lang-ok
+        ];
+        let widths = [0.0, 1.0, 20.0, 48.0, 120.0, f32::NAN, f32::INFINITY];
+
+        for text in samples {
+            for &w in &widths {
+                let wrapped = e.wrap(text, &style, w);
+                assert!(wrapped.width.is_finite() && wrapped.width >= 0.0);
+                assert!(wrapped.height.is_finite() && wrapped.height >= 0.0);
+                for line in &wrapped.lines {
+                    let s = line.start as usize;
+                    let end = line.end as usize;
+                    assert!(
+                        s <= end && end <= text.len(),
+                        "invalid line range {s}..{end} for len={} in {text:?}",
+                        text.len()
+                    );
+                    assert!(text.is_char_boundary(s));
+                    assert!(text.is_char_boundary(end));
+                    assert!(text.get(s..end).is_some());
+                }
+
+                let clamped = e.wrap_clamped(text, &style, w, 1);
+                assert!(clamped.lines.len() <= 1);
+                for line in &clamped.lines {
+                    let s = line.start as usize;
+                    let end = line.end as usize;
+                    assert!(s <= end && end <= text.len());
+                    assert!(text.is_char_boundary(s));
+                    assert!(text.is_char_boundary(end));
+                }
+
+                let shaped = e.shape_wrapped(text, &style, w);
+                assert!(shaped.width.is_finite() && shaped.width >= 0.0);
+                assert!(shaped.height.is_finite() && shaped.height >= 0.0);
+                for g in &shaped.glyphs {
+                    assert!(g.x.is_finite() && g.y.is_finite() && g.w.is_finite());
+                }
+                // 命中测试在非有限坐标下必须返回合法 UTF-8 字符边界。
+                for pt in [
+                    Vec2::new(f32::NAN, 0.0),
+                    Vec2::new(0.0, f32::NAN),
+                    Vec2::new(f32::INFINITY, f32::INFINITY),
+                    Vec2::new(f32::NEG_INFINITY, f32::NEG_INFINITY),
+                ] {
+                    let idx = shaped.hit_test_point(pt, text);
+                    assert!(idx <= text.len() && text.is_char_boundary(idx));
+                }
+
+                let elided = e.shape_elided(text, &style, w);
+                assert!(elided.width.is_finite() && elided.width >= 0.0);
+            }
+
+            // 倒置 span 与非字符边界 span 不得导致 panic 或文本重复。
+            let spans = [
+                TextSpan::new(text.len()..1, style.clone(), Token::PRIMARY),
+                TextSpan::new(
+                    1..text.len().saturating_sub(1),
+                    style.clone(),
+                    Token::PRIMARY,
+                ),
+            ];
+            let rich = e.shape_rich(text, &style, &spans, Some(48.0));
+            assert!(rich.width.is_finite() && rich.width >= 0.0);
+            assert!(rich.height.is_finite() && rich.height >= 0.0);
+        }
+    }
+
+    #[test]
+    fn text_style_metrics_and_degenerate_inputs_are_sanitized_and_deterministic() {
+        for (fs, lh) in [
+            (0.0, 0.0),
+            (-16.0, -24.0),
+            (f32::NAN, f32::NAN),
+            (f32::INFINITY, f32::NEG_INFINITY),
+            (f32::MAX, f32::MAX),
+        ] {
+            let style = TextStyle {
+                font_size: fs,
+                line_height: lh,
+                ..TextStyle::default()
+            };
+            let m = style.metrics();
+            assert!(m.font_size.is_finite() && m.font_size >= 1.0 && m.font_size <= MAX_FONT_SIZE);
+            assert!(
+                m.line_height.is_finite()
+                    && m.line_height >= 1.0
+                    && m.line_height <= MAX_LINE_HEIGHT
+            );
+        }
+
+        let mut e1 = engine();
+        let mut e2 = engine();
+        let style = TextStyle::sized(15.0);
+        let sample = "Deterministic \u{4E2D}\u{6587} \u{1F680} wrap check"; // lang-ok
+
+        let s1 = e1.shape_wrapped(sample, &style, 72.0);
+        let s2 = e2.shape_wrapped(sample, &style, 72.0);
+        assert_eq!(s1.width.to_bits(), s2.width.to_bits());
+        assert_eq!(s1.height.to_bits(), s2.height.to_bits());
+        assert_eq!(s1.line_count, s2.line_count);
+        assert_eq!(s1.glyphs.len(), s2.glyphs.len());
+        for (g1, g2) in s1.glyphs.iter().zip(s2.glyphs.iter()) {
+            assert_eq!(g1.glyph_id, g2.glyph_id);
+            assert_eq!(g1.x.to_bits(), g2.x.to_bits());
+            assert_eq!(g1.y.to_bits(), g2.y.to_bits());
+            assert_eq!(g1.w.to_bits(), g2.w.to_bits());
+            assert_eq!(g1.cluster, g2.cluster);
+        }
+
+        let w1 = e1.wrap(sample, &style, 72.0);
+        let w2 = e2.wrap(sample, &style, 72.0);
+        assert_eq!(w1.lines, w2.lines);
+        assert_eq!(w1.width.to_bits(), w2.width.to_bits());
+        assert_eq!(w1.height.to_bits(), w2.height.to_bits());
     }
 }
