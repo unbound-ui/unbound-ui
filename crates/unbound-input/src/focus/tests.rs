@@ -3072,3 +3072,286 @@ fn enter_focus_trap_unmounted_first_frame_sets_pending_and_clears_external_focus
     assert_eq!(exited.outcome, ReturnFocusOutcome::Exact(fid(1)));
     assert_eq!(mgr.focused(), Some(fid(1)));
 }
+
+#[test]
+fn empty_containers_and_disabled_once_focus_do_not_deadlock_tab_switching() {
+    let mut tree = FocusTree::new();
+    tree.push_node(FocusNode::new(fid(1)));
+    // 空 Local 容器。
+    tree.begin_scope(FocusScope::new(sid(10)));
+    tree.end_scope();
+    // 空 Cycle 容器。
+    tree.begin_scope(FocusScope::new(sid(20)).with_navigation(TabNavigationMode::Cycle));
+    tree.end_scope();
+    // 仅包含禁用节点的 Once 容器。
+    tree.begin_scope(FocusScope::new(sid(30)).with_navigation(TabNavigationMode::Once));
+    tree.push_node(FocusNode::new(fid(31)).with_enabled(false));
+    tree.end_scope();
+    // 自聚焦作用域与同名禁用叶子节点冲突时，应视为不可聚焦。
+    tree.begin_scope(FocusScope::new(sid(40)).with_self_focusable(true));
+    tree.push_node(FocusNode::new(sid(40).as_focus_id()).with_enabled(false));
+    tree.end_scope();
+    tree.push_node(FocusNode::new(fid(2)));
+
+    assert!(!tree.is_focusable(sid(40).as_focus_id()));
+    assert_eq!(tree.first_focusable_in_scope(sid(40)), None);
+
+    let mut mgr = FocusManager::default();
+    mgr.request_focus_in_tree(&tree, fid(1), FocusCause::Keyboard);
+
+    // Tab 与 Shift+Tab 必须平滑越过所有空容器与失活容器。
+    let next = mgr
+        .handle_key(&tree, FocusKey::Tab)
+        .expect("tab should skip empty containers");
+    assert_eq!(next.to, Some(fid(2)));
+    let prev = mgr
+        .handle_key(&tree, FocusKey::ShiftTab)
+        .expect("shift-tab should skip empty containers");
+    assert_eq!(prev.to, Some(fid(1)));
+
+    // 若焦点停留在内层非模态 Cycle 容器的 `tab_stop == false` 节点（该容器无任何 Tab 停点），
+    // Tab 应安全回退到外层有效根而不死锁。
+    let mut tree_cycle = FocusTree::new();
+    tree_cycle.push_node(FocusNode::new(fid(1)));
+    tree_cycle.begin_scope(FocusScope::new(sid(50)).with_navigation(TabNavigationMode::Cycle));
+    tree_cycle.push_node(FocusNode::new(fid(51)).with_tab_stop(false));
+    tree_cycle.end_scope();
+    tree_cycle.push_node(FocusNode::new(fid(2)));
+
+    mgr.request_focus_in_tree(&tree_cycle, fid(51), FocusCause::Programmatic);
+    let escaped = mgr
+        .handle_key(&tree_cycle, FocusKey::Tab)
+        .expect("empty non-modal cycle container must not deadlock tab");
+    assert_eq!(escaped.to, Some(fid(2)));
+
+    // Once 容器内当前焦点节点在 reconcile 前变为禁用态时，Tab 不得滞留于该禁用节点。
+    let mut tree_once_a = FocusTree::new();
+    tree_once_a.push_node(FocusNode::new(fid(1)));
+    tree_once_a.begin_scope(FocusScope::new(sid(60)).with_navigation(TabNavigationMode::Once));
+    tree_once_a.push_node(FocusNode::new(fid(61)));
+    tree_once_a.end_scope();
+    tree_once_a.push_node(FocusNode::new(fid(2)));
+    mgr.request_focus_in_tree(&tree_once_a, fid(61), FocusCause::Keyboard);
+
+    let mut tree_once_b = FocusTree::new();
+    tree_once_b.push_node(FocusNode::new(fid(1)));
+    tree_once_b.begin_scope(FocusScope::new(sid(60)).with_navigation(TabNavigationMode::Once));
+    tree_once_b.push_node(FocusNode::new(fid(61)).with_enabled(false));
+    tree_once_b.end_scope();
+    tree_once_b.push_node(FocusNode::new(fid(2)));
+    let moved = mgr
+        .handle_key(&tree_once_b, FocusKey::Tab)
+        .expect("tab must leave disabled node inside once container");
+    assert_eq!(moved.to, Some(fid(2)));
+
+    // 空模态容器内按 Tab/Shift+Tab 必须消费为 None，严禁逃逸至背景节点。
+    let mut tree_empty_modal = FocusTree::new();
+    tree_empty_modal.push_node(FocusNode::new(fid(1)));
+    tree_empty_modal.begin_scope(FocusScope::new(sid(70)));
+    tree_empty_modal.end_scope();
+    mgr.enter_focus_trap(
+        &tree_empty_modal,
+        FocusTrap::modal(sid(70)),
+        FocusCause::Keyboard,
+    );
+    assert_eq!(mgr.focused(), None);
+    assert_eq!(mgr.handle_key(&tree_empty_modal, FocusKey::Tab), None);
+    assert_eq!(mgr.handle_key(&tree_empty_modal, FocusKey::ShiftTab), None);
+}
+
+#[test]
+fn dangling_focus_fallback_survives_removed_or_disabled_ancestors_inside_modal() {
+    // 模态内三层嵌套：Modal(100) -> OuterSection(110) -> InnerSection(120) -> SubSection(130) -> fid(131)。
+    let mut tree1 = FocusTree::new();
+    tree1.push_node(FocusNode::new(fid(1)));
+    tree1.begin_scope(FocusScope::new(sid(100)));
+    tree1.push_node(FocusNode::new(fid(101)));
+    tree1.begin_scope(FocusScope::new(sid(110)));
+    tree1.push_node(FocusNode::new(fid(111)));
+    tree1.begin_scope(FocusScope::new(sid(120)));
+    tree1.begin_scope(FocusScope::new(sid(130)));
+    tree1.push_node(FocusNode::new(fid(131)));
+    tree1.end_scope();
+    tree1.end_scope();
+    tree1.end_scope();
+    tree1.end_scope();
+
+    let mut mgr = FocusManager::default();
+    mgr.request_focus_in_tree(&tree1, fid(1), FocusCause::Keyboard);
+    mgr.enter_focus_trap(
+        &tree1,
+        FocusTrap::modal(sid(100)).with_initial_focus(fid(131)),
+        FocusCause::Keyboard,
+    );
+    assert_eq!(mgr.focused(), Some(fid(131)));
+
+    // Frame 2：InnerSection(120) 与 SubSection(130) 同被移除，应就近回退到 OuterSection(110) 的 fid(111)，
+    // 而不是越级跳到 Modal(100) 的 fid(101) 或泄漏至背景 fid(1)。
+    let mut tree2 = FocusTree::new();
+    tree2.push_node(FocusNode::new(fid(1)));
+    tree2.begin_scope(FocusScope::new(sid(100)));
+    tree2.push_node(FocusNode::new(fid(101)));
+    tree2.begin_scope(FocusScope::new(sid(110)));
+    tree2.push_node(FocusNode::new(fid(111)));
+    tree2.end_scope();
+    tree2.end_scope();
+
+    let fb = mgr
+        .reconcile(&tree2)
+        .expect("removed nested scopes inside modal must fall back to nearest surviving ancestor");
+    assert_eq!(fb.from, Some(fid(131)));
+    assert_eq!(fb.to, Some(fid(111)));
+    assert_eq!(fb.cause, FocusCause::Fallback);
+
+    // Frame 3：同样验证中间作用域被禁用（未移除）时，依然沿父链回退至 OuterSection(110) 内的存活节点。
+    mgr.request_focus_in_tree(&tree1, fid(131), FocusCause::Keyboard);
+    let mut tree3 = FocusTree::new();
+    tree3.push_node(FocusNode::new(fid(1)));
+    tree3.begin_scope(FocusScope::new(sid(100)));
+    tree3.push_node(FocusNode::new(fid(101)));
+    tree3.begin_scope(FocusScope::new(sid(110)));
+    tree3.push_node(FocusNode::new(fid(111)));
+    tree3.begin_scope(FocusScope::new(sid(120)).with_enabled(false));
+    tree3.begin_scope(FocusScope::new(sid(130)));
+    tree3.push_node(FocusNode::new(fid(131)));
+    tree3.end_scope();
+    tree3.end_scope();
+    tree3.end_scope();
+    tree3.end_scope();
+
+    let fb_disabled = mgr
+        .reconcile(&tree3)
+        .expect("disabled intermediate ancestor inside modal must fall back to outer section");
+    assert_eq!(fb_disabled.to, Some(fid(111)));
+}
+
+#[test]
+fn dangling_focus_fallback_scans_past_excluded_child_and_prunes_stale_active_descendant() {
+    let mut tree1 = FocusTree::new();
+    tree1.begin_scope(FocusScope::new(sid(10)));
+    tree1.push_node(FocusNode::new(fid(101)));
+    tree1.push_node(FocusNode::new(fid(102)));
+    tree1.end_scope();
+
+    let mut mgr = FocusManager::default();
+    mgr.request_focus_in_tree(&tree1, fid(101), FocusCause::Keyboard);
+    assert!(mgr.set_active_descendant(fid(101), fid(9001)));
+
+    // 仅移除 fid(101) 及其宿主：焦点回退至 fid(102)，且悬空 active_descendant 必须自动清零。
+    let mut tree2 = FocusTree::new();
+    tree2.begin_scope(FocusScope::new(sid(10)));
+    tree2.push_node(FocusNode::new(fid(102)));
+    tree2.end_scope();
+
+    let fb = mgr
+        .reconcile(&tree2)
+        .expect("removed focused node must fall back");
+    assert_eq!(fb.to, Some(fid(102)));
+    assert_eq!(mgr.active_descendant(), None);
+}
+
+#[test]
+fn nested_modal_out_of_order_close_splices_return_chain_and_preserves_foreground_focus() {
+    let mut tree_all = FocusTree::new();
+    tree_all.push_node(FocusNode::new(fid(1)));
+    tree_all.push_node(FocusNode::new(fid(2)));
+    tree_all.begin_scope(FocusScope::new(sid(10)).with_navigation(TabNavigationMode::Cycle));
+    tree_all.push_node(FocusNode::new(fid(11)));
+    tree_all.push_node(FocusNode::new(fid(12)));
+    tree_all.end_scope();
+    tree_all.begin_scope(FocusScope::new(sid(20)).with_navigation(TabNavigationMode::Cycle));
+    tree_all.push_node(FocusNode::new(fid(21)));
+    tree_all.push_node(FocusNode::new(fid(22)));
+    tree_all.end_scope();
+
+    let mut mgr = FocusManager::default();
+    mgr.request_focus_in_tree(&tree_all, fid(2), FocusCause::Keyboard);
+    mgr.enter_focus_trap(&tree_all, FocusTrap::modal(sid(10)), FocusCause::Keyboard);
+    assert_eq!(mgr.focused(), Some(fid(11)));
+    mgr.enter_focus_trap(&tree_all, FocusTrap::modal(sid(20)), FocusCause::Keyboard);
+    assert_eq!(mgr.focused(), Some(fid(21)));
+    mgr.handle_key(&tree_all, FocusKey::Tab)
+        .expect("tab to fid(22) in modal B");
+    assert_eq!(mgr.focused(), Some(fid(22)));
+
+    // 乱序关闭下层 Modal A，此时上层 Modal B 仍在前景活跃。
+    let mut tree_only_b = FocusTree::new();
+    tree_only_b.push_node(FocusNode::new(fid(1)));
+    tree_only_b.push_node(FocusNode::new(fid(2)));
+    tree_only_b.begin_scope(FocusScope::new(sid(20)).with_navigation(TabNavigationMode::Cycle));
+    tree_only_b.push_node(FocusNode::new(fid(21)));
+    tree_only_b.push_node(FocusNode::new(fid(22)));
+    tree_only_b.end_scope();
+
+    let r_a = mgr
+        .exit_focus_trap(&tree_only_b, sid(10), false)
+        .expect("closing lower modal A returns report");
+    assert_eq!(r_a.outcome, ReturnFocusOutcome::Skipped);
+    assert_eq!(r_a.changed, None);
+    // 前景 Modal B 中的当前焦点 fid(22) 必须完全不受干扰。
+    assert_eq!(mgr.focused(), Some(fid(22)));
+    assert_eq!(mgr.active_modal_scope(), Some(sid(20)));
+
+    // 随后关闭上层 Modal B：必须通过拼接后的恢复链精确归还至原始触发点 fid(2)。
+    let mut tree_main = FocusTree::new();
+    tree_main.push_node(FocusNode::new(fid(1)));
+    tree_main.push_node(FocusNode::new(fid(2)));
+
+    let r_b = mgr
+        .exit_focus_trap(&tree_main, sid(20), false)
+        .expect("closing top modal B must restore spliced return target");
+    assert_eq!(r_b.outcome, ReturnFocusOutcome::Exact(fid(2)));
+    assert_eq!(mgr.focused(), Some(fid(2)));
+    assert!(mgr.trap_stack().is_empty());
+    assert!(mgr.return_focus_stack().is_empty());
+}
+
+#[test]
+fn three_level_nested_modal_middle_close_restores_full_chain_in_order() {
+    let mut tree = FocusTree::new();
+    tree.push_node(FocusNode::new(fid(1)));
+    tree.begin_scope(FocusScope::new(sid(10)));
+    tree.push_node(FocusNode::new(fid(11)));
+    tree.push_node(FocusNode::new(fid(12)));
+    tree.end_scope();
+    tree.begin_scope(FocusScope::new(sid(20)));
+    tree.push_node(FocusNode::new(fid(21)));
+    tree.end_scope();
+    tree.begin_scope(FocusScope::new(sid(30)));
+    tree.push_node(FocusNode::new(fid(31)));
+    tree.end_scope();
+
+    let mut mgr = FocusManager::default();
+    mgr.request_focus_in_tree(&tree, fid(1), FocusCause::Gamepad);
+    mgr.enter_focus_trap(
+        &tree,
+        FocusTrap::modal(sid(10)).with_initial_focus(fid(12)),
+        FocusCause::Gamepad,
+    );
+    mgr.enter_focus_trap(&tree, FocusTrap::modal(sid(20)), FocusCause::Gamepad);
+    mgr.enter_focus_trap(&tree, FocusTrap::modal(sid(30)), FocusCause::Gamepad);
+    assert_eq!(mgr.focused(), Some(fid(31)));
+
+    // 乱序关闭中间层 Modal B（sid(20)），前景 Modal C 保持焦点 fid(31)。
+    let mid = mgr
+        .exit_focus_trap(&tree, sid(20), false)
+        .expect("middle modal close report");
+    assert_eq!(mid.outcome, ReturnFocusOutcome::Skipped);
+    assert_eq!(mgr.focused(), Some(fid(31)));
+
+    // 关闭顶层 Modal C：通过拼接链回到 Modal A 的 fid(12)。
+    let top = mgr
+        .exit_focus_trap(&tree, sid(30), false)
+        .expect("top modal close report");
+    assert_eq!(top.outcome, ReturnFocusOutcome::Exact(fid(12)));
+    assert_eq!(mgr.focused(), Some(fid(12)));
+
+    // 最后关闭 Modal A：精确回到主界面 fid(1)。
+    let base = mgr
+        .exit_focus_trap(&tree, sid(10), false)
+        .expect("outer modal close report");
+    assert_eq!(base.outcome, ReturnFocusOutcome::Exact(fid(1)));
+    assert_eq!(mgr.focused(), Some(fid(1)));
+    assert!(mgr.trap_stack().is_empty());
+    assert!(mgr.return_focus_stack().is_empty());
+}

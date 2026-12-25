@@ -540,13 +540,16 @@ impl FocusTree {
         out
     }
 
-    /// 判断作用域自身是否处于可聚焦状态。
+    /// 判断作用域自身是否处于可聚焦状态（与同名叶子节点冲突时以叶子节点为准）。
     #[must_use]
     pub(crate) fn is_scope_self_focusable(&self, scope: ScopeId) -> bool {
-        self.scope_map
-            .get(&scope)
-            .copied()
-            .is_some_and(|idx| self.is_scope_entry_self_focusable(idx))
+        let scope_focus_id = scope.as_focus_id();
+        !self.node_map.contains_key(&scope_focus_id)
+            && self
+                .scope_map
+                .get(&scope)
+                .copied()
+                .is_some_and(|idx| self.is_scope_entry_self_focusable(idx))
     }
 
     /// 判断作用域在树中存在且有效启用。
@@ -621,11 +624,32 @@ impl FocusTree {
         self.first_focusable_in_scope_idx(scope_idx, true, 0)
     }
 
-    /// 查找作用域内首个可聚焦子节点（不含自身）。
+    /// 查找作用域内首个满足谓词 `predicate` 的可聚焦目标（不含作用域自身，但包含可自聚焦子作用域）。
     #[must_use]
-    pub(crate) fn first_focusable_child_in_scope(&self, scope: ScopeId) -> Option<FocusId> {
+    pub(crate) fn first_focusable_child_in_scope_matching<F>(
+        &self,
+        scope: ScopeId,
+        predicate: &F,
+    ) -> Option<FocusId>
+    where
+        F: Fn(FocusId) -> bool,
+    {
         let &scope_idx = self.scope_map.get(&scope)?;
-        self.first_focusable_in_scope_idx(scope_idx, false, 0)
+        self.first_focusable_in_scope_idx_matching(scope_idx, false, 0, predicate)
+    }
+
+    /// 查找作用域内首个满足谓词 `predicate` 的可聚焦目标（无子节点时可回退至自聚焦自身）。
+    #[must_use]
+    pub(crate) fn first_focusable_in_scope_matching<F>(
+        &self,
+        scope: ScopeId,
+        predicate: &F,
+    ) -> Option<FocusId>
+    where
+        F: Fn(FocusId) -> bool,
+    {
+        let &scope_idx = self.scope_map.get(&scope)?;
+        self.first_focusable_in_scope_idx_matching(scope_idx, true, 0, predicate)
     }
 
     /// 查找包含 `id` 且距离最近的带 [`RovingPolicy`] 的祖先作用域（不越过 `modal_root`）。
@@ -791,7 +815,13 @@ impl FocusTree {
         if !is_traversal_root && entry.config.navigation == TabNavigationMode::Once {
             let rep = if let Some(cur) = current_focused {
                 if self.is_within_scope(cur, scope_id) {
-                    Some(cur)
+                    if self.is_focusable(cur) {
+                        Some(cur)
+                    } else {
+                        // 当前焦点虽仍位于该 `Once` 域内但已失活，记录插入点并尝试挑选仍存活的代表停点。
+                        walk.current_insert_index = Some(walk.stops.len());
+                        self.pick_once_representative(scope_idx, scope_id, last_focused_lookup)
+                    }
                 } else {
                     self.pick_once_representative(scope_idx, scope_id, last_focused_lookup)
                 }
@@ -889,6 +919,20 @@ impl FocusTree {
         allow_self: bool,
         depth: usize,
     ) -> Option<FocusId> {
+        self.first_focusable_in_scope_idx_matching(scope_idx, allow_self, depth, &|_| true)
+    }
+
+    /// 递归查找作用域内首个满足谓词 `predicate` 的可聚焦目标。
+    fn first_focusable_in_scope_idx_matching<F>(
+        &self,
+        scope_idx: u32,
+        allow_self: bool,
+        depth: usize,
+        predicate: &F,
+    ) -> Option<FocusId>
+    where
+        F: Fn(FocusId) -> bool,
+    {
         if depth >= Self::MAX_TRAVERSAL_DEPTH {
             return None;
         }
@@ -899,21 +943,30 @@ impl FocusTree {
         for child in self.ordered_children(scope_idx) {
             match child {
                 ChildTarget::Node(node_idx) => {
-                    if self.is_node_entry_focusable(node_idx) {
-                        return self.nodes.get(node_idx as usize).map(|n| n.config.id);
+                    if self.is_node_entry_focusable(node_idx)
+                        && let Some(node) = self.nodes.get(node_idx as usize)
+                        && predicate(node.config.id)
+                    {
+                        return Some(node.config.id);
                     }
                 }
                 ChildTarget::Scope(child_scope_idx) => {
-                    if let Some(found) =
-                        self.first_focusable_in_scope_idx(child_scope_idx, true, depth + 1)
-                    {
+                    if let Some(found) = self.first_focusable_in_scope_idx_matching(
+                        child_scope_idx,
+                        true,
+                        depth + 1,
+                        predicate,
+                    ) {
                         return Some(found);
                     }
                 }
             }
         }
         if allow_self && entry.config.self_focusable {
-            return Some(entry.config.id.as_focus_id());
+            let scope_focus_id = entry.config.id.as_focus_id();
+            if !self.node_map.contains_key(&scope_focus_id) && predicate(scope_focus_id) {
+                return Some(scope_focus_id);
+            }
         }
         None
     }
