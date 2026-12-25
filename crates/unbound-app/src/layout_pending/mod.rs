@@ -560,6 +560,8 @@ impl<A: Application> AppRuntime<A> {
         self.active_address_bars.clear();
         self.frame_address_bar_overlays.clear();
         self.active_search_boxes.clear();
+        self.input_passthrough_nodes.clear();
+        self.input_passthrough_rects.clear();
         let capture_exploded_layers =
             self.exploded_view.is_active() && !self.exploded_view.is_frozen();
         if capture_exploded_layers {
@@ -593,6 +595,8 @@ impl<A: Application> AppRuntime<A> {
         }
         let mut active_popup_slide_scopes: Vec<ActivePopupSlideScope> = Vec::new();
         let mut pending_slot_shields: Vec<(u64, Rect)> = Vec::new();
+        let mut focus_scope_passthrough_stack: Vec<bool> = Vec::new();
+        let mut passthrough_scope_depth: u32 = 0;
         for (entry_idx, entry) in pending.iter().enumerate() {
             // `AutoSuspended` 挂起浮层整棵子树（含作用域、滚动区、底板与子控件）彻底跳过发射与命中注册。
             if suspended_flyout_nodes.contains(&entry.node) {
@@ -702,6 +706,19 @@ impl<A: Application> AppRuntime<A> {
             };
             self.collector
                 .set_active_z_guard(Some((entry.z_base, crate::z_band_for_base(entry.z_base))));
+            if passthrough_scope_depth > 0 && !is_scope_spec {
+                if entry.key != 0 {
+                    self.input_passthrough_nodes.insert(entry.key);
+                }
+                if let Some(wn) = self.world.get(entry.node)
+                    && wn.desc.key != 0
+                {
+                    self.input_passthrough_nodes.insert(wn.desc.key);
+                }
+                if rect.width() > 0.0 && rect.height() > 0.0 {
+                    self.input_passthrough_rects.push(rect);
+                }
+            }
             match &entry.spec {
                 WidgetSpec::UiWidget(..) => self.emit_ui_widget(entry, ctx),
                 WidgetSpec::Progress { .. } => self.emit_progress(entry, ctx),
@@ -989,9 +1006,19 @@ impl<A: Application> AppRuntime<A> {
                     self.collector.begin_focus_scope(*scope);
                     self.collector
                         .record_self_focusable_scope_rect(*scope, rect);
+                    focus_scope_passthrough_stack.push(scope.input_passthrough);
+                    if scope.input_passthrough {
+                        passthrough_scope_depth = passthrough_scope_depth.saturating_add(1);
+                        if scope.id.raw() != 0 {
+                            self.input_passthrough_nodes.insert(scope.id.raw());
+                        }
+                    }
                 }
                 WidgetSpec::FocusScopeEnd => {
                     self.collector.end_focus_scope();
+                    if focus_scope_passthrough_stack.pop().unwrap_or(false) {
+                        passthrough_scope_depth = passthrough_scope_depth.saturating_sub(1);
+                    }
                 }
                 WidgetSpec::RawOutput(out) => {
                     let mut cloned = (**out).clone();

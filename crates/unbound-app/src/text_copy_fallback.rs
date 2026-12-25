@@ -13,8 +13,12 @@ use unbound_devtools::DevToolsStrings;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::{MenuComposer, MenuContribution, MenuItem, MenuSection};
 
+/// 内置文本右键菜单「Cut」项稳定语义标识。
+pub const BUILTIN_CUT_TEXT_MENU_ID: &str = "builtin.cut_text";
 /// 内置文本右键菜单「Copy」项稳定语义标识（ADR-0073）。
 pub const BUILTIN_COPY_TEXT_MENU_ID: &str = "builtin.copy_text";
+/// 内置文本右键菜单「Paste」项稳定语义标识。
+pub const BUILTIN_PASTE_TEXT_MENU_ID: &str = "builtin.paste_text";
 /// 内置文本右键菜单「Select All」项稳定语义标识（ADR-0073）。
 pub const BUILTIN_SELECT_ALL_MENU_ID: &str = "builtin.select_all";
 /// `TextHitSpan::clip_idx` 表示无裁剪节点的哨兵值（与 `unbound_gpu::CLIP_NONE` 对齐）。
@@ -219,6 +223,8 @@ const BUILTIN_TEXT_MENU_SECTION: MenuSection = MenuSection::new("builtin.text", 
 /// 内置文本右键菜单能力分档。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BuiltinTextContextMenuMode {
+    /// 显式可编辑输入控件：显示剪切、复制、粘贴与全选。
+    Editable,
     /// 既有 6 类可选中文本控件：显示复制与全选，维持选区优先复制。
     Selectable,
     /// 不可选中静态文本与卡片聚合：仅显示复制，隐藏无效的全选按钮。
@@ -244,15 +250,45 @@ pub(crate) fn compose_builtin_text_menu_items(
     }
     let ctx = BuiltinTextMenuCtx { mode, strings };
     let mut composer = MenuComposer::<BuiltinTextMenuCtx<'_>>::new();
-    composer.register_fn(|menu_ctx, out| {
-        out.push(MenuContribution::new(
-            BUILTIN_TEXT_MENU_SECTION,
-            0,
-            MenuItem::action(menu_ctx.strings.copy_text)
-                .with_id(BUILTIN_COPY_TEXT_MENU_ID)
-                .with_shortcut("Ctrl+C"),
-        ));
-        if menu_ctx.mode == BuiltinTextContextMenuMode::Selectable {
+    composer.register_fn(|menu_ctx, out| match menu_ctx.mode {
+        BuiltinTextContextMenuMode::Editable => {
+            out.push(MenuContribution::new(
+                BUILTIN_TEXT_MENU_SECTION,
+                0,
+                MenuItem::action("Cut")
+                    .with_id(BUILTIN_CUT_TEXT_MENU_ID)
+                    .with_shortcut("Ctrl+X"),
+            ));
+            out.push(MenuContribution::new(
+                BUILTIN_TEXT_MENU_SECTION,
+                1,
+                MenuItem::action(menu_ctx.strings.copy_text)
+                    .with_id(BUILTIN_COPY_TEXT_MENU_ID)
+                    .with_shortcut("Ctrl+C"),
+            ));
+            out.push(MenuContribution::new(
+                BUILTIN_TEXT_MENU_SECTION,
+                2,
+                MenuItem::action("Paste")
+                    .with_id(BUILTIN_PASTE_TEXT_MENU_ID)
+                    .with_shortcut("Ctrl+V"),
+            ));
+            out.push(MenuContribution::new(
+                BUILTIN_TEXT_MENU_SECTION,
+                3,
+                MenuItem::action(menu_ctx.strings.select_all)
+                    .with_id(BUILTIN_SELECT_ALL_MENU_ID)
+                    .with_shortcut("Ctrl+A"),
+            ));
+        }
+        BuiltinTextContextMenuMode::Selectable => {
+            out.push(MenuContribution::new(
+                BUILTIN_TEXT_MENU_SECTION,
+                0,
+                MenuItem::action(menu_ctx.strings.copy_text)
+                    .with_id(BUILTIN_COPY_TEXT_MENU_ID)
+                    .with_shortcut("Ctrl+C"),
+            ));
             out.push(MenuContribution::new(
                 BUILTIN_TEXT_MENU_SECTION,
                 1,
@@ -261,6 +297,16 @@ pub(crate) fn compose_builtin_text_menu_items(
                     .with_shortcut("Ctrl+A"),
             ));
         }
+        BuiltinTextContextMenuMode::CopyOnly => {
+            out.push(MenuContribution::new(
+                BUILTIN_TEXT_MENU_SECTION,
+                0,
+                MenuItem::action(menu_ctx.strings.copy_text)
+                    .with_id(BUILTIN_COPY_TEXT_MENU_ID)
+                    .with_shortcut("Ctrl+C"),
+            ));
+        }
+        BuiltinTextContextMenuMode::SystemOnly => {}
     });
     composer.compose(&ctx)
 }

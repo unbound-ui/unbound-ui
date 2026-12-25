@@ -415,6 +415,13 @@ impl CommandRegistry {
         }
     }
 
+    /// 注销指定命令 ID；若存在并已移除则返回 `true`。
+    pub fn unregister(&mut self, id: &CommandId) -> bool {
+        let before = self.commands.len();
+        self.commands.retain(|c| c.id != *id);
+        self.commands.len() != before
+    }
+
     /// 按分层分组注册对应内置命令集。
     pub fn register_builtin_group(&mut self, group: BuiltinCommandGroup) {
         match group {
@@ -981,8 +988,24 @@ impl CommandRegistry {
     /// 从命令目录与增量覆盖表构建运行时 [`ShortcutEngine<CommandId>`]。
     #[must_use]
     pub fn build_engine(&self, overrides: &KeymapOverrides) -> ShortcutEngine<CommandId> {
+        self.build_engine_filtered(overrides, |_| true)
+    }
+
+    /// 按谓词过滤命令目录后，结合增量覆盖表构建运行时 [`ShortcutEngine<CommandId>`]。
+    #[must_use]
+    pub fn build_engine_filtered(
+        &self,
+        overrides: &KeymapOverrides,
+        predicate: impl Fn(&CommandMeta) -> bool,
+    ) -> ShortcutEngine<CommandId> {
         let mut engine = ShortcutEngine::new();
         for eff in self.resolve_effective_bindings(overrides) {
+            let Some(meta) = self.get(&eff.command_id) else {
+                continue;
+            };
+            if !predicate(meta) {
+                continue;
+            }
             if let Some(seq) = eff.sequence {
                 engine.bind(ShortcutBinding {
                     sequence: seq,
@@ -991,9 +1014,7 @@ impl CommandRegistry {
                     action: eff.command_id.clone(),
                 });
             }
-            if !eff.overridden
-                && let Some(meta) = self.get(&eff.command_id)
-            {
+            if !eff.overridden {
                 for extra in &meta.secondary_default_bindings {
                     engine.bind(ShortcutBinding {
                         sequence: extra.sequence.clone(),

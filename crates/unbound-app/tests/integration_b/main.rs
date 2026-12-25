@@ -12,6 +12,7 @@ mod exploded_view_1545;
 mod external_drag_hud_managed;
 mod flyout_runtime;
 mod gpu_primitives;
+mod host_capabilities_input_arbiter;
 mod key_scope_action;
 mod keyboard_p1_28_controls;
 mod keyboard_rebound_tests;
