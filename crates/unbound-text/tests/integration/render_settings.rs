@@ -463,7 +463,7 @@ fn typographic_line_break_and_bidi_toggle() {
         "Anywhere mode should break at least as eagerly as Word mode"
     );
 
-    let bidi_text = "Hello שלום World"; // lang-ok: Hebrew sample text for BiDi test
+    let bidi_text = "Hello שלום World";
     let bidi_on_settings = TextRenderSettings {
         bidi: true,
         ..Default::default()

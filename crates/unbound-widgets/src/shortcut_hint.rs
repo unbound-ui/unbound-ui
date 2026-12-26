@@ -741,7 +741,7 @@ mod tests {
                     steps: vec![ShortcutStepIr {
                         tokens: vec![
                             KeyCapTokenIr::Keyboard("Ctrl".to_owned()),
-                            KeyCapTokenIr::Keyboard("任意字符".to_owned()), // lang-ok: CJK wide keycap layout fixture
+                            KeyCapTokenIr::Keyboard("任意字符".to_owned()),
                         ],
                     }],
                 },

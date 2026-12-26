@@ -2530,14 +2530,14 @@ impl TextEngine {
 mod tests {
     use super::*;
 
-    const MIXED: &str = "启动 universal-3d 预设"; // lang-ok: CJK fixture for East Asian run detection
-    const HAN_HEAD: &str = "启动"; // lang-ok: CJK fixture for East Asian run detection
-    const HAN_TAIL: &str = "预设"; // lang-ok: CJK fixture for East Asian run detection
-    const HAN_PUNCT: &str = "启动。预设"; // lang-ok: CJK fixture for East Asian run detection
-    const HAN_ONLY: &str = "启动预设"; // lang-ok: CJK fixture for script detection
-    const JAPANESE: &str = "設定と地域"; // lang-ok: CJK fixture for script detection
-    const KOREAN: &str = "설정과 지역"; // lang-ok: CJK fixture for script detection
-    const LATIN_ONLY: &str = "只有拉丁 ASCII"; // lang-ok: CJK fixture for script detection
+    const MIXED: &str = "启动 universal-3d 预设";
+    const HAN_HEAD: &str = "启动";
+    const HAN_TAIL: &str = "预设";
+    const HAN_PUNCT: &str = "启动。预设";
+    const HAN_ONLY: &str = "启动预设";
+    const JAPANESE: &str = "設定と地域";
+    const KOREAN: &str = "설정과 지역";
+    const LATIN_ONLY: &str = "只有拉丁 ASCII";
 
     fn engine() -> TextEngine {
         TextEngine::new()
@@ -2753,7 +2753,7 @@ mod tests {
     #[test]
     fn cjk_text_shapes_without_panicking() {
         let mut e = engine();
-        let shaped = e.shape("中文排版测试", &TextStyle::sized(16.0)); // lang-ok: CJK shaping sample
+        let shaped = e.shape("中文排版测试", &TextStyle::sized(16.0));
         assert_eq!(shaped.glyphs.len(), 6, "one glyph per CJK character");
         assert!(shaped.width > 0.0);
     }
@@ -2868,7 +2868,7 @@ mod tests {
     #[test]
     fn rtl_detection_follows_the_bidi_level() {
         let mut e = engine();
-        let rtl = e.shape("שלום", &TextStyle::sized(16.0)); // lang-ok: Hebrew RTL sample
+        let rtl = e.shape("שלום", &TextStyle::sized(16.0));
         assert!(!rtl.glyphs.is_empty());
         assert!(rtl.glyphs.iter().all(|g| g.is_rtl()), "Hebrew must be RTL");
         let ltr = e.shape("hello", &TextStyle::sized(16.0));
@@ -3404,8 +3404,8 @@ mod tests {
         assert!(e.font_revision > rev_before);
         assert_eq!(e.cache_resident_bytes(), 0);
 
-        let text = "\u{5B89}\u{88C5}\u{9009}\u{9879} (\u{5FC5}\u{9009}, 45.5 MB)"; // lang-ok: CJK test fixture
-        let split_at = "\u{5B89}\u{88C5}\u{9009}\u{9879}".len(); // lang-ok: CJK test fixture
+        let text = "\u{5B89}\u{88C5}\u{9009}\u{9879} (\u{5FC5}\u{9009}, 45.5 MB)";
+        let split_at = "\u{5B89}\u{88C5}\u{9009}\u{9879}".len();
         let spans = [
             TextSpan::new(
                 0..split_at,
@@ -3444,7 +3444,7 @@ mod tests {
             .expect("system must expose at least one font family")
             .family;
         e.set_cjk_family(Some(&installed));
-        let sample = "\u{5B89}\u{88C5}\u{9009}\u{9879}"; // lang-ok: CJK test fixture
+        let sample = "\u{5B89}\u{88C5}\u{9009}\u{9879}";
         let mono_style = TextStyle {
             font_size: 14.0,
             family: Some("DejaVu Sans Mono".into()),
@@ -3491,7 +3491,7 @@ mod tests {
     fn shape_rich_aligns_mid_utf8_span_boundaries_without_dropping_tail() {
         let mut e = engine();
         let style = TextStyle::default();
-        let text = "\u{4e2d}\u{6587}tail"; // lang-ok: CJK test fixture
+        let text = "\u{4e2d}\u{6587}tail";
         let spans = [TextSpan::new(
             1..4,
             TextStyle {
@@ -3636,11 +3636,11 @@ mod tests {
         let mut e = engine();
         let style = TextStyle::sized(16.0);
         let samples = [
-            "\u{4E2D}\u{6587}\u{6392}\u{7248}\u{8FB9}\u{754C}\u{6D4B}\u{8BD5}\u{65E0}\u{7A7A}\u{683C}\u{957F}\u{53E5}", // lang-ok: CJK test fixture
+            "\u{4E2D}\u{6587}\u{6392}\u{7248}\u{8FB9}\u{754C}\u{6D4B}\u{8BD5}\u{65E0}\u{7A7A}\u{683C}\u{957F}\u{53E5}",
             "caf\u{0065}\u{0301} na\u{0069}\u{0308}ve r\u{0065}\u{0301}sum\u{0065}\u{0301}",
-            "Hello \u{05E9}\u{05DC}\u{05D5}\u{05DD} \u{0645}\u{0631}\u{062D}\u{0628}\u{0627} World 123", // lang-ok: CJK test fixture
+            "Hello \u{05E9}\u{05DC}\u{05D5}\u{05DD} \u{0645}\u{0631}\u{062D}\u{0628}\u{0627} World 123",
             "\u{1F680}\u{1F525}\u{1F389}\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}\u{1F1FA}\u{1F1F8}",
-            "prefix-\u{1F468}\u{200D}\u{1F4BB}-\u{4E2D}\u{6587}-\u{05E9}\u{05DC}\u{05D5}\u{05DD}-suffix", // lang-ok: CJK test fixture
+            "prefix-\u{1F468}\u{200D}\u{1F4BB}-\u{4E2D}\u{6587}-\u{05E9}\u{05DC}\u{05D5}\u{05DD}-suffix",
         ];
         let widths = [0.0, 1.0, 20.0, 48.0, 120.0, f32::NAN, f32::INFINITY];
 
@@ -3732,7 +3732,7 @@ mod tests {
         let mut e1 = engine();
         let mut e2 = engine();
         let style = TextStyle::sized(15.0);
-        let sample = "Deterministic \u{4E2D}\u{6587} \u{1F680} wrap check"; // lang-ok: CJK test fixture
+        let sample = "Deterministic \u{4E2D}\u{6587} \u{1F680} wrap check";
 
         let s1 = e1.shape_wrapped(sample, &style, 72.0);
         let s2 = e2.shape_wrapped(sample, &style, 72.0);

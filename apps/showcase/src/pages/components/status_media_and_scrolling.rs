@@ -1,5 +1,3 @@
-// lang-allow: bilingual showcase labels and widget API snippets
-
 use unbound_anim::MotionPolicy;
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{HitLayer, HitRegion};

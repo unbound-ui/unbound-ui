@@ -1,5 +1,3 @@
-// lang-allow: bilingual showcase labels and widget API snippets
-
 use crate::demo_i18n::DemoLocaleExt as _;
 use unbound_input::{HitLayer, HitRegion};
 use unbound_math::{Rect, Vec2};

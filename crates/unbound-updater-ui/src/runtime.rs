@@ -5297,15 +5297,15 @@ mod tests {
 
         assert!(
             format_friendly_error_summary_for_locale(&tls, unbound_settings::Locale::ZhCn)
-                .contains("TLS/证书校验失败") // lang-ok: localized zh error summary
+                .contains("TLS/证书校验失败")
         );
         assert!(
             format_friendly_error_summary_for_locale(&timeout, unbound_settings::Locale::ZhCn)
-                .contains("连接超时") // lang-ok: localized zh error summary
+                .contains("连接超时")
         );
         assert!(
             format_friendly_error_summary_for_locale(&dns, unbound_settings::Locale::ZhCn)
-                .contains("DNS 解析失败") // lang-ok: localized zh error summary
+                .contains("DNS 解析失败")
         );
         assert!(
             format_friendly_error_summary_for_locale(&not_found, unbound_settings::Locale::ZhCn)
@@ -5318,7 +5318,7 @@ mod tests {
         let generic_err = UpdaterError::network("socket hang up", None);
         assert!(
             format_friendly_error_summary_for_locale(&generic_err, unbound_settings::Locale::ZhCn)
-                .contains("网络连接失败") // lang-ok: localized zh error summary
+                .contains("网络连接失败")
         );
         assert!(
             format_friendly_error_summary_for_locale(&generic_err, unbound_settings::Locale::EnUs)

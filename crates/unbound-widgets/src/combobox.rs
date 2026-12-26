@@ -1398,9 +1398,9 @@ mod tests {
     #[test]
     fn filtering_supports_chinese_pinyin_and_shuangpin() {
         let items = vec![
-            ComboItem::new("shader", "着色器"), // lang-ok: pinyin/shuangpin matching sample
-            ComboItem::new("material", "材质球"), // lang-ok: pinyin/shuangpin matching sample
-            ComboItem::new("pipeline", "渲染管线"), // lang-ok: pinyin/shuangpin matching sample
+            ComboItem::new("shader", "着色器"),
+            ComboItem::new("material", "材质球"),
+            ComboItem::new("pipeline", "渲染管线"),
         ];
         let d = ComboboxDesc::new(Rect::new(0.0, 0.0, 200.0, 34.0), items);
         let mut state = ComboboxState::new(&d);

@@ -1680,7 +1680,7 @@ mod tests {
                 group_id: 1,
                 slot_id: 11,
                 content_id: 101,
-                title: "系统设置".to_owned(), // lang-ok: pinyin test
+                title: "系统设置".to_owned(),
                 active: false,
                 pinned: false,
                 color_group: None,
@@ -1710,7 +1710,7 @@ mod tests {
         hist.push_single_tab(
             ClosedTabPayload {
                 content_id: ContentId::new(202),
-                title: "调试控制台".to_owned(), // lang-ok: pinyin test
+                title: "调试控制台".to_owned(),
                 icon_key: None,
                 pinned: false,
                 opaque_state: None,
@@ -1769,8 +1769,8 @@ mod tests {
         let open_hit = py_rows
             .iter()
             .find(|r| matches!(r.kind, TabFlyoutRowKind::OpenTab(_)))
-            .expect("pinyin xtsz should match 系统设置"); // lang-ok: pinyin test
-        assert_eq!(open_hit.title, "系统设置"); // lang-ok: pinyin test
+            .expect("pinyin xtsz should match 系统设置");
+        assert_eq!(open_hit.title, "系统设置");
         assert!(!open_hit.title_char_ranges.is_empty());
 
         state.search.edit.set_text("spec");
@@ -2417,7 +2417,7 @@ mod tests {
                 false,
                 Locale::ZhCn
             ),
-            "开启垂直标签页" // lang-ok: localized zh UI copy
+            "开启垂直标签页"
         );
         assert_eq!(
             localized_top_action_label(
@@ -2426,7 +2426,7 @@ mod tests {
                 false,
                 Locale::ZhCn
             ),
-            "关闭垂直标签页" // lang-ok: localized zh UI copy
+            "关闭垂直标签页"
         );
         assert_eq!(
             localized_top_action_label(
@@ -2435,7 +2435,7 @@ mod tests {
                 false,
                 Locale::ZhCn
             ),
-            "关闭标签页悬停预览" // lang-ok: localized zh UI copy
+            "关闭标签页悬停预览"
         );
         assert_eq!(
             localized_top_action_label(
@@ -2444,18 +2444,18 @@ mod tests {
                 true,
                 Locale::ZhCn
             ),
-            "开启标签页悬停预览" // lang-ok: localized zh UI copy
+            "开启标签页悬停预览"
         );
         assert_eq!(
             TabFlyoutSection::OpenTabs.localized_title(Locale::ZhCn),
-            "打开的标签页" // lang-ok: localized zh UI copy
+            "打开的标签页"
         );
         assert_eq!(
             TabFlyoutSection::OpenTabs.localized_title(Locale::EnUs),
             "Open tabs"
         );
-        assert_eq!(localized_search_placeholder(Locale::ZhCn), "搜索标签页"); // lang-ok: localized zh UI copy
-        assert_eq!(localized_empty_tabs_label(Locale::ZhCn), "无匹配标签页"); // lang-ok: localized zh UI copy
+        assert_eq!(localized_search_placeholder(Locale::ZhCn), "搜索标签页");
+        assert_eq!(localized_empty_tabs_label(Locale::ZhCn), "无匹配标签页");
     }
 
     #[test]

@@ -1,5 +1,3 @@
-// lang-allow: bilingual showcase labels and widget API snippets
-
 use crate::demo_i18n::DemoLocaleExt as _;
 use unbound_icons::FluentIcon;
 use unbound_input::KeyDisplayDialect;

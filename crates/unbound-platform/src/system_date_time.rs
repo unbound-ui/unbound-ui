@@ -1,5 +1,3 @@
-// lang-allow: CJK 区域日期模式串解析单测断言
-
 use crate::system_locale::normalize_locale_tag;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

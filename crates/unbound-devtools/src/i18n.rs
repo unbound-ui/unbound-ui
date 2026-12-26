@@ -1,5 +1,3 @@
-// lang-allow: built-in DevTools i18n strings
-
 include!(concat!(env!("OUT_DIR"), "/i18n_generated.rs"));
 
 impl DevToolsStrings {

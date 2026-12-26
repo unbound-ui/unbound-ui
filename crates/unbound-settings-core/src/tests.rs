@@ -1,5 +1,3 @@
-// lang-allow: 纯内存单元测试（含中文拼音、六套双拼与多语种检索测试用例）
-
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};

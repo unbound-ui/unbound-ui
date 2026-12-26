@@ -910,7 +910,7 @@ mod tests {
         ime.on_enter(1);
         let _ = ime.set_allowed(true);
 
-        let long_cjk = "中文输入法超长预编辑测试内容校验组合区间".to_string(); // lang-ok: CJK UTF-8 test fixture
+        let long_cjk = "中文输入法超长预编辑测试内容校验组合区间".to_string();
         ime.on_preedit(Some(long_cjk.clone()), 0, long_cjk.len() as i32);
         assert!(!ime.has_active_composition());
         let events = ime.on_done();
@@ -923,9 +923,9 @@ mod tests {
         );
         assert!(ime.has_active_composition());
 
-        ime.on_commit(Some("你好世界".to_string())); // lang-ok: CJK UTF-8 test fixture
+        ime.on_commit(Some("你好世界".to_string()));
         let events = ime.on_done();
-        assert_eq!(events, vec![ImeEvent::Commit("你好世界".to_string())]); // lang-ok: CJK UTF-8 test fixture
+        assert_eq!(events, vec![ImeEvent::Commit("你好世界".to_string())]);
         assert!(!ime.has_active_composition());
 
         assert!(ime.on_done().is_empty());

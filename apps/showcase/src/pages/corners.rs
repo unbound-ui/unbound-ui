@@ -1,5 +1,3 @@
-// lang-allow: Showcase 圆角系统专题页内置中英双语文案
-
 use accesskit::Role;
 use unbound_math::{
     CORNER_N_BEVEL, CORNER_N_IOS_SQUIRCLE, CORNER_N_ROUND, CORNER_N_XIAOMI, Rect,

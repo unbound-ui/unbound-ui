@@ -1,5 +1,3 @@
-// lang-allow: i18n 单元测试样例包含简繁中日韩多语种译文
-
 use std::collections::BTreeMap;
 
 use crate::locale::Locale;

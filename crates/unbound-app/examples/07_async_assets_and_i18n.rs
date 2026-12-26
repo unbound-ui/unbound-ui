@@ -1,5 +1,3 @@
-// lang-allow: i18n 示例的双语词条，中文是演示数据
-
 use unbound_app::prelude::*;
 use unbound_input::PointerButton;
 use unbound_math::Vec2;

@@ -1,5 +1,3 @@
-// lang-allow: 拼音检索与搜索框测试样本
-
 use accesskit::Role;
 use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphQuad, SearchConfig};

@@ -1,5 +1,3 @@
-// lang-allow: bilingual search aliases for drag-guard settings
-
 use std::collections::BTreeMap;
 use std::fmt;
 

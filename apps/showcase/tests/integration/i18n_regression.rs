@@ -1,5 +1,3 @@
-// lang-allow: bilingual i18n regression gate tests; Chinese is expected zh-CN output
-
 use unbound_a11y::Semantics;
 use unbound_app::Locale;
 

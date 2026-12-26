@@ -1,5 +1,3 @@
-// lang-allow: i18n 教学页的双语词条，中文是演示数据
-
 use unbound_app::{I18nBundle, LayoutDirection};
 use unbound_math::Rect;
 

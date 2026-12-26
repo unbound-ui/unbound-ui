@@ -1,5 +1,3 @@
-// lang-allow: 独立测试审计：面包屑下拉、Menu typeahead 与 ShortcutBar 中文拼音及边界测试样本
-
 use std::sync::{Mutex, MutexGuard};
 
 use unbound_input::KeyChord;

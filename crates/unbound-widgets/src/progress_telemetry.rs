@@ -247,8 +247,8 @@ mod tests {
         let snap = ProgressTelemetrySnapshot::initial(Some(100), ProgressUnit::Items);
         assert_eq!(format_duration_compact(snap.elapsed), "00:00");
         assert_eq!(format_eta(snap.eta), ETA_UNAVAILABLE);
-        assert!(snap.summary_line_zh().contains("已用 00:00")); // lang-ok: localized zh UI copy
-        assert!(snap.summary_line_zh().contains("预计剩余 —")); // lang-ok: localized zh UI copy
+        assert!(snap.summary_line_zh().contains("已用 00:00"));
+        assert!(snap.summary_line_zh().contains("预计剩余 —"));
         assert!(snap.summary_line_en().contains("ETA —"));
     }
 

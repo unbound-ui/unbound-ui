@@ -1,5 +1,3 @@
-// lang-allow: 编译期生成的拼音字典，汉字是数据本身
-
 pub const INVALID_SYLLABLE: u16 = 0xFFFF;
 
 pub static SYLLABLE_STRS: [&str; 412] = [

@@ -1108,7 +1108,7 @@ fn controlled_widget_specs_use_measured_intrinsic_size_for_long_and_cjk_text() {
                         RawNodeDesc::container(),
                         WidgetSpec::UiWidget(std::sync::Arc::new(ButtonDesc::new(
                             Rect::ZERO,
-                            "超长中文按钮标签用于验证受控控件真实文本测量防截断回退验证", // lang-ok: CJK layout measurement regression fixture
+                            "超长中文按钮标签用于验证受控控件真实文本测量防截断回退验证",
                         ))),
                     );
                 });
@@ -1118,7 +1118,7 @@ fn controlled_widget_specs_use_measured_intrinsic_size_for_long_and_cjk_text() {
                         RawNodeDesc::container(),
                         WidgetSpec::UiWidget(std::sync::Arc::new(CheckboxDesc::new(
                             Rect::ZERO,
-                            "启用完整多语言字符宽度实时测量与布局防截断回归校验", // lang-ok: CJK layout measurement regression fixture
+                            "启用完整多语言字符宽度实时测量与布局防截断回归校验",
                         ))),
                     );
                 });
@@ -1128,7 +1128,7 @@ fn controlled_widget_specs_use_measured_intrinsic_size_for_long_and_cjk_text() {
                         RawNodeDesc::container(),
                         WidgetSpec::UiWidget(std::sync::Arc::new(SwitchDesc::new(
                             Rect::ZERO,
-                            "开启受控开关长中文标题与状态说明自动宽度扩展", // lang-ok: CJK layout measurement regression fixture
+                            "开启受控开关长中文标题与状态说明自动宽度扩展",
                         ))),
                     );
                 });
@@ -1138,7 +1138,7 @@ fn controlled_widget_specs_use_measured_intrinsic_size_for_long_and_cjk_text() {
                         RawNodeDesc::container(),
                         WidgetSpec::UiWidget(std::sync::Arc::new(SliderDesc::new(
                             Rect::ZERO,
-                            "长时间运行采样阈值与高精度平滑插值系数调节滑块扩展标签文案", // lang-ok: CJK layout measurement regression fixture
+                            "长时间运行采样阈值与高精度平滑插值系数调节滑块扩展标签文案",
                             0.5,
                             0.0,
                             1.0,
@@ -1161,7 +1161,7 @@ fn controlled_widget_specs_use_measured_intrinsic_size_for_long_and_cjk_text() {
                         RawNodeDesc::container(),
                         WidgetSpec::Badge(BadgeDesc::new(
                             Rect::ZERO,
-                            "已验证受控徽章超长中文文本自动测量防截断", // lang-ok: CJK layout measurement regression fixture
+                            "已验证受控徽章超长中文文本自动测量防截断",
                         )),
                     );
                 });
@@ -1171,7 +1171,7 @@ fn controlled_widget_specs_use_measured_intrinsic_size_for_long_and_cjk_text() {
                         RawNodeDesc::container(),
                         WidgetSpec::Divider(
                             DividerDesc::horizontal(Rect::ZERO)
-                                .with_label("高级渲染与布局测量分隔标题区域扩展验证文案"), // lang-ok: CJK layout measurement regression fixture
+                                .with_label("高级渲染与布局测量分隔标题区域扩展验证文案"),
                         ),
                     );
                 });
@@ -1183,10 +1183,10 @@ fn controlled_widget_specs_use_measured_intrinsic_size_for_long_and_cjk_text() {
                             AlertDesc::new(
                                 Rect::ZERO,
                                 Severity::Warning,
-                                "受控提示横幅超长中文标题用于验证固有宽度计算", // lang-ok: CJK layout measurement regression fixture
+                                "受控提示横幅超长中文标题用于验证固有宽度计算",
                             )
                             .with_message(
-                                "当提示正文同样较长时，受控 Alert 应通过真实文本测量撑开宽度并保持双行高度。", // lang-ok: CJK layout measurement regression fixture
+                                "当提示正文同样较长时，受控 Alert 应通过真实文本测量撑开宽度并保持双行高度。",
                             ),
                         )),
                     );

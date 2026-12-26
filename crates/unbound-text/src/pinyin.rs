@@ -1,5 +1,3 @@
-// lang-allow: 拼音检索引擎的汉字样本与文档用例，汉字是索引键
-
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::pinyin_data::{

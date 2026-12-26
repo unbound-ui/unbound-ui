@@ -1,5 +1,3 @@
-// lang-allow: 独立测试审计：SettingsSearchIndex 6 套双拼全局切换、多词 AND 与边界测试样本
-
 use std::sync::{Mutex, MutexGuard};
 
 use unbound_app::i18n::Locale;

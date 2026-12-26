@@ -1,5 +1,3 @@
-// lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
-
 use crate::demo_i18n::DemoLocaleExt as _;
 use std::sync::Arc;
 

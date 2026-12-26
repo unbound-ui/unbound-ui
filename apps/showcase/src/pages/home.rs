@@ -1,5 +1,3 @@
-// lang-allow: bilingual home landing copy; Chinese is the zh-CN half
-
 use accesskit::Role;
 use unbound_app::Locale;
 use unbound_input::CursorKind;

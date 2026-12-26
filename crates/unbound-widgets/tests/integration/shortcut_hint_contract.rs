@@ -613,13 +613,7 @@ fn issue_2080_kbd_and_shortcut_hint_dual_path_cjk_zero_overflow_and_geometric_ce
     use unbound_widgets::kbd::{CONTROL_RADIUS, emit_kbd_with_shaper};
     use unbound_widgets::shortcut_hint::emit_shortcut_hint_with_shaper;
 
-    let samples = [
-        "Ctrl",
-        "Backspace",
-        "↑",
-        "任意字符",  // lang-ok: CJK wide keycap dual-path contract fixture
-        "Ctrl+任意", // lang-ok: mixed ASCII and CJK dual-path contract fixture
-    ];
+    let samples = ["Ctrl", "Backspace", "↑", "任意字符", "Ctrl+任意"];
 
     let assert_cap_and_glyphs = |path_tag: &str, size: KbdSize, label: &str, out: &WidgetOutput| {
         assert!(out.hit.is_none(), "{path_tag}: Kbd must be hit-transparent");
@@ -717,7 +711,7 @@ fn issue_2080_kbd_and_shortcut_hint_dual_path_cjk_zero_overflow_and_geometric_ce
                     steps: vec![ShortcutStepIr {
                         tokens: vec![
                             KeyCapTokenIr::Keyboard("Ctrl".to_owned()),
-                            KeyCapTokenIr::Keyboard("任意字符".to_owned()), // lang-ok: CJK wide shortcut contract fixture
+                            KeyCapTokenIr::Keyboard("任意字符".to_owned()),
                         ],
                     }],
                 },
@@ -801,7 +795,7 @@ fn issue_2080_kbd_and_shortcut_hint_dual_path_cjk_zero_overflow_and_geometric_ce
                 steps: vec![ShortcutStepIr {
                     tokens: vec![
                         KeyCapTokenIr::Keyboard("Ctrl".to_owned()),
-                        KeyCapTokenIr::Keyboard("任意字符".to_owned()), // lang-ok: CJK wide shaper contract fixture
+                        KeyCapTokenIr::Keyboard("任意字符".to_owned()),
                     ],
                 }],
             },

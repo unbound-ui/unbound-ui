@@ -1,5 +1,3 @@
-// lang-allow: bilingual dag table showcase page labels; Chinese is the zh-CN half
-
 use std::cell::Cell;
 
 use unbound_app::Locale;

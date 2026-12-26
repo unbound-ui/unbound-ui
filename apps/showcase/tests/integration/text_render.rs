@@ -1,5 +1,3 @@
-// lang-allow: CJK page metadata assertions and specimen samples
-
 use std::ops::{Deref, DerefMut};
 
 use accesskit::Role;

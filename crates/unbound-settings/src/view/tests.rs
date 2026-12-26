@@ -1973,7 +1973,7 @@ fn unified_search_matches_chinese_quanpin_shuangpin_and_initials() {
         "updates",
         SettingValueType::Bool,
         Value::Bool(true),
-        CoreLocalizedText::new("Update Channel Sync").with_translation("zh-CN", "更新通道同步"), // lang-ok: pinyin test fixture
+        CoreLocalizedText::new("Update Channel Sync").with_translation("zh-CN", "更新通道同步"),
         ControlSpec::Toggle,
     )
     .with_surface(SettingSurface::settings_page(
@@ -4824,15 +4824,12 @@ fn updates_format_helpers_localize_saved_stage_and_multi_source() {
     let zh = SettingsStrings::for_locale(Locale::ZhCn);
     let en = SettingsStrings::for_locale(Locale::EnUs);
 
-    assert_eq!(
-        updates::format_saved_percent_label(&zh, 38),
-        "增量省流 38%" // lang-ok: 校验中文 i18n 文案输出
-    );
+    assert_eq!(updates::format_saved_percent_label(&zh, 38), "增量省流 38%");
     assert_eq!(updates::format_saved_percent_label(&en, 38), "Saved 38%");
 
     assert_eq!(
         updates::localize_stage_detail("downloading app.zip", &zh),
-        "正在下载 app.zip" // lang-ok: 校验中文状态映射
+        "正在下载 app.zip"
     );
     assert_eq!(
         updates::localize_stage_detail("downloading app.zip", &en),
@@ -4840,12 +4837,12 @@ fn updates_format_helpers_localize_saved_stage_and_multi_source() {
     );
     assert_eq!(
         updates::localize_stage_detail("downloading", &zh),
-        "正在下载" // lang-ok: 校验中文状态映射
+        "正在下载"
     );
 
     assert_eq!(
         updates::format_active_source_label(&zh, Some("v4.gh-proxy.org"), Some(3)),
-        "多源并发（3 个源）· 主: v4.gh-proxy.org" // lang-ok: 校验多源并发中文展示
+        "多源并发（3 个源）· 主: v4.gh-proxy.org"
     );
     assert_eq!(
         updates::format_active_source_label(&en, Some("v4.gh-proxy.org"), Some(3)),

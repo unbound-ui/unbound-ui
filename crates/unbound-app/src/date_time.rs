@@ -374,19 +374,19 @@ mod tests {
         assert_eq!(ctx.format_date(date), "2026/12/16");
         assert_eq!(
             ctx.format_time(time, SecondsOverride::FollowPreference),
-            "下午2:30:05" // lang-ok: zh-CN date_time test assertion
+            "下午2:30:05"
         );
         assert_eq!(
             ctx.format_time(time, SecondsOverride::ForceHide),
-            "下午2:30" // lang-ok: zh-CN date_time test assertion
+            "下午2:30"
         );
         assert_eq!(
             format_rfc3339_local("2026-12-16T14:30:05", SecondsOverride::FollowPreference),
-            Some("2026/12/16 下午2:30:05".to_owned()) // lang-ok: zh-CN date_time test assertion
+            Some("2026/12/16 下午2:30:05".to_owned())
         );
         assert_eq!(
             ctx.format_rfc3339_local("2026-12-16T14:30:05", SecondsOverride::ForceHide),
-            Some("2026/12/16 下午2:30".to_owned()) // lang-ok: zh-CN date_time test assertion
+            Some("2026/12/16 下午2:30".to_owned())
         );
     }
 }

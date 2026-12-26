@@ -1,5 +1,3 @@
-// lang-allow: bilingual page metadata; Chinese is the zh-CN half
-
 use std::path::{Path, PathBuf};
 
 use accesskit::Role;

@@ -1,5 +1,3 @@
-// lang-allow: DevTools 四类面板中文全拼与双拼检索回归测试样本
-
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rustc_hash::FxHashMap;

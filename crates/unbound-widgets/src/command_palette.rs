@@ -1938,8 +1938,8 @@ mod tests {
     #[test]
     fn chinese_pinyin_shuangpin_highlights_and_ime_work() {
         let mut state = CommandPaletteState::new(vec![
-            Command::new(10, "切换主题", "外观").with_shortcut("Ctrl+T"), // lang-ok: pinyin/shuangpin matching sample
-            Command::new(11, "打开文件", "文件").with_shortcut("Ctrl+O"), // lang-ok: pinyin/shuangpin matching sample
+            Command::new(10, "切换主题", "外观").with_shortcut("Ctrl+T"),
+            Command::new(11, "打开文件", "文件").with_shortcut("Ctrl+O"),
         ]);
         state.open();
         let preedit = state.reduce_text(TextInputEvent::ImePreedit {

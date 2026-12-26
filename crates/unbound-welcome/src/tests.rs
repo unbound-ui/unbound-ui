@@ -1,5 +1,3 @@
-// lang-allow: 双语开始页核心单测
-
 use unbound_app::i18n::Locale;
 use unbound_icons::FluentIcon;
 use unbound_widgets::{PersistKey, ScrollPersistence};

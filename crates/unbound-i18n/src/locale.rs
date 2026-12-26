@@ -1,5 +1,3 @@
-// lang-allow: 内置语言区域预设与语言自称展示名
-
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::direction::LayoutDirection;

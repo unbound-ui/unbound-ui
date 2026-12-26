@@ -1,5 +1,3 @@
-// lang-allow: bilingual showcase i18n bundle; Chinese is the zh-CN half
-
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 

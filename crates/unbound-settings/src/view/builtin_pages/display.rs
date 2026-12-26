@@ -941,7 +941,7 @@ mod tests {
             },
             SystemFontFamily {
                 family: "Microsoft YaHei UI".into(),
-                display_name: "\u{5FAE}\u{8F6F}\u{96C5}\u{9ED1} UI".into(), // lang-ok: CJK test fixture
+                display_name: "\u{5FAE}\u{8F6F}\u{96C5}\u{9ED1} UI".into(),
                 aliases: vec!["Microsoft YaHei UI".into()],
                 monospaced: false,
                 supports_cjk: true,

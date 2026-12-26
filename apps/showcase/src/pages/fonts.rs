@@ -1,5 +1,3 @@
-// lang-allow: multilingual script specimens; CJK/Arabic/Hebrew sample text is the data
-
 use crate::demo_i18n::DemoLocaleExt as _;
 use unbound_math::{Rect, Vec2};
 use unbound_text::TextStyle;

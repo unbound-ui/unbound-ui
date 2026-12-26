@@ -1,5 +1,3 @@
-// lang-allow: 拼音检索与全仓迁移测试样本
-
 use std::sync::{Mutex, MutexGuard};
 
 use rustc_hash::FxHashSet;

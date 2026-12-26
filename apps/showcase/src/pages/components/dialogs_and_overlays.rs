@@ -1,5 +1,3 @@
-// lang-allow: bilingual showcase labels and widget API snippets
-
 use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
 use unbound_a11y::A11yNode;

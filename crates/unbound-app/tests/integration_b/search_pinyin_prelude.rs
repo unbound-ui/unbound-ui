@@ -1,5 +1,3 @@
-// lang-allow: 拼音与双拼检索测试的汉字输入样本
-
 use std::sync::Mutex;
 
 use unbound_app::prelude::{

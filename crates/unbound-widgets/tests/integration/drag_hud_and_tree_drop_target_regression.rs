@@ -1,5 +1,3 @@
-// lang-allow: 中文标签测试夹具用于验证 DragHudLabels 本地化注入与向后兼容契约
-
 use unbound_gpu::PrimType;
 use unbound_math::{Rect, Vec2, f16};
 use unbound_theme::Token;
@@ -648,8 +646,8 @@ fn cjk_drag_proxy_and_hud_zero_vertical_clipping_across_44dp_56dp_and_compact_vi
 
     let labels = zh_cn_labels();
     let hud_spec = DragFeedbackHudSpec::TabDrag {
-        intent_label: "拖放到目标素材库".to_owned(), // lang-ok: CJK layout test fixture
-        hierarchy_breadcrumb: vec!["主工作区".to_owned(), "纹理目录".to_owned()], // lang-ok: CJK layout test fixture
+        intent_label: "拖放到目标素材库".to_owned(),
+        hierarchy_breadcrumb: vec!["主工作区".to_owned(), "纹理目录".to_owned()],
         duplicate_copy: true,
         nest_mode: false,
         blocked: false,
@@ -705,9 +703,9 @@ fn cjk_drag_proxy_and_hud_zero_vertical_clipping_across_44dp_56dp_and_compact_vi
         "44dp should fold secondary row: {counts:?}"
     );
 
-    let proxy = DockDragProxy::new("属性检查器面板", Vec2::new(20.0, 20.0)) // lang-ok: CJK layout test fixture
-        .with_badge("2 项") // lang-ok: CJK layout test fixture
-        .with_hint("拖放到目标容器") // lang-ok: CJK layout test fixture
+    let proxy = DockDragProxy::new("属性检查器面板", Vec2::new(20.0, 20.0))
+        .with_badge("2 项")
+        .with_hint("拖放到目标容器")
         .with_size(Vec2::new(220.0, 44.0));
     assert_eq!(
         DockDragProxy::new("A", Vec2::ZERO).size.y,

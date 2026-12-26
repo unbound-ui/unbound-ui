@@ -1,5 +1,3 @@
-// lang-allow: CJK 标签宽度自适应与省略行为必须以中文字面量作为测量输入
-
 use unbound_input::pick;
 use unbound_math::Rect;
 use unbound_widgets::elided_text::ELLIPSIS;

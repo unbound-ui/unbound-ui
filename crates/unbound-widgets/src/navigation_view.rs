@@ -6706,11 +6706,11 @@ mod tests {
             vec![
                 NavigationViewMenuItem::item(NavigationViewItem::new(
                     1,
-                    "性能分析", // lang-ok: pinyin matching sample
+                    "性能分析",
                 )),
                 NavigationViewMenuItem::item(NavigationViewItem::new(
                     2,
-                    "资源管理", // lang-ok: pinyin matching sample
+                    "资源管理",
                 )),
             ],
         )

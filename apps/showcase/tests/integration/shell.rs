@@ -2261,10 +2261,10 @@ fn language_selector_and_i18n_page_work_end_to_end() {
     click_node(&mut app, target::id(Target::Lang(1)));
     assert!(!app.state.lang_dropdown_open);
     assert_eq!(app.state.locale, Locale::ZhCn);
-    assert_eq!(app.state.t("app.title"), "Unbound UI 组件展厅"); // lang-ok: expected zh-CN translation
+    assert_eq!(app.state.t("app.title"), "Unbound UI 组件展厅");
     assert_eq!(
         PageId::I18n.localized_info(app.state.locale).short,
-        "原生 i18n" // lang-ok: expected zh-CN translation
+        "原生 i18n"
     );
 
     for page in PageId::ALL {

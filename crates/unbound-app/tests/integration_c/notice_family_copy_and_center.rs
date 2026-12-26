@@ -313,7 +313,7 @@ fn alert_inside_col_stretch_and_settings_card_wraps_without_collapsing_or_overla
     const CARD_KEY: u64 = 0x9920_1001;
     const WRAPPED_ALERT_KEY: u64 = 0x9920_1002;
 
-    let long_cn = "高影响（仅只读扫描来源库，未在源库写入备份）：库级元数据1处包含未识别字段，对应字段未能导入目标库·本次扫描检测到1个未适配字段（累计覆盖1个元数据来源，受影响条目0个）；源库保持原状未被修改，且所有目录索引完整保留。"; // lang-ok: CJK spaceless wrapping fixture
+    let long_cn = "高影响（仅只读扫描来源库，未在源库写入备份）：库级元数据1处包含未识别字段，对应字段未能导入目标库·本次扫描检测到1个未适配字段（累计覆盖1个元数据来源，受影响条目0个）；源库保持原状未被修改，且所有目录索引完整保留。";
 
     struct WrappedAlertSettingsApp {
         message: String,

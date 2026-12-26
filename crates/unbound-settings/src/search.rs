@@ -955,7 +955,7 @@ mod tests {
     fn full_pinyin_initials_and_exact_ranking_match_chinese_settings() {
         let registry = SettingsRegistry::with_default_modules();
 
-        let direct = SettingsSearchIndex::search(&registry, "应用主题", Locale::ZhCn, 10); // lang-ok: 中文拼音检索测试样本
+        let direct = SettingsSearchIndex::search(&registry, "应用主题", Locale::ZhCn, 10);
         let full_py = SettingsSearchIndex::search(&registry, "yingyongzhuti", Locale::ZhCn, 10);
         let initials = SettingsSearchIndex::search(&registry, "yyzt", Locale::ZhCn, 10);
 
@@ -1005,10 +1005,10 @@ mod tests {
                 item_id: "appearance.security_policy".to_owned(),
                 module_id: SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance),
                 subpage_id: None,
-                title: LocalizedText::new("Security policy").with_translation("zh-CN", "安全策略"), // lang-ok: 中文拼音检索测试样本
+                title: LocalizedText::new("Security policy").with_translation("zh-CN", "安全策略"),
                 description: LocalizedText::new("Configure security policy presets")
-                    .with_translation("zh-CN", "配置安全策略预设"), // lang-ok: 中文拼音检索测试样本
-                keywords: vec!["security".to_owned(), "策略".to_owned()], // lang-ok: 中文拼音检索测试样本
+                    .with_translation("zh-CN", "配置安全策略预设"),
+                keywords: vec!["security".to_owned(), "策略".to_owned()],
             }],
         );
 

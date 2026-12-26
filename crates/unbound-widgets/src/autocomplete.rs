@@ -747,8 +747,8 @@ mod tests {
     #[test]
     fn filter_ranks_prefix_over_substring_and_supports_pinyin_and_highlights() {
         let candidates = vec![
-            "材质球".to_owned(), // lang-ok: pinyin/shuangpin matching sample
-            "着色器".to_owned(), // lang-ok: pinyin/shuangpin matching sample
+            "材质球".to_owned(),
+            "着色器".to_owned(),
             "Unbound Editor".to_owned(),
             "My Unbound Plugin".to_owned(),
         ];
@@ -765,7 +765,7 @@ mod tests {
         st.query = "zsq".to_owned();
         let hits = st.filter_with_highlights(&candidates);
         assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].text, "着色器"); // lang-ok: pinyin/shuangpin matching sample
+        assert_eq!(hits[0].text, "着色器");
         assert_eq!(hits[0].char_ranges, vec![(0, 3)]);
 
         st.query = "cdviqq".to_owned();
@@ -774,7 +774,7 @@ mod tests {
             SearchConfig::new().with_shuangpin_scheme(ShuangpinScheme::Xiaohe),
         );
         assert_eq!(sp_hits.len(), 1);
-        assert_eq!(sp_hits[0].text, "材质球"); // lang-ok: pinyin/shuangpin matching sample
+        assert_eq!(sp_hits[0].text, "材质球");
     }
 
     #[test]

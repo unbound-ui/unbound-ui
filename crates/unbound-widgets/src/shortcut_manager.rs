@@ -1503,8 +1503,8 @@ mod tests {
         let mut registry = CommandRegistry::with_builtin_defaults();
         registry.register(unbound_input::CommandMeta::new(
             "view.toggle_theme",
-            "切换主题", // lang-ok: pinyin matching sample
-            "外观",     // lang-ok: pinyin matching sample
+            "切换主题",
+            "外观",
         ));
         let overrides = KeymapOverrides::new();
         let mut mgr = ShortcutManagerState::new();

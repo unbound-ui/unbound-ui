@@ -1,5 +1,3 @@
-// lang-allow: bilingual install artifacts sandbox preview text
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 

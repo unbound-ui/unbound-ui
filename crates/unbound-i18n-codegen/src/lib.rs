@@ -1,5 +1,3 @@
-// lang-allow: i18n-codegen 单元测试样例包含多语种 TOML 词条
-
 mod codegen;
 mod config;
 mod parser;

@@ -683,24 +683,24 @@ mod tests {
     fn apply_rich_suggestion_handles_multibyte_cjk_and_emoji_at_any_byte_offset() {
         use crate::rich_suggest_box::apply_rich_suggestion;
 
-        let text = "你好 @测试🚀尾部"; // lang-ok: UTF-8 CJK+Emoji regression fixture
+        let text = "你好 @测试🚀尾部";
         for cursor_byte in 0..=text.len() + 4 {
             if let Some((updated, new_cursor)) =
                 apply_rich_suggestion(text, cursor_byte, "@", "Alice")
             {
                 assert!(updated.is_char_boundary(new_cursor));
-                assert!(updated.starts_with("你好 @Alice")); // lang-ok: UTF-8 CJK+Emoji regression fixture
+                assert!(updated.starts_with("你好 @Alice"));
             }
         }
 
         let prefix_idx = text.find('@').expect("prefix @");
-        let inside_second_cjk = prefix_idx + 1 + "测".len() + 1; // lang-ok: UTF-8 CJK regression fixture
+        let inside_second_cjk = prefix_idx + 1 + "测".len() + 1;
         let (updated, new_cursor) = apply_rich_suggestion(text, inside_second_cjk, "@", "Alice")
             .expect("interior byte offset aligns safely");
-        assert_eq!(updated, "你好 @Alice试🚀尾部"); // lang-ok: UTF-8 CJK+Emoji regression fixture
+        assert_eq!(updated, "你好 @Alice试🚀尾部");
         assert_eq!(
             updated.get(..new_cursor),
-            Some("你好 @Alice") // lang-ok: UTF-8 CJK+Emoji regression fixture
+            Some("你好 @Alice")
         );
     }
 }

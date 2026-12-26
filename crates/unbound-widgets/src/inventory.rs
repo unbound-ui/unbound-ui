@@ -1,5 +1,3 @@
-// lang-allow: 自动生成中文 WinUI 3 生态控件清单文档（docs/winui3-control-inventory.md）
-
 use std::fmt::Write as _;
 
 use crate::WidgetCatalogId;

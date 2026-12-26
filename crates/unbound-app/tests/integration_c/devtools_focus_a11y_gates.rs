@@ -776,7 +776,7 @@ fn gate_1603_four_search_boxes_text_edit_selection_undo_redo_and_ime_both_modes(
             );
 
             h.send_devtools_ime_preedit(mode, "zhongwen", UNDOCKED_VP);
-            h.send_devtools_ime_commit(mode, "中文", UNDOCKED_VP); // lang-ok: Chinese IME commit verification
+            h.send_devtools_ime_commit(mode, "中文", UNDOCKED_VP);
             assert_eq!(
                 h.runtime()
                     .inspector()
@@ -784,7 +784,7 @@ fn gate_1603_four_search_boxes_text_edit_selection_undo_redo_and_ime_both_modes(
                     .search_edit_for_focus(*expected_fid)
                     .unwrap()
                     .text(),
-                "world中文", // lang-ok: Chinese IME commit verification
+                "world中文",
                 "{mode:?}/{label}: IME Commit must append committed CJK text into TextEditState"
             );
 

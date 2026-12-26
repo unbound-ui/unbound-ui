@@ -1,5 +1,3 @@
-// lang-allow: showcase 演示页私有双语内联辅助（严禁导出至任何 `crates/*` 公共 API）
-
 use unbound_app::Locale;
 
 #[must_use]

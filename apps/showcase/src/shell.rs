@@ -7303,16 +7303,16 @@ fn sidebar_switcher_bar_rect(
 const fn category_sidebar_label(cat: ControlCategory, locale: unbound_app::Locale) -> &'static str {
     if locale.is_zh() {
         match cat {
-            ControlCategory::BasicInput => "基础输入", // lang-ok: zh-CN localized sidebar category
-            ControlCategory::TextAndForm => "文本与表单", // lang-ok: zh-CN localized sidebar category
-            ControlCategory::DateAndTime => "日期与时间", // lang-ok: zh-CN localized sidebar category
-            ControlCategory::CollectionsAndData => "集合与数据", // lang-ok: zh-CN localized sidebar category
-            ControlCategory::LayoutAndContainers => "布局与容器", // lang-ok: zh-CN localized sidebar category
-            ControlCategory::Navigation => "导航与路径", // lang-ok: zh-CN localized sidebar category
-            ControlCategory::MenusAndToolbars => "菜单与工具栏", // lang-ok: zh-CN localized sidebar category
-            ControlCategory::DialogsAndOverlays => "对话框与浮层", // lang-ok: zh-CN localized sidebar category
-            ControlCategory::StatusMediaAndScrolling => "状态与媒体", // lang-ok: zh-CN localized sidebar category
-            ControlCategory::CanvasGraphAndDevTools => "画布与工作台", // lang-ok: zh-CN localized sidebar category
+            ControlCategory::BasicInput => "基础输入",
+            ControlCategory::TextAndForm => "文本与表单",
+            ControlCategory::DateAndTime => "日期与时间",
+            ControlCategory::CollectionsAndData => "集合与数据",
+            ControlCategory::LayoutAndContainers => "布局与容器",
+            ControlCategory::Navigation => "导航与路径",
+            ControlCategory::MenusAndToolbars => "菜单与工具栏",
+            ControlCategory::DialogsAndOverlays => "对话框与浮层",
+            ControlCategory::StatusMediaAndScrolling => "状态与媒体",
+            ControlCategory::CanvasGraphAndDevTools => "画布与工作台",
         }
     } else {
         match cat {
@@ -7629,11 +7629,7 @@ fn draw_sidebar_grouping_switcher(
     let inner_w = (bar_rect.width() - pad_x * 2.0).max(120.0);
     let ctrl_y = bar_rect.origin.y + (bar_rect.height() - ctrl_h) * 0.5;
 
-    let planned_label = if zh {
-        "规划" // lang-ok: zh-CN localized sidebar toggle
-    } else {
-        "Planned"
-    };
+    let planned_label = if zh { "规划" } else { "Planned" };
     let planned_w = (canvas.labels.measure(planned_label, 12.0).x + 18.0).clamp(56.0, 78.0);
     let seg_w = (inner_w - planned_w - gap).max(96.0);
     let seg_rect = Rect::new(inner_x, ctrl_y, seg_w, ctrl_h);
@@ -7670,16 +7666,8 @@ fn draw_sidebar_grouping_switcher(
         seg_inner_h,
     );
 
-    let cat_label = if zh {
-        "按分类" // lang-ok: zh-CN localized sidebar switcher
-    } else {
-        "Category"
-    };
-    let origin_label = if zh {
-        "按来历" // lang-ok: zh-CN localized sidebar switcher
-    } else {
-        "Origin"
-    };
+    let cat_label = if zh { "按分类" } else { "Category" };
+    let origin_label = if zh { "按来历" } else { "Origin" };
     let is_cat = state.nav_tree_mode == crate::state::NavTreeMode::ByCategory;
     let is_origin = state.nav_tree_mode == crate::state::NavTreeMode::ByOrigin;
 
@@ -8122,7 +8110,7 @@ fn draw_page(
                     if state.include_planned_controls && impl_count == 0 && planned_count > 0 {
                         if state.locale.is_zh() {
                             format!(
-                                "规划中 {planned_count} 项 · {} · {}", // lang-ok: zh-CN localized planned count
+                                "规划中 {planned_count} 项 · {} · {}",
                                 origin.default_class().as_str(),
                                 origin.reference_url()
                             )

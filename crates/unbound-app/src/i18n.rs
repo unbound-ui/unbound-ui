@@ -337,7 +337,7 @@ mod tests {
 
         let mut bundle = I18nBundle::new("en-US");
         bundle.register_locale("en-US", &[("greeting", "Hello, {name}!"), ("save", "Save")]);
-        bundle.register_locale("zh-CN", &[("greeting", "你好，{name}！")]); // lang-ok: zh-CN i18n test assertion
+        bundle.register_locale("zh-CN", &[("greeting", "你好，{name}！")]);
 
         assert_eq!(bundle.direction(), LayoutDirection::Ltr);
         assert_eq!(
@@ -350,7 +350,7 @@ mod tests {
         bundle.set_locale("zh-CN");
         assert_eq!(
             bundle.format("greeting", &[("name", "Alice")]),
-            "你好，Alice！" // lang-ok: zh-CN i18n test assertion
+            "你好，Alice！"
         );
         assert_eq!(bundle.t("save"), "Save");
         assert_eq!(bundle.format_date(2026, 11, 13), "2026/11/13");
@@ -405,7 +405,7 @@ mod tests {
             ),
         );
         bundle.set_locale_enum(Locale::ZhCn);
-        assert_eq!(bundle.format_date(2026, 11, 13), "2026年11月13日 星期五"); // lang-ok: zh-CN i18n test assertion
+        assert_eq!(bundle.format_date(2026, 11, 13), "2026年11月13日 星期五");
 
         let medium_settings = crate::date_time::DateTimeFormatSettings {
             region_policy: crate::date_time::DateTimeRegionPolicy::FollowAppLanguage,
@@ -419,7 +419,7 @@ mod tests {
                 crate::date_time::SystemDateTimeFormat::from_locale(Locale::EnUs),
             ),
         );
-        assert_eq!(bundle.format_date(2026, 11, 13), "2026年11月13日"); // lang-ok: zh-CN i18n test assertion
+        assert_eq!(bundle.format_date(2026, 11, 13), "2026年11月13日");
     }
 
     #[test]
@@ -427,10 +427,10 @@ mod tests {
         let _locale_guard = test_support::GlobalLocaleGuard::acquire();
         let mut bundle = I18nBundle::with_locale(Locale::EnUs);
         bundle.register_bilingual(&[
-            ("items.zero", "No items selected", "未选中任何项"), // lang-ok: zh-CN i18n test assertion
-            ("items.one", "1 item selected", "已选中 1 项"), // lang-ok: zh-CN i18n test assertion
-            ("items.other", "{count} items selected", "已选中 {count} 项"), // lang-ok: zh-CN i18n test assertion
-            ("nav:home", "Home", "首页"), // lang-ok: zh-CN i18n test assertion
+            ("items.zero", "No items selected", "未选中任何项"),
+            ("items.one", "1 item selected", "已选中 1 项"),
+            ("items.other", "{count} items selected", "已选中 {count} 项"),
+            ("nav:home", "Home", "首页"),
         ]);
 
         assert_eq!(bundle.format_plural("items", 0), "No items selected");
@@ -440,9 +440,9 @@ mod tests {
 
         bundle.set_locale_enum(Locale::ZhCn);
         assert_eq!(bundle.active_locale_enum(), Locale::ZhCn);
-        assert_eq!(bundle.format_plural("items", 0), "未选中任何项"); // lang-ok: zh-CN i18n test assertion
-        assert_eq!(bundle.format_plural("items", 5), "已选中 5 项"); // lang-ok: zh-CN i18n test assertion
-        assert_eq!(bundle.t_ns("nav", "home"), "首页"); // lang-ok: zh-CN i18n test assertion
+        assert_eq!(bundle.format_plural("items", 0), "未选中任何项");
+        assert_eq!(bundle.format_plural("items", 5), "已选中 5 项");
+        assert_eq!(bundle.t_ns("nav", "home"), "首页");
     }
 
     #[test]
@@ -491,13 +491,13 @@ mod tests {
         assert_eq!(Locale::from_tag(""), Locale::EnUs);
 
         assert_eq!(Locale::ZhTw.tag(), "zh-TW");
-        assert_eq!(Locale::ZhTw.native_name(), "繁體中文"); // lang-ok: zh-CN i18n test assertion
-        assert_eq!(Locale::ZhTw.short_label(), "繁中"); // lang-ok: zh-CN i18n test assertion
+        assert_eq!(Locale::ZhTw.native_name(), "繁體中文");
+        assert_eq!(Locale::ZhTw.short_label(), "繁中");
         assert_eq!(Locale::JaJp.tag(), "ja-JP");
-        assert_eq!(Locale::JaJp.native_name(), "日本語"); // lang-ok: zh-CN i18n test assertion
+        assert_eq!(Locale::JaJp.native_name(), "日本語");
         assert_eq!(Locale::JaJp.short_label(), "JA");
         assert_eq!(Locale::KoKr.tag(), "ko-KR");
-        assert_eq!(Locale::KoKr.native_name(), "한국어"); // lang-ok: ko-KR locale test assertion
+        assert_eq!(Locale::KoKr.native_name(), "한국어");
         assert_eq!(Locale::KoKr.short_label(), "KO");
 
         let _locale_guard = test_support::GlobalLocaleGuard::acquire();
@@ -618,11 +618,11 @@ mod tests {
         );
         assert_eq!(
             unbound_widgets::BuiltinWidgetLabels::for_locale(Locale::ZhCn).cancel,
-            "取消" // lang-ok: zh-CN i18n test assertion
+            "取消"
         );
         assert_eq!(
             unbound_widgets::WindowCaptionLabels::for_locale(Locale::ZhCn).close,
-            "关闭窗口" // lang-ok: zh-CN i18n test assertion
+            "关闭窗口"
         );
 
         let tb = unbound_widgets::TitleBarDesc::new("Demo");
@@ -634,13 +634,13 @@ mod tests {
         assert!(!cb.has_custom_labels());
         let cb_loc = cb.with_locale(Locale::JaJp);
         assert!(cb_loc.has_custom_labels());
-        assert_eq!(cb_loc.label, "コピー"); // lang-ok: ja-JP locale test assertion
+        assert_eq!(cb_loc.label, "コピー");
 
         let sf = unbound_widgets::SchemaFormDesc::new(unbound_math::Rect::ZERO, Vec::new());
         assert!(!sf.has_custom_inheritance_labels());
         let sf_loc = sf.with_locale(Locale::ZhCn);
         assert!(sf_loc.has_custom_inheritance_labels());
-        assert_eq!(sf_loc.inheritance_labels.overridden, "已覆写"); // lang-ok: zh-CN i18n test assertion
+        assert_eq!(sf_loc.inheritance_labels.overridden, "已覆写");
 
         let pf = unbound_widgets::PerfStatusBarItemDesc::new(
             unbound_widgets::PerformanceSnapshot::default(),
@@ -661,7 +661,7 @@ mod tests {
         assert!(!pc.has_custom_actions());
         let pc_loc = pc.with_locale(Locale::KoKr);
         assert!(pc_loc.has_custom_actions());
-        assert_eq!(pc_loc.cancel_label, "취소"); // lang-ok: ko-KR locale test assertion
+        assert_eq!(pc_loc.cancel_label, "취소");
     }
 
     #[test]

@@ -1,5 +1,3 @@
-// lang-allow: bilingual standalone demo UI copy; Chinese is the zh-CN half
-
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 

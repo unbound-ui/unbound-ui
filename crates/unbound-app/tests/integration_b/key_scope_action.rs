@@ -1,5 +1,3 @@
-// lang-allow: 中文注释与文档
-
 use unbound_app::prelude::*;
 use unbound_math::Vec2;
 

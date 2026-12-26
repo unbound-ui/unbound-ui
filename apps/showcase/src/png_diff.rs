@@ -1,5 +1,3 @@
-// lang-allow: 豁免登记（EXEMPT_CASES）的 reason 为 zh-CN 复核记录文案
-
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 

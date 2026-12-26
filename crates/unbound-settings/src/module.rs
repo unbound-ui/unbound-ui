@@ -1,4 +1,3 @@
-// lang-allow: 内置七语种设置元数据与语种自称
 use serde::{Deserialize, Serialize};
 use unbound_icons::{FluentColorIcon, FluentIcon};
 use unbound_widgets::WidgetIcon;

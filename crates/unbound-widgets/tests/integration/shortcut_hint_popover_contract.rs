@@ -44,11 +44,11 @@ fn mock_cjk_aware_shaper(text: &str, origin: Vec2, font_size: f32) -> Vec<GlyphQ
 fn shortcut_hint_popover_wraps_long_cjk_description_and_grows_height() {
     let trigger = Rect::new(360.0, 380.0, 28.0, 28.0);
     let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
-    let title = "子目录筛选快捷键"; // lang-ok: CJK description wrap contract fixture
-    let filter_label = "即时筛选"; // lang-ok: CJK description wrap contract fixture
-    let any_char = "任意字符"; // lang-ok: CJK wide keycap contract fixture
-    let open_label = "打开目录"; // lang-ok: CJK description wrap contract fixture
-    let long_desc = "输入任意中英文字符或拼音首字母即可即时过滤当前目录下的全部子文件夹，使用方向键快速移动焦点，按回车直接进入目标路径。"; // lang-ok: CJK long description wrap contract fixture
+    let title = "子目录筛选快捷键";
+    let filter_label = "即时筛选";
+    let any_char = "任意字符";
+    let open_label = "打开目录";
+    let long_desc = "输入任意中英文字符或拼音首字母即可即时过滤当前目录下的全部子文件夹，使用方向键快速移动焦点，按回车直接进入目标路径。";
     let without_desc = ShortcutHintPopoverDesc::new(trigger, viewport)
         .with_title(title)
         .with_items(vec![
@@ -76,10 +76,10 @@ fn shortcut_hint_popover_wraps_long_cjk_description_and_grows_height() {
 fn shortcut_hint_popover_prevents_overlap_between_wide_keycap_and_long_label() {
     let trigger = Rect::new(420.0, 420.0, 28.0, 28.0);
     let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
-    let title = "子目录筛选快捷键"; // lang-ok: CJK wide keycap contract fixture
-    let filter_label = "直接输入以即时筛选当前目录"; // lang-ok: CJK wide keycap contract fixture
-    let any_char = "任意字符"; // lang-ok: CJK wide keycap contract fixture
-    let clear_label = "清空全部筛选条件并关闭下拉菜单"; // lang-ok: CJK wide keycap contract fixture
+    let title = "子目录筛选快捷键";
+    let filter_label = "直接输入以即时筛选当前目录";
+    let any_char = "任意字符";
+    let clear_label = "清空全部筛选条件并关闭下拉菜单";
     let desc = ShortcutHintPopoverDesc::new(trigger, viewport)
         .with_title(title)
         .with_items(vec![
@@ -106,11 +106,11 @@ fn shortcut_hint_popover_prevents_overlap_between_wide_keycap_and_long_label() {
 fn shortcut_hint_popover_clamps_within_narrow_viewport() {
     let trigger = Rect::new(200.0, 220.0, 28.0, 28.0);
     let narrow_viewport = Rect::new(0.0, 0.0, 240.0, 280.0);
-    let title = "快捷键说明"; // lang-ok: CJK narrow viewport contract fixture
-    let description = "窄视口下说明文案自动折行并且弹窗外框严格钳制在视口安全边距之内。"; // lang-ok: CJK narrow viewport wrap contract fixture
-    let filter_label = "即时筛选子目录"; // lang-ok: CJK narrow viewport contract fixture
-    let any_char = "任意字符"; // lang-ok: CJK wide keycap contract fixture
-    let open_label = "确认打开"; // lang-ok: CJK narrow viewport contract fixture
+    let title = "快捷键说明";
+    let description = "窄视口下说明文案自动折行并且弹窗外框严格钳制在视口安全边距之内。";
+    let filter_label = "即时筛选子目录";
+    let any_char = "任意字符";
+    let open_label = "确认打开";
     let desc = ShortcutHintPopoverDesc::new(trigger, narrow_viewport)
         .with_title(title)
         .with_description(description)
@@ -131,11 +131,11 @@ fn shortcut_hint_popover_clamps_within_narrow_viewport() {
 fn shortcut_hint_popover_supports_standalone_and_nested_overlay_modes() {
     let trigger = Rect::new(320.0, 320.0, 28.0, 28.0);
     let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
-    let filter_label = "即时筛选"; // lang-ok: CJK overlay mode contract fixture
-    let any_char = "任意字符"; // lang-ok: CJK wide keycap contract fixture
-    let confirm_label = "确认"; // lang-ok: CJK overlay mode contract fixture
-    let title = "快捷键"; // lang-ok: CJK overlay mode contract fixture
-    let description = "悬停查看可用快捷键"; // lang-ok: CJK overlay mode contract fixture
+    let filter_label = "即时筛选";
+    let any_char = "任意字符";
+    let confirm_label = "确认";
+    let title = "快捷键";
+    let description = "悬停查看可用快捷键";
     let items = vec![
         ShortcutHintItem::new(filter_label, any_char),
         ShortcutHintItem::new(confirm_label, "Enter"),
@@ -186,10 +186,10 @@ fn input_dropdown_footer_hides_caption_when_shortcuts_present_and_moves_it_to_po
 
     let anchor = Rect::new(40.0, 40.0, 320.0, 32.0);
     let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
-    let caption_text = "直接输入即可筛选当前目录"; // lang-ok: CJK footer caption convergence fixture
-    let popover_title = "子目录筛选快捷键"; // lang-ok: CJK footer popover title fixture
-    let filter_label = "即时筛选"; // lang-ok: CJK footer shortcut label fixture
-    let any_char = "任意字符"; // lang-ok: CJK wide keycap footer fixture
+    let caption_text = "直接输入即可筛选当前目录";
+    let popover_title = "子目录筛选快捷键";
+    let filter_label = "即时筛选";
+    let any_char = "任意字符";
 
     let desc = InputDropdownDesc::new(anchor, viewport)
         .with_items(vec![InputDropdownItem::new("0", "Documents")])

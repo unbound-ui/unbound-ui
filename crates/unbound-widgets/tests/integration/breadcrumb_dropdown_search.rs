@@ -1,5 +1,3 @@
-// lang-allow: 中文目录名与全拼/双拼/首字母检索行为测试样本
-
 use unbound_input::{FocusId, KeyChord, TextInputMode};
 use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphQuad, PinyinConfig, SearchConfig, ShuangpinScheme, SpanColor};

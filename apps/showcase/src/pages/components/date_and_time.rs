@@ -1,5 +1,3 @@
-// lang-allow: bilingual showcase labels and widget API snippets
-
 use unbound_math::Rect;
 use unbound_theme::{
     DateTimeFormatter, SecondsOverride, TimeClockPreference, TimeSecondsPreference, WallTime,

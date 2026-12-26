@@ -1,5 +1,3 @@
-// lang-allow: bilingual path picker showcase page labels; Chinese is the zh-CN half
-
 use unbound_abi::{Align, Dim, Edges, NodeFlags, Position, RawNodeDesc};
 use unbound_app::{AppContext, Locale, ScrollViewConfig, ViewBuilder};
 use unbound_icons::FluentIcon;

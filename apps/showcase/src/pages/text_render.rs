@@ -1,5 +1,3 @@
-// lang-allow: live preview text specimens; CJK sample text is the data
-
 use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
 use unbound_math::Rect;

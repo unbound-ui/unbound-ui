@@ -1,5 +1,3 @@
-// lang-allow: pinyin/Shuangpin demo page; Chinese queries and IME labels are the subject
-
 use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
 use unbound_app::{CollapsibleSplitConfig, compute_collapsible_split_geometry};
@@ -1098,10 +1096,10 @@ pub fn pinyin_engine(ctx: &mut DemoCtx<'_, '_>) {
     );
 
     let samples = [
-        ("着色器", "zhuoseqi"),          // lang-ok: Pinyin & Shuangpin demo sample
-        ("材质球", "caizhiqiu"),         // lang-ok: Pinyin & Shuangpin demo sample
-        ("重命名", "chongmingming"),     // lang-ok: Pinyin & Shuangpin demo sample
-        ("魑魅魍魉", "chimeiwangliang"), // lang-ok: Pinyin & Shuangpin demo sample
+        ("着色器", "zhuoseqi"),
+        ("材质球", "caizhiqiu"),
+        ("重命名", "chongmingming"),
+        ("魑魅魍魉", "chimeiwangliang"),
     ];
 
     for (i, (term, full_py)) in samples.iter().enumerate() {

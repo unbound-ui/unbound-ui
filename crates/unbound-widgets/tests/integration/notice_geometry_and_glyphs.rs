@@ -542,8 +542,8 @@ fn cjk_12px_single_line_notice_keeps_all_glyphs_across_all_variants() {
     }
 
     for variant in [NoticeVariant::StandardCard, NoticeVariant::SystemBannerCard] {
-        let cjk_title = "存储连接提示"; // lang-ok: 12px CJK notice glyph regression fixture
-        let cjk_body = "正在重新建立本地存储连接，请稍候。"; // lang-ok: 12px CJK notice glyph regression fixture
+        let cjk_title = "存储连接提示";
+        let cjk_body = "正在重新建立本地存储连接，请稍候。";
         let entry = NoticeEntry::new(401, cjk_title, cjk_body)
             .with_variant(variant)
             .with_action(NoticeAction::primary("retry", "Retry"));
@@ -678,7 +678,7 @@ fn cjk_12px_single_line_notice_keeps_all_glyphs_across_all_variants() {
         );
     }
 
-    let cjk_pill_title = "已保存全部配置"; // lang-ok: CJK CompactPill regression fixture
+    let cjk_pill_title = "已保存全部配置";
     let pill = NoticeEntry::compact_pill(402, cjk_pill_title);
     let pill_w = measure_notice_width(&pill, 1280.0);
     let pill_rect = Rect::new(40.0, 40.0, pill_w, 44.0);

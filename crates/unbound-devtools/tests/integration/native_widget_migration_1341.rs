@@ -1,5 +1,3 @@
-// lang-allow: CJK i18n layout regression test fixtures
-
 use unbound_devtools::{
     DEVTOOLS_PANEL_Z_BASE, DEVTOOLS_TOOLBAR_HEIGHT, DevToolsContextAction, DevToolsContextMenuItem,
     DevToolsContextMenuState, DevToolsDockSide, DevToolsPanel, DevToolsPanelOutput,

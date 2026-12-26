@@ -1830,12 +1830,12 @@ mod tests {
             vec![
                 ShortcutEntry::new(
                     "cmd.1",
-                    "打开全局命令面板", // lang-ok: CJK layout test fixture
+                    "打开全局命令面板",
                     "Ctrl+Shift+P",
                 ),
                 ShortcutEntry::new(
                     "cmd.2",
-                    "保存当前工程文件", // lang-ok: CJK layout test fixture
+                    "保存当前工程文件",
                     "Ctrl+S",
                 ),
             ],

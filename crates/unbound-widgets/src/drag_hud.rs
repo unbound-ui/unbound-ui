@@ -3258,13 +3258,13 @@ mod tests {
         };
 
         let spec = DragFeedbackHudSpec::TabDrag {
-            intent_label: "移动到目标文件夹".to_owned(), // lang-ok: CJK layout test fixture
-            hierarchy_breadcrumb: vec!["主工作区".to_owned(), "纹理素材库".to_owned()], // lang-ok: CJK layout test fixture
+            intent_label: "移动到目标文件夹".to_owned(),
+            hierarchy_breadcrumb: vec!["主工作区".to_owned(), "纹理素材库".to_owned()],
             duplicate_copy: true,
             nest_mode: false,
             blocked: false,
             reject_reason: None,
-            key_hints: vec!["Ctrl 复制".to_owned(), "Esc 取消".to_owned()], // lang-ok: CJK layout test fixture
+            key_hints: vec!["Ctrl 复制".to_owned(), "Esc 取消".to_owned()],
         };
 
         let layout = build_drag_hud_layout(&spec);

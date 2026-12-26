@@ -3839,16 +3839,15 @@ mod tests {
                 ui.settings_expander_compact(
                     EXPANDER_KEY,
                     Some(FluentIcon::Settings),
-                    "紧凑分组", // lang-ok: zh-CN settings layout test sample
+                    "紧凑分组",
                     "",
                     true,
                     |card| {
                         card.settings_row(ROW_KEY, "紧凑开关项", "", |r, _| {
-                            // lang-ok: zh-CN settings layout test sample
-                            r.text_muted(0x9010_0010, "开", 12.0); // lang-ok: zh-CN settings layout test sample
+                            r.text_muted(0x9010_0010, "开", 12.0);
                         });
                         card.custom_row(CUSTOM_KEY, |r| {
-                            r.text_primary(0x9010_0011, "自定义行", 13.0, 400); // lang-ok: zh-CN settings layout test sample
+                            r.text_primary(0x9010_0011, "自定义行", 13.0, 400);
                         });
                     },
                 );
@@ -3861,8 +3860,8 @@ mod tests {
         let header_id = rt
             .world
             .find_key(EXPANDER_KEY)
-            .expect("紧凑分组头部节点应已挂载"); // lang-ok: zh-CN settings layout test sample
-        let header = rt.world.get(header_id).expect("紧凑分组头部数据应存在"); // lang-ok: zh-CN settings layout test sample
+            .expect("紧凑分组头部节点应已挂载");
+        let header = rt.world.get(header_id).expect("紧凑分组头部数据应存在");
         assert_eq!(header.desc.min_height, Dim::px(40.0));
         assert_eq!(header.desc.padding.left, 14.0);
         assert_eq!(header.desc.padding.right, 14.0);
@@ -3870,18 +3869,18 @@ mod tests {
         let body_clip_id = rt
             .world
             .find_key(mix_key(EXPANDER_KEY, 0xe49a_c119))
-            .expect("展开体裁剪容器应已挂载"); // lang-ok: zh-CN settings layout test sample
+            .expect("展开体裁剪容器应已挂载");
         let body_clip = rt
             .world
             .get(body_clip_id)
-            .expect("展开体裁剪容器数据应存在"); // lang-ok: zh-CN settings layout test sample
+            .expect("展开体裁剪容器数据应存在");
         assert_eq!(
             body_clip.desc.fill,
             u32::from(unbound_theme::Token::EXPANDER_CONTENT_BG.raw())
         );
 
-        let row_id = rt.world.find_key(ROW_KEY).expect("紧凑设置行容器应已挂载"); // lang-ok: zh-CN settings layout test sample
-        let row = rt.world.get(row_id).expect("紧凑设置行数据应存在"); // lang-ok: zh-CN settings layout test sample
+        let row_id = rt.world.find_key(ROW_KEY).expect("紧凑设置行容器应已挂载");
+        let row = rt.world.get(row_id).expect("紧凑设置行数据应存在");
         assert_eq!(row.desc.padding.left, 16.0);
         assert_eq!(row.desc.padding.right, 16.0);
         assert_eq!(row.desc.padding.top, 10.0);
@@ -3889,8 +3888,8 @@ mod tests {
         let custom_id = rt
             .world
             .find_key(CUSTOM_KEY)
-            .expect("紧凑自定义行容器应已挂载"); // lang-ok: zh-CN settings layout test sample
-        let custom = rt.world.get(custom_id).expect("紧凑自定义行数据应存在"); // lang-ok: zh-CN settings layout test sample
+            .expect("紧凑自定义行容器应已挂载");
+        let custom = rt.world.get(custom_id).expect("紧凑自定义行数据应存在");
         assert_eq!(custom.desc.padding.left, 16.0);
         assert_eq!(custom.desc.padding.right, 16.0);
         assert_eq!(custom.desc.padding.top, 10.0);
@@ -3919,7 +3918,7 @@ mod tests {
             fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
                 let mut layout = RawNodeDesc::container();
                 layout.min_width = Dim::px(136.0);
-                let mut desc = SelectDesc::new(Rect::ZERO, vec!["横向".into(), "纵向".into()]); // lang-ok: zh-CN settings layout test sample
+                let mut desc = SelectDesc::new(Rect::ZERO, vec!["横向".into(), "纵向".into()]);
                 desc.initial_selection = Some(0);
                 ui.select_action_with_layout(SELECT_KEY, layout, desc, Pick);
             }
@@ -3931,8 +3930,8 @@ mod tests {
         let node_id = rt
             .world
             .find_key(SELECT_KEY)
-            .expect("带自定义布局的下拉选择节点应已挂载"); // lang-ok: zh-CN settings layout test sample
-        let node = rt.world.get(node_id).expect("下拉选择节点数据应存在"); // lang-ok: zh-CN settings layout test sample
+            .expect("带自定义布局的下拉选择节点应已挂载");
+        let node = rt.world.get(node_id).expect("下拉选择节点数据应存在");
         assert_eq!(node.desc.min_width, Dim::px(136.0));
     }
 

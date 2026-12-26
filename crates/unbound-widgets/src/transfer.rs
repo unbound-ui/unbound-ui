@@ -351,13 +351,13 @@ mod tests {
             },
             TransferItem {
                 key: 2,
-                label: "材质球".to_owned(), // lang-ok: pinyin/shuangpin matching sample
+                label: "材质球".to_owned(),
                 in_target: false,
                 checked: false,
             },
             TransferItem {
                 key: 3,
-                label: "渲染管线".to_owned(), // lang-ok: pinyin/shuangpin matching sample
+                label: "渲染管线".to_owned(),
                 in_target: true,
                 checked: false,
             },

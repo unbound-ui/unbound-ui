@@ -370,14 +370,14 @@ mod tests {
             BackdropSelection::new(MaterialKind::Mica, BackdropSource::Auto),
             true,
         );
-        assert!(summary.contains("云母")); // lang-ok: zh-CN backdrop test assertion
-        assert!(summary.contains("系统原生")); // lang-ok: zh-CN backdrop test assertion
+        assert!(summary.contains("云母"));
+        assert!(summary.contains("系统原生"));
 
         let none_summary = ctrl.destination_summary(
             BackdropSelection::new(MaterialKind::None, BackdropSource::Auto),
             true,
         );
-        assert!(none_summary.contains("纯色")); // lang-ok: zh-CN backdrop test assertion
+        assert!(none_summary.contains("纯色"));
     }
 
     #[test]
@@ -388,8 +388,8 @@ mod tests {
             caps,
             false,
         );
-        assert!(summary.contains("亚克力")); // lang-ok: zh-CN backdrop test assertion
-        assert!(summary.contains("系统原生")); // lang-ok: zh-CN backdrop test assertion
+        assert!(summary.contains("亚克力"));
+        assert!(summary.contains("系统原生"));
     }
 
     #[test]

@@ -1,5 +1,3 @@
-// lang-allow: 内置七语种设置文案单测断言包含多语种译文样本
-
 use unbound_app::BackdropDegradationReason;
 use unbound_i18n::Locale;
 use unbound_widgets::reorder::ReorderMenuLabels;

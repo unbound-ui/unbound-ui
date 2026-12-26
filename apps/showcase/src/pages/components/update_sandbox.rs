@@ -1,5 +1,3 @@
-// lang-allow: bilingual showcase labels and update sandbox preview text
-
 use unbound_math::Rect;
 use unbound_theme::Token;
 use unbound_widgets::primitive::{glyphs as push_glyphs, outlined};

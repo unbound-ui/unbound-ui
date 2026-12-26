@@ -1,5 +1,3 @@
-// lang-allow: Showcase 真实自更新闭环集成层（包含中英文双语更新横幅标签）。
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 

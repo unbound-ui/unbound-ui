@@ -1,5 +1,3 @@
-// lang-allow: bilingual widget catalog labels; Chinese is the zh-CN half
-
 use crate::demo_i18n::DemoLocaleExt as _;
 use unbound_math::Rect;
 use unbound_widgets::WidgetCatalogId;
@@ -3202,11 +3200,7 @@ pub fn draw_planned_tile(
         icon_bg,
     );
 
-    let status_label = if zh {
-        "未实现" // lang-ok: zh-CN localized planned label
-    } else {
-        "Planned"
-    };
+    let status_label = if zh { "未实现" } else { "Planned" };
     let meta_label = format!("{status_label} | {}", entry.origin.badge_label());
     let meta_w = (canvas.labels.measure(&meta_label, 12.0).x + 4.0).min(rect.size.x * 0.45);
     let meta_x = rect.max().x - 10.0 - meta_w;
@@ -3265,7 +3259,7 @@ fn draw_planned_detail(
     let pad = 24.0;
     let inner_w = (stage.size.x - pad * 2.0).max(120.0);
     let heading = if zh {
-        "规划中 · 敬请期待" // lang-ok: zh-CN localized placeholder title
+        "规划中 · 敬请期待"
     } else {
         "Planned · Coming Soon"
     };
@@ -3306,7 +3300,7 @@ fn draw_planned_detail(
             entry.class()
         ),
         if zh {
-            "规划中：该组件尚未发布，暂不提供交互预览。".to_string() // lang-ok: zh-CN localized notice
+            "规划中：该组件尚未发布，暂不提供交互预览。".to_string()
         } else {
             "Planned: This component is not yet available for interactive preview.".to_string()
         },
@@ -3494,9 +3488,9 @@ pub fn draw_category_hub(
 
     let toggle_label = if zh {
         if state.include_planned_controls {
-            format!("含规划中 (+{})", unbound_widgets::ControlRoadmap::COUNT) // lang-ok: zh-CN localized toggle
+            format!("含规划中 (+{})", unbound_widgets::ControlRoadmap::COUNT)
         } else {
-            "仅看已实现".to_string() // lang-ok: zh-CN localized toggle
+            "仅看已实现".to_string()
         }
     } else if state.include_planned_controls {
         format!(
@@ -3566,7 +3560,7 @@ pub fn draw_category_hub(
         unbound_widgets::WidgetCatalogId::COUNT + unbound_widgets::ControlRoadmap::COUNT;
     let progress_text = if zh {
         format!(
-            "已实现 {} / 生态总计 {}", // lang-ok: zh-CN localized progress
+            "已实现 {} / 生态总计 {}",
             unbound_widgets::WidgetCatalogId::COUNT,
             ecosystem_total
         )
@@ -3787,7 +3781,7 @@ pub fn draw_category_hub(
         let empty_msg = if hidden_planned > 0 {
             if zh {
                 format!(
-                    "当前筛选下暂无已实现控件（另有 {hidden_planned} 项规划中组件，可点击上方“仅看已实现”切换显示）。" // lang-ok: zh-CN localized empty hint
+                    "当前筛选下暂无已实现控件（另有 {hidden_planned} 项规划中组件，可点击上方“仅看已实现”切换显示）。"
                 )
             } else {
                 format!(
@@ -3795,7 +3789,7 @@ pub fn draw_category_hub(
                 )
             }
         } else if zh {
-            "当前来源筛选下暂无控件，点击上方“全部”可恢复显示。".to_string() // lang-ok: zh-CN localized empty hint
+            "当前来源筛选下暂无控件，点击上方“全部”可恢复显示。".to_string()
         } else {
             "No controls match this origin filter. Select 'All' above to view every control."
                 .to_string()

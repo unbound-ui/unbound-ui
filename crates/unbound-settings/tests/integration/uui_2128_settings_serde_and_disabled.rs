@@ -1,5 +1,3 @@
-// lang-allow: bilingual Chinese test fixtures for declarative SelectOption and 5-locale disabled_reason contract
-
 use serde_json::{Value, json};
 use unbound_anim::MotionCategory;
 use unbound_app::i18n::Locale;

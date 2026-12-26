@@ -54,19 +54,19 @@ mod tests {
         assert!(!starts_with_ignore_ascii_case("", "a"));
         assert!(!starts_with_ignore_ascii_case("ab", "abc"));
 
-        let cjk = "中文路径/docs"; // lang-ok: UTF-8 CJK test fixture
+        let cjk = "中文路径/docs";
         assert!(!starts_with_ignore_ascii_case(cjk, "a"));
         assert!(!starts_with_ignore_ascii_case(cjk, "ab"));
         assert!(!starts_with_ignore_ascii_case(cjk, "abcd"));
-        assert!(starts_with_ignore_ascii_case(cjk, "中文")); // lang-ok: UTF-8 CJK test fixture
-        assert!(!starts_with_ignore_ascii_case(cjk, "文")); // lang-ok: UTF-8 CJK test fixture
+        assert!(starts_with_ignore_ascii_case(cjk, "中文"));
+        assert!(!starts_with_ignore_ascii_case(cjk, "文"));
 
-        let cross_12 = r"C:\Users\a\移动磁盘"; // lang-ok: UTF-8 CJK test fixture
+        let cross_12 = r"C:\Users\a\移动磁盘";
         assert!(!cross_12.is_char_boundary(12));
         assert!(!starts_with_ignore_ascii_case(cross_12, "c:\\users\\a\\x"));
-        assert!(starts_with_ignore_ascii_case(cross_12, r"c:\users\a\移")); // lang-ok: UTF-8 CJK test fixture
+        assert!(starts_with_ignore_ascii_case(cross_12, r"c:\users\a\移"));
 
-        let mixed = "🚀Launch项目"; // lang-ok: UTF-8 Emoji+CJK test fixture
+        let mixed = "🚀Launch项目";
         assert!(starts_with_ignore_ascii_case(mixed, "🚀launch"));
         assert!(!starts_with_ignore_ascii_case(mixed, "ab"));
     }
@@ -81,28 +81,28 @@ mod tests {
         assert_eq!(strip_prefix_ignore_ascii_case("", ""), Some(""));
         assert_eq!(strip_prefix_ignore_ascii_case("abc", "abcd"), None);
 
-        let cjk = "前缀:中文内容"; // lang-ok: UTF-8 CJK test fixture
+        let cjk = "前缀:中文内容";
         assert_eq!(
-            strip_prefix_ignore_ascii_case(cjk, "前缀:"), // lang-ok: UTF-8 CJK test fixture
-            Some("中文内容")                              // lang-ok: UTF-8 CJK test fixture
+            strip_prefix_ignore_ascii_case(cjk, "前缀:"),
+            Some("中文内容")
         );
         assert_eq!(strip_prefix_ignore_ascii_case(cjk, "x"), None);
         assert_eq!(strip_prefix_ignore_ascii_case(cjk, "xxxx"), None);
 
-        let cross_12 = r"C:\Users\a\移动磁盘"; // lang-ok: UTF-8 CJK test fixture
+        let cross_12 = r"C:\Users\a\移动磁盘";
         assert_eq!(
             strip_prefix_ignore_ascii_case(cross_12, r"c:\users\a\x"),
             None
         );
         assert_eq!(
             strip_prefix_ignore_ascii_case(cross_12, r"c:\users\a\"),
-            Some("移动磁盘") // lang-ok: UTF-8 CJK test fixture
+            Some("移动磁盘")
         );
 
-        let emoji_prefixed = "File:🎉成功"; // lang-ok: UTF-8 Emoji+CJK test fixture
+        let emoji_prefixed = "File:🎉成功";
         assert_eq!(
             strip_prefix_ignore_ascii_case(emoji_prefixed, "file:"),
-            Some("🎉成功") // lang-ok: UTF-8 Emoji+CJK test fixture
+            Some("🎉成功")
         );
     }
 
@@ -117,16 +117,16 @@ mod tests {
         assert_eq!(strip_suffix_ignore_ascii_case("", ".rs"), None);
         assert_eq!(strip_suffix_ignore_ascii_case("abc", "abcd"), None);
 
-        let cjk_tail = "目录/中文文件"; // lang-ok: UTF-8 CJK test fixture
+        let cjk_tail = "目录/中文文件";
         assert_eq!(strip_suffix_ignore_ascii_case(cjk_tail, "a"), None);
         assert_eq!(strip_suffix_ignore_ascii_case(cjk_tail, "ab"), None);
         assert_eq!(strip_suffix_ignore_ascii_case(cjk_tail, "abcd"), None);
         assert_eq!(
-            strip_suffix_ignore_ascii_case(cjk_tail, "文件"), // lang-ok: UTF-8 CJK test fixture
-            Some("目录/中文")                                 // lang-ok: UTF-8 CJK test fixture
+            strip_suffix_ignore_ascii_case(cjk_tail, "文件"),
+            Some("目录/中文")
         );
 
-        let cross_12 = r"C:\Users\a\移动磁盘"; // lang-ok: UTF-8 CJK test fixture
+        let cross_12 = r"C:\Users\a\移动磁盘";
         assert!(!cross_12.is_char_boundary(12));
         let suffix_landing_on_12 = "x".repeat(cross_12.len() - 12);
         assert_eq!(
@@ -134,10 +134,10 @@ mod tests {
             None
         );
 
-        let cjk_ext = "报告_移动版.PDF"; // lang-ok: UTF-8 CJK test fixture
+        let cjk_ext = "报告_移动版.PDF";
         assert_eq!(
             strip_suffix_ignore_ascii_case(cjk_ext, ".pdf"),
-            Some("报告_移动版") // lang-ok: UTF-8 CJK test fixture
+            Some("报告_移动版")
         );
         let emoji_tail = "build🎉OK";
         assert_eq!(
@@ -155,23 +155,23 @@ mod tests {
         assert_eq!(truncate_utf8_bytes("hello", 3), "hel");
         assert_eq!(truncate_utf8_bytes("hello", 99), "hello");
 
-        let cjk = "你好世界"; // lang-ok: UTF-8 CJK test fixture
+        let cjk = "你好世界";
         assert_eq!(truncate_utf8_bytes(cjk, 0), "");
         assert_eq!(truncate_utf8_bytes(cjk, 1), "");
         assert_eq!(truncate_utf8_bytes(cjk, 2), "");
-        assert_eq!(truncate_utf8_bytes(cjk, 3), "你"); // lang-ok: UTF-8 CJK test fixture
-        assert_eq!(truncate_utf8_bytes(cjk, 4), "你"); // lang-ok: UTF-8 CJK test fixture
-        assert_eq!(truncate_utf8_bytes(cjk, 5), "你"); // lang-ok: UTF-8 CJK test fixture
-        assert_eq!(truncate_utf8_bytes(cjk, 6), "你好"); // lang-ok: UTF-8 CJK test fixture
+        assert_eq!(truncate_utf8_bytes(cjk, 3), "你");
+        assert_eq!(truncate_utf8_bytes(cjk, 4), "你");
+        assert_eq!(truncate_utf8_bytes(cjk, 5), "你");
+        assert_eq!(truncate_utf8_bytes(cjk, 6), "你好");
         assert_eq!(truncate_utf8_bytes(cjk, 12), cjk);
         assert_eq!(truncate_utf8_bytes(cjk, 64), cjk);
 
-        let cross_12 = r"C:\Users\a\移动磁盘"; // lang-ok: UTF-8 CJK test fixture
+        let cross_12 = r"C:\Users\a\移动磁盘";
         assert!(!cross_12.is_char_boundary(12));
         assert_eq!(truncate_utf8_bytes(cross_12, 12), r"C:\Users\a\");
-        assert_eq!(truncate_utf8_bytes(cross_12, 14), r"C:\Users\a\移"); // lang-ok: UTF-8 CJK test fixture
+        assert_eq!(truncate_utf8_bytes(cross_12, 14), r"C:\Users\a\移");
 
-        let mixed = "a🚀中🔥z"; // lang-ok: UTF-8 Emoji+CJK test fixture
+        let mixed = "a🚀中🔥z";
         for max_bytes in 0..=mixed.len() + 2 {
             let sliced = truncate_utf8_bytes(mixed, max_bytes);
             assert!(sliced.len() <= max_bytes);
@@ -181,6 +181,6 @@ mod tests {
         assert_eq!(truncate_utf8_bytes(mixed, 4), "a");
         assert_eq!(truncate_utf8_bytes(mixed, 5), "a🚀");
         assert_eq!(truncate_utf8_bytes(mixed, 7), "a🚀");
-        assert_eq!(truncate_utf8_bytes(mixed, 8), "a🚀中"); // lang-ok: UTF-8 Emoji+CJK test fixture
+        assert_eq!(truncate_utf8_bytes(mixed, 8), "a🚀中");
     }
 }

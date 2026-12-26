@@ -1,5 +1,3 @@
-// lang-allow: bilingual settings module metadata; Chinese is the zh-CN half
-
 use std::sync::Arc;
 
 use serde_json::json;
@@ -769,7 +767,7 @@ pub fn apply_settings_event_to_showcase(
                 .settings_controller
                 .view_state_mut()
                 .soft_restart_applied_summary = Some(if state.locale.is_zh() {
-                "已热应用暂存更改并完成沙箱软重启回执。".to_owned() // lang-allow: bilingual ZhCn receipt summary
+                "已热应用暂存更改并完成沙箱软重启回执。".to_owned()
             } else {
                 "Staged changes applied and sandbox soft restart completed.".to_owned()
             });

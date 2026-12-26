@@ -1,5 +1,3 @@
-// lang-allow: 中文注释与文档
-
 use crate::ui_key;
 use crate::video::VideoSurfaceState;
 use crate::video::{VideoSurfaceDesc, VideoSurfaceHandle};

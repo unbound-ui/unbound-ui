@@ -1,5 +1,3 @@
-// lang-allow: 纯内存中文拼音、六套主流双拼与首字母检索匹配引擎（含常用汉字拼音表）
-
 use serde::{Deserialize, Serialize};
 
 use crate::model::ShuangpinScheme;

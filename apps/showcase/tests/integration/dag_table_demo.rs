@@ -45,7 +45,7 @@ fn dag_table_page_metadata_and_i18n_search_contract() {
     let zh = PageId::DagTable.localized_info(Locale::ZhCn);
     assert!(zh.title.contains("DAG"));
     assert!(PageId::DagTable.matches("dag"));
-    assert!(PageId::DagTable.matches("泳道")); // lang-ok: zh-CN search query test
+    assert!(PageId::DagTable.matches("泳道"));
 }
 
 #[test]

@@ -1,5 +1,3 @@
-// lang-allow: 双语设置搜索与本地化单元测试
-
 use crate::{NoopSettingsHooks, SettingsViewConfig};
 use unbound_icons::FluentIcon;
 use unbound_math::color::Color;
@@ -1164,7 +1162,7 @@ fn updates_auto_download_decode_orthogonality_managed_readonly_and_search() {
         en_hits.iter().any(|h| h.item_id == "updates.auto_download"),
         "expected updates.auto_download hit in English search: {en_hits:?}"
     );
-    let zh_hits = SettingsSearchIndex::search(&registry, "自动下载", Locale::ZhCn, 10); // lang-ok: CJK test fixture
+    let zh_hits = SettingsSearchIndex::search(&registry, "自动下载", Locale::ZhCn, 10);
     assert!(
         zh_hits.iter().any(|h| h.item_id == "updates.auto_download"),
         "expected updates.auto_download hit in Chinese search: {zh_hits:?}"
@@ -9887,13 +9885,13 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 SettingValueType::Bool,
                 json!(true),
                 LocalizedText::new("Enable background indexing")
-                    .with_translation("zh-CN", "启用后台索引"), // lang-allow: i18n test fixture
+                    .with_translation("zh-CN", "启用后台索引"),
                 ControlSpec::Toggle,
             )
             .with_description(
                 LocalizedText::new("Continuously index workspace changes in background")
                     .with_translation("zh-CN", "在后台持续索引工作区变更"),
-            ) // lang-allow: i18n test fixture
+            )
             .with_surface(surface.clone())
             .with_effect_level(SettingEffectLevel::SoftRestart),
             SettingDefinition::new(
@@ -9902,18 +9900,18 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 SettingValueType::String,
                 json!("balanced"),
                 LocalizedText::new("Rendering performance profile")
-                    .with_translation("zh-CN", "渲染性能配置"), // lang-allow: i18n test fixture
+                    .with_translation("zh-CN", "渲染性能配置"),
                 ControlSpec::Select {
                     options: vec![
                         SelectOption::new(
                             "balanced",
                             LocalizedText::new("Balanced (Recommended)")
-                                .with_translation("zh-CN", "均衡（推荐）"), // lang-allow: i18n test fixture
+                                .with_translation("zh-CN", "均衡（推荐）"),
                         ),
                         SelectOption::new(
                             "quality",
                             LocalizedText::new("Maximum Visual Fidelity")
-                                .with_translation("zh-CN", "最高视觉保真度"), // lang-allow: i18n test fixture
+                                .with_translation("zh-CN", "最高视觉保真度"),
                         ),
                     ],
                 },
@@ -9926,7 +9924,7 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 SettingValueType::Float,
                 json!(75.0),
                 LocalizedText::new("Background blur opacity")
-                    .with_translation("zh-CN", "背景模糊不透明度"), // lang-allow: i18n test fixture
+                    .with_translation("zh-CN", "背景模糊不透明度"),
                 ControlSpec::Slider {
                     min: 0.0,
                     max: 100.0,
@@ -9940,7 +9938,7 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 MODULE_ID,
                 SettingValueType::Int,
                 json!(18420),
-                LocalizedText::new("Listen Port").with_translation("zh-CN", "监听端口"), // lang-allow: i18n test fixture
+                LocalizedText::new("Listen Port").with_translation("zh-CN", "监听端口"),
                 ControlSpec::NumberInput {
                     min: 1024.0,
                     max: 65535.0,
@@ -9954,12 +9952,12 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 MODULE_ID,
                 SettingValueType::String,
                 json!("127.0.0.1"),
-                LocalizedText::new("Bind host address").with_translation("zh-CN", "绑定主机地址"), // lang-allow: i18n test fixture
+                LocalizedText::new("Bind host address").with_translation("zh-CN", "绑定主机地址"),
                 ControlSpec::TextInput {
                     placeholder: Some(
                         LocalizedText::new("Enter hostname or IP")
                             .with_translation("zh-CN", "输入主机名或 IP"),
-                    ), // lang-allow: i18n test fixture
+                    ),
                 },
             )
             .with_surface(surface.clone()),
@@ -9968,12 +9966,12 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 MODULE_ID,
                 SettingValueType::String,
                 json!(""),
-                LocalizedText::new("Bearer Access Token").with_translation("zh-CN", "访问令牌"), // lang-allow: i18n test fixture
+                LocalizedText::new("Bearer Access Token").with_translation("zh-CN", "访问令牌"),
                 ControlSpec::SecretInput {
                     placeholder: Some(
                         LocalizedText::new("Paste secret token")
                             .with_translation("zh-CN", "粘贴密钥令牌"),
-                    ), // lang-allow: i18n test fixture
+                    ),
                 },
             )
             .with_surface(surface.clone()),
@@ -9982,7 +9980,7 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 MODULE_ID,
                 SettingValueType::String,
                 json!("#0067C0"),
-                LocalizedText::new("Custom accent color").with_translation("zh-CN", "自定义强调色"), // lang-allow: i18n test fixture
+                LocalizedText::new("Custom accent color").with_translation("zh-CN", "自定义强调色"),
                 ControlSpec::ColorPicker,
             )
             .with_surface(surface.clone()),
@@ -9991,7 +9989,7 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 MODULE_ID,
                 SettingValueType::String,
                 json!("/tmp/cache"),
-                LocalizedText::new("Cache root directory").with_translation("zh-CN", "缓存根目录"), // lang-allow: i18n test fixture
+                LocalizedText::new("Cache root directory").with_translation("zh-CN", "缓存根目录"),
                 ControlSpec::PathPicker { directory: true },
             )
             .with_surface(surface.clone()),
@@ -10001,7 +9999,7 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 SettingValueType::String,
                 json!("Ctrl+Shift+P"),
                 LocalizedText::new("Quick command shortcut")
-                    .with_translation("zh-CN", "快捷命令热键"), // lang-allow: i18n test fixture
+                    .with_translation("zh-CN", "快捷命令热键"),
                 ControlSpec::KeybindingRecorder,
             )
             .with_surface(surface.clone()),
@@ -10011,7 +10009,7 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
                 SettingValueType::String,
                 json!("default"),
                 LocalizedText::new("Host custom widget")
-                    .with_translation("zh-CN", "宿主自定义控件"), // lang-allow: i18n test fixture
+                    .with_translation("zh-CN", "宿主自定义控件"),
                 ControlSpec::Custom {
                     widget_id: "host.custom.demo".to_owned(),
                 },
@@ -10073,9 +10071,9 @@ fn declarative_all_controls_and_soft_restart_banner_pass_headless_layout_invaria
     let mut registry = SettingsRegistry::with_default_modules();
     registry.register_module(SettingsModuleDescriptor::new(
         SettingsModuleId::Custom(MODULE_ID.to_owned()),
-        super::i18n::LocalizedText::new("Kitchen Sink").with_translation("zh-CN", "全控件展台"), // lang-allow: i18n test fixture
+        super::i18n::LocalizedText::new("Kitchen Sink").with_translation("zh-CN", "全控件展台"),
         super::i18n::LocalizedText::new("All 10 ControlSpec variants")
-            .with_translation("zh-CN", "全 10 种控件组合"), // lang-allow: i18n test fixture
+            .with_translation("zh-CN", "全 10 种控件组合"),
         unbound_icons::FluentIcon::Settings,
     ));
 

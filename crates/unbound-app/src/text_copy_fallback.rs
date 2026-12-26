@@ -528,7 +528,7 @@ mod tests {
                 .map(unbound_widgets::MenuItemId::as_str),
             Some(BUILTIN_COPY_TEXT_MENU_ID)
         );
-        assert_eq!(copy_only_zh[0].label, "复制"); // lang-ok: zh-CN DevToolsStrings assertion
+        assert_eq!(copy_only_zh[0].label, "复制");
     }
 
     #[test]

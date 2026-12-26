@@ -1283,11 +1283,11 @@ mod tests {
     fn long_cjk_description_wraps_and_accumulates_height_with_divider() {
         let trigger = Rect::new(300.0, 320.0, 28.0, 28.0);
         let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
-        let title = "子目录筛选快捷键"; // lang-ok: CJK description wrap test fixture
-        let filter_label = "即时筛选"; // lang-ok: CJK description wrap test fixture
-        let any_char = "任意字符"; // lang-ok: CJK wide keycap test fixture
-        let open_label = "打开选中项"; // lang-ok: CJK description wrap test fixture
-        let long_desc_text = "直接输入中文、拼音首字母或路径片段即可实时筛选当前目录的子文件夹列表，按上下方向键切换候选并按回车进入。"; // lang-ok: CJK long description wrap test fixture
+        let title = "子目录筛选快捷键";
+        let filter_label = "即时筛选";
+        let any_char = "任意字符";
+        let open_label = "打开选中项";
+        let long_desc_text = "直接输入中文、拼音首字母或路径片段即可实时筛选当前目录的子文件夹列表，按上下方向键切换候选并按回车进入。";
         let base_desc = ShortcutHintPopoverDesc::new(trigger, viewport)
             .with_title(title)
             .with_items(vec![
@@ -1315,10 +1315,10 @@ mod tests {
     fn wide_keycap_and_long_action_label_never_overlap() {
         let trigger = Rect::new(400.0, 400.0, 28.0, 28.0);
         let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
-        let title = "快捷键说明"; // lang-ok: CJK wide keycap test fixture
-        let filter_label = "输入任意字符以实时筛选当前层级子目录"; // lang-ok: CJK wide keycap test fixture
-        let any_char = "任意字符"; // lang-ok: CJK wide keycap test fixture
-        let clear_label = "清空筛选条件或关闭下拉列表"; // lang-ok: CJK wide keycap test fixture
+        let title = "快捷键说明";
+        let filter_label = "输入任意字符以实时筛选当前层级子目录";
+        let any_char = "任意字符";
+        let clear_label = "清空筛选条件或关闭下拉列表";
         let desc = ShortcutHintPopoverDesc::new(trigger, viewport)
             .with_title(title)
             .with_items(vec![
@@ -1344,11 +1344,11 @@ mod tests {
     fn narrow_viewport_clamps_width_and_keeps_popover_inside_bounds() {
         let trigger = Rect::new(210.0, 260.0, 28.0, 28.0);
         let narrow_viewport = Rect::new(0.0, 0.0, 260.0, 320.0);
-        let title = "快捷键"; // lang-ok: CJK narrow viewport test fixture
-        let description = "窄视口下应自动折行说明文案并钳制弹窗宽度不超出安全边距。"; // lang-ok: CJK narrow viewport wrap test fixture
-        let filter_label = "快速筛选子目录"; // lang-ok: CJK narrow viewport test fixture
-        let any_char = "任意字符"; // lang-ok: CJK wide keycap test fixture
-        let enter_label = "进入选中目录"; // lang-ok: CJK narrow viewport test fixture
+        let title = "快捷键";
+        let description = "窄视口下应自动折行说明文案并钳制弹窗宽度不超出安全边距。";
+        let filter_label = "快速筛选子目录";
+        let any_char = "任意字符";
+        let enter_label = "进入选中目录";
         let desc = ShortcutHintPopoverDesc::new(trigger, narrow_viewport)
             .with_title(title)
             .with_description(description)

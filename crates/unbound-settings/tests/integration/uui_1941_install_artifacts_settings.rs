@@ -1,5 +1,3 @@
-// lang-allow: 多语种安装产物设置契约与跨语种搜索集成测试
-
 use unbound_app::i18n::Locale;
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,

@@ -1275,7 +1275,7 @@ fn emit_case(
                 ),
             );
 
-            let channels = [("30", "红色"), ("144", "绿色"), ("255", "蓝色")]; // lang-ok: 复刻参考截图中的中文通道标签
+            let channels = [("30", "红色"), ("144", "绿色"), ("255", "蓝色")];
             for (index, (value, label)) in channels.iter().enumerate() {
                 let row = y + 358.0 + index as f32 * 44.0;
                 let input = TextInputDesc::text(*value);
@@ -3615,7 +3615,7 @@ fn emit_case(
                     false,
                 ),
                 "cjk_14" => (
-                    "确定 取消 设置 0123", // lang-ok: CJK text parity sample
+                    "确定 取消 设置 0123",
                     14.0,
                     400,
                     Some("Segoe UI Variable Text"),

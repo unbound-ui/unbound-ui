@@ -1948,9 +1948,9 @@ mod tests {
             .with_show_leading_icons(true)
             .with_selected_index(Some(0))
             .with_items(vec![
-                InputDropdownItem::new("webview", "内嵌 WebView 网页渲染") // lang-ok: CJK width test fixture
+                InputDropdownItem::new("webview", "内嵌 WebView 网页渲染")
                     .with_leading_icon(WidgetIcon::from(unbound_icons::FluentIcon::Shield))
-                    .with_trailing_text("隐私与安全"), // lang-ok: CJK width test fixture
+                    .with_trailing_text("隐私与安全"),
             ]);
         let mut state = InputDropdownState::new();
         state.open = true;

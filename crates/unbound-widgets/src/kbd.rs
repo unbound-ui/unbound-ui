@@ -1336,9 +1336,9 @@ mod tests {
 
     #[test]
     fn fallback_width_accounts_for_cjk_and_fullwidth_characters() {
-        let cjk = "任意字符"; // lang-ok: CJK wide keycap measurement fixture
-        let mixed = "Ctrl+任意"; // lang-ok: mixed ASCII and CJK keycap fixture
-        let fullwidth = "ＡＢＣＤ"; // lang-ok: fullwidth Latin measurement fixture
+        let cjk = "任意字符";
+        let mixed = "Ctrl+任意";
+        let fullwidth = "ＡＢＣＤ";
         let ascii_four = "Ctrl";
 
         for size in [KbdSize::Xs, KbdSize::Sm, KbdSize::Md] {
@@ -1418,8 +1418,8 @@ mod tests {
             "Ctrl",
             "Backspace",
             "↑",
-            "任意字符",  // lang-ok: CJK wide keycap centering fixture
-            "Ctrl+任意", // lang-ok: mixed ASCII and CJK keycap centering fixture
+            "任意字符",
+            "Ctrl+任意",
         ];
 
         for size in [KbdSize::Xs, KbdSize::Sm, KbdSize::Md] {

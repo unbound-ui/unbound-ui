@@ -17,7 +17,7 @@ fn generate_3500_cjk_characters() -> String {
     feature = "backend-swash",
     all(windows, feature = "backend-directwrite")
 ))]
-const TYPICAL_UI_100_GLYPHS: &str = "确定 取消 应用 设置 文件 编辑 查看 帮助 搜索 窗口 终端 运行 调试 提交 0123456789 OK Cancel Save Edit Find Run Debug Status Ready!"; // lang-ok: CJK UI sample text for cold start benchmark
+const TYPICAL_UI_100_GLYPHS: &str = "确定 取消 应用 设置 文件 编辑 查看 帮助 搜索 窗口 终端 运行 调试 提交 0123456789 OK Cancel Save Edit Find Run Debug Status Ready!";
 
 #[test]
 fn baseline_features_matrix_isolation() {

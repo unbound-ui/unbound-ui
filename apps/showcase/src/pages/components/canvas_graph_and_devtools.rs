@@ -1,5 +1,3 @@
-// lang-allow: bilingual showcase labels and widget API snippets
-
 use crate::demo_i18n::DemoLocaleExt as _;
 use std::sync::Arc;
 use unbound_input::{HitLayer, HitRegion};

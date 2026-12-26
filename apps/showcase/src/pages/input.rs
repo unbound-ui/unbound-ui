@@ -1,5 +1,3 @@
-// lang-allow: bilingual showcase page copy; Chinese is the zh-CN half
-
 use crate::demo_i18n::DemoLocaleExt as _;
 use accesskit::Role;
 use unbound_math::{Rect, Vec2};
@@ -989,12 +987,7 @@ pub fn pinyin_sandbox(ctx: &mut DemoCtx<'_, '_>) {
         AlignY::Center,
     );
 
-    let items = [
-        "着色器管线", // lang-ok: Pinyin & Shuangpin demo target
-        "材质球资产", // lang-ok: Pinyin & Shuangpin demo target
-        "重命名文件", // lang-ok: Pinyin & Shuangpin demo target
-        "魑魅魍魉",   // lang-ok: Pinyin & Shuangpin demo target
-    ];
+    let items = ["着色器管线", "材质球资产", "重命名文件", "魑魅魍魉"];
     for (idx, item) in items.iter().enumerate() {
         let y = bar.max().y + 10.0 + idx as f32 * 40.0;
         let row = Rect::new(bar.origin.x, y, bar.size.x, 34.0);

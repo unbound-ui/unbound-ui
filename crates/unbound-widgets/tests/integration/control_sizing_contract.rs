@@ -43,7 +43,7 @@ fn max_glyph_right_x(out: &WidgetOutput) -> f32 {
 #[test]
 fn select_and_combobox_utf8_real_measure_beats_byte_length_and_clamps_range() {
     with_text_ctx(|ctx| {
-        let cjk = "中文六个字哦"; // lang-ok: UTF-8 CJK visual width fixture (18 bytes)
+        let cjk = "中文六个字哦";
         let wide_ascii = "WWWWWWWWWWWWWWWWW";
         assert!(cjk.len() > wide_ascii.len());
 

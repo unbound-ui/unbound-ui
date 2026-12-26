@@ -585,13 +585,13 @@ fn span_color_conversions_transparency_and_shape_rich_cache_invariance() {
 fn batch_comment_handles_multibyte_cjk_and_emoji_without_panic() {
     let cases = [
         ("REM comment line", true),
-        ("   ReM 中文注释内容", true), // lang-ok: UTF-8 CJK regression fixture
+        ("   ReM 中文注释内容", true),
         ("rem", true),
-        ("  :: 中文批处理注释", true), // lang-ok: UTF-8 CJK regression fixture
-        ("中文命令行", false),         // lang-ok: UTF-8 CJK regression fixture
-        ("re中文", false),             // lang-ok: UTF-8 CJK regression fixture
+        ("  :: 中文批处理注释", true),
+        ("中文命令行", false),
+        ("re中文", false),
         ("🚀rem launch", false),
-        ("🎉中文🚀", false), // lang-ok: UTF-8 Emoji+CJK regression fixture
+        ("🎉中文🚀", false),
     ];
     for (line, expect_comment) in cases {
         let (spans, _) =

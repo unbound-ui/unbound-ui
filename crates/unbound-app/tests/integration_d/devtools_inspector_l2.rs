@@ -904,9 +904,9 @@ fn devtools_semantic_meta_bilingual_i18n_tree_path_and_track_caller_source_loc()
 
         fn init(&mut self, ctx: &mut AppContext) -> Self::State {
             ctx.i18n_mut().register_bilingual(&[
-                ("node.window_root", "Window Root", "窗口根容器"), // lang-ok: zh-CN i18n test fixture
-                ("node.file_browser", "File Browser", "文件浏览器"), // lang-ok: zh-CN i18n test fixture
-                ("node.content_grid", "Content Grid", "内容网格"), // lang-ok: zh-CN i18n test fixture
+                ("node.window_root", "Window Root", "窗口根容器"),
+                ("node.file_browser", "File Browser", "文件浏览器"),
+                ("node.content_grid", "Content Grid", "内容网格"),
             ]);
             ctx.set_locale("en-US");
         }
@@ -1009,19 +1009,13 @@ fn devtools_semantic_meta_bilingual_i18n_tree_path_and_track_caller_source_loc()
         .iter()
         .find(|n| n.key == BROWSER_KEY)
         .expect("FileBrowser node in zh-CN snapshot");
-    assert_eq!(
-        browser_zh.display_name.as_deref(),
-        Some("文件浏览器") // lang-ok: zh-CN i18n test fixture
-    );
+    assert_eq!(browser_zh.display_name.as_deref(), Some("文件浏览器"));
     let grid_zh = snap_zh
         .nodes
         .iter()
         .find(|n| n.key == GRID_KEY)
         .expect("ContentGrid node in zh-CN snapshot");
-    assert_eq!(
-        grid_zh.display_name.as_deref(),
-        Some("内容网格") // lang-ok: zh-CN i18n test fixture
-    );
+    assert_eq!(grid_zh.display_name.as_deref(), Some("内容网格"));
 }
 
 struct DevToolsUxProbeApp;
@@ -1036,9 +1030,9 @@ impl Application for DevToolsUxProbeApp {
 
     fn init(&mut self, ctx: &mut AppContext) -> Self::State {
         ctx.i18n_mut().register_bilingual(&[
-            ("ux.window_root", "Window Root", "窗口根容器"), // lang-ok: zh-CN i18n test fixture
-            ("ux.file_browser", "File Browser", "文件浏览器"), // lang-ok: zh-CN i18n test fixture
-            ("ux.content_grid", "Content Grid", "内容网格"), // lang-ok: zh-CN i18n test fixture
+            ("ux.window_root", "Window Root", "窗口根容器"),
+            ("ux.file_browser", "File Browser", "文件浏览器"),
+            ("ux.content_grid", "Content Grid", "内容网格"),
         ]);
         ctx.set_locale("en-US");
         0

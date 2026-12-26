@@ -357,7 +357,7 @@ mod tests {
     fn initials_use_two_words_or_two_characters() {
         assert_eq!(initials("Ada Lovelace"), "AL");
         assert_eq!(initials("grace"), "GR");
-        assert_eq!(initials("张伟"), "张伟"); // lang-ok: two-character CJK name
+        assert_eq!(initials("张伟"), "张伟");
         assert_eq!(initials("  "), "?");
     }
 

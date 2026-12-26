@@ -3784,7 +3784,7 @@ mod tests {
         };
         let cjk_pinned = WorkspaceTabVisualItem {
             slot_id: 2,
-            title: "启动台".to_owned(), // lang-ok: CJK width estimation test
+            title: "启动台".to_owned(),
             active: true,
             pinned: true,
             closable: false,
@@ -3824,9 +3824,9 @@ mod tests {
             "expected CJK pinned tab width in [{required_cjk_w}, {WORKSPACE_PINNED_TAB_MAX_WIDTH}], got {cjk_w}"
         );
 
-        let work_expanded = estimate_color_group_header_width("工作台", false, 2); // lang-ok: CJK width estimation test
-        let debug_expanded = estimate_color_group_header_width("调试会话", false, 2); // lang-ok: CJK width estimation test
-        let debug_collapsed = estimate_color_group_header_width("调试会话", true, 2); // lang-ok: CJK width estimation test
+        let work_expanded = estimate_color_group_header_width("工作台", false, 2);
+        let debug_expanded = estimate_color_group_header_width("调试会话", false, 2);
+        let debug_collapsed = estimate_color_group_header_width("调试会话", true, 2);
         assert!(work_expanded >= 3.0 * 13.5 + 24.0);
         assert!(debug_expanded >= 4.0 * 13.5 + 24.0);
         assert!(debug_collapsed >= 4.0 * 13.5 + 36.0);

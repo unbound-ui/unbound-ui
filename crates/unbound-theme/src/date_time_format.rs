@@ -1,5 +1,3 @@
-// lang-allow: 多语种日期时间格式本地化月名、星期名与上午下午标签
-
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{OnceLock, RwLock};

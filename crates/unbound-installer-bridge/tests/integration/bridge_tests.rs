@@ -1,5 +1,3 @@
-// lang-allow: 协议 v1 多语种 LocalizedText 测试载荷与离线确定性集成测试
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;

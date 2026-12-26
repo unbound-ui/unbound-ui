@@ -1,5 +1,3 @@
-// lang-allow: bilingual Chinese search index and i18n copy contract test
-
 use unbound_app::i18n::Locale;
 use unbound_app::settings::select_option_key;
 use unbound_app::{

@@ -1,5 +1,3 @@
-// lang-allow: bilingual page metadata; Chinese is the zh-CN half
-
 pub mod backdrop;
 pub mod canvas;
 pub mod collections;
