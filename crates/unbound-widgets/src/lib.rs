@@ -1572,13 +1572,13 @@ pub use panel_stack::{
     PANEL_STACK_DEFAULT_FLEX_WEIGHT, PANEL_STACK_DRAG_HANDLE_SIZE, PANEL_STACK_HEADER_BALANCED,
     PANEL_STACK_HEADER_COMPACT, PANEL_STACK_HEADER_SPACIOUS, PANEL_STACK_ICON_SIZE,
     PANEL_STACK_MENU_COLLAPSE_ALL, PANEL_STACK_MENU_EXCLUSIVE, PANEL_STACK_MENU_EXPAND_ALL,
-    PANEL_STACK_MENU_RESET_ORDER, PanelSizing, PanelStackDensity, PanelStackHeaderAction,
-    PanelStackHeaderState, PanelStackHeaderWidget, PanelStackItem, PanelStackLabels,
-    PanelStackMenuAction, PanelStackMenuContext, PanelStackPointerOutcome, PanelStackState,
-    PanelStackTrailingChevronWidget, PanelStackVariant, build_panel_stack_context_menu,
-    build_panel_stack_context_menu_footer, compute_chevron_opacity, emit_panel_stack_header,
-    emit_panel_stack_trailing_chevron, is_panel_stack_dragging, parse_panel_reorder_command,
-    sanitize_flex_weights,
+    PANEL_STACK_MENU_RESET_ORDER, PanelHeaderTitleStyle, PanelHeaderVisibility, PanelSizing,
+    PanelStackDensity, PanelStackHeaderAction, PanelStackHeaderState, PanelStackHeaderWidget,
+    PanelStackItem, PanelStackLabels, PanelStackMenuAction, PanelStackMenuContext,
+    PanelStackPointerOutcome, PanelStackState, PanelStackTrailingChevronWidget, PanelStackVariant,
+    build_panel_stack_context_menu, build_panel_stack_context_menu_footer, compute_chevron_opacity,
+    emit_panel_stack_header, emit_panel_stack_trailing_chevron, is_panel_stack_dragging,
+    parse_panel_reorder_command, sanitize_flex_weights,
 };
 pub use pin_input::{PinInputDesc, PinInputState, emit_pin_input};
 pub use popconfirm::{PopconfirmDesc, emit_popconfirm};

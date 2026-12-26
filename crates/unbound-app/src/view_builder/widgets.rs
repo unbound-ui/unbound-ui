@@ -5069,6 +5069,7 @@ impl<'a> ViewBuilder<'a> {
 
                 ps.header_main_keys.clear();
                 ps.header_row_keys.clear();
+                ps.hidden_header_body_keys.clear();
                 ps.ordered_item_keys.clear();
 
                 let mut snapshots = Vec::with_capacity(ordered_ids.len());
@@ -5087,6 +5088,8 @@ impl<'a> ViewBuilder<'a> {
                     let eff_item = self.scoped_key(panel_stack_item_key(key, &item.id));
                     let eff_row = self.scoped_key(panel_stack_header_row_key(key, &item.id));
                     let eff_main = self.scoped_key(panel_stack_header_main_key(key, &item.id));
+                    let eff_body_slot = self.scoped_key(panel_stack_body_slot_key(key, &item.id));
+                    let eff_body_inner = self.scoped_key(panel_stack_body_inner_key(key, &item.id));
                     ps.header_main_keys.insert(eff_main, item.id.clone());
                     if config.chevron_placement == unbound_widgets::ChevronPlacement::Trailing {
                         let eff_chevron =
@@ -5094,12 +5097,30 @@ impl<'a> ViewBuilder<'a> {
                         ps.header_main_keys.insert(eff_chevron, item.id.clone());
                     }
                     ps.header_row_keys.insert(eff_row, item.id.clone());
+                    if item.header_visibility != unbound_widgets::PanelHeaderVisibility::Visible {
+                        ps.hidden_header_body_keys.insert(eff_item, item.id.clone());
+                        ps.hidden_header_body_keys
+                            .insert(eff_body_slot, item.id.clone());
+                        ps.hidden_header_body_keys
+                            .insert(eff_body_inner, item.id.clone());
+                    }
                     ps.ordered_item_keys.push((item.id.clone(), eff_item));
 
                     let expanded = ps.state.is_expanded(item);
                     let progress = ps.state.progress(item);
                     let should_build_body = ps.state.should_build_body(item);
                     let measured = ps.last_measured_body_heights.get(&item.id).copied();
+                    let panel_hovered = self.ctx.is_hovered(eff_item)
+                        || self.ctx.is_hovered(eff_row)
+                        || self.ctx.is_hovered(eff_body_slot);
+                    let is_drag_source = drag_source_id.as_deref() == Some(item.id.as_str());
+                    let hide_header = match item.header_visibility {
+                        unbound_widgets::PanelHeaderVisibility::Visible => false,
+                        unbound_widgets::PanelHeaderVisibility::Hidden => true,
+                        unbound_widgets::PanelHeaderVisibility::HoverOnly => {
+                            expanded && !panel_hovered && !is_drag_source
+                        }
+                    };
                     let effective_sizing = match item.sizing {
                         unbound_widgets::PanelSizing::Flex { weight, min_height }
                             if resizable_panels =>
@@ -5116,7 +5137,7 @@ impl<'a> ViewBuilder<'a> {
                     snapshots.push(DisplayPanelSnapshot {
                         entry_idx,
                         expanded,
-                        is_drag_source: drag_source_id.as_deref() == Some(item.id.as_str()),
+                        is_drag_source,
                         is_flex,
                     });
                     inputs.push(PanelLayoutInput {
@@ -5125,6 +5146,7 @@ impl<'a> ViewBuilder<'a> {
                         progress,
                         should_build_body,
                         measured_body_height: measured,
+                        hide_header,
                     });
                 }
 
@@ -5197,6 +5219,7 @@ impl<'a> ViewBuilder<'a> {
             entries.drain(..).map(Some).collect();
         let total_panels = display_snapshots.len();
         let variant = config.variant;
+        let title_style = config.title_style;
         let density = config.density;
         let drag_handle_visibility = config.drag_handle_visibility;
         let chevron_visibility = config.chevron_visibility;
@@ -5264,11 +5287,21 @@ impl<'a> ViewBuilder<'a> {
                         } else {
                             0.0
                         };
+                        let hide_header = layout_inputs
+                            .get(slot_idx)
+                            .is_some_and(|inp| inp.hide_header);
                         let mut item_desc = RawNodeDesc::container()
                             .column()
                             .align(unbound_abi::Align::Stretch)
                             .width(Dim::percent(100.0))
                             .radius(item_radius);
+                        if entry.item.header_visibility
+                            != unbound_widgets::PanelHeaderVisibility::Visible
+                        {
+                            item_desc = item_desc
+                                .flags(NodeFlags::INTERACTIVE)
+                                .receive_ancestor_hover();
+                        }
                         item_desc.flex_shrink = 0.0;
 
                         let eff_item_key = stack.scoped_key(item_raw_key);
@@ -5285,10 +5318,12 @@ impl<'a> ViewBuilder<'a> {
                                 .unwrap_or(0.0),
                             PanelBodySlotHeight::Fixed { slot_height, .. } => slot_height,
                         };
-                        let panel_est_h =
-                            header_height + rendered_body_h + if has_sidebar_divider { 1.0 } else { 0.0 };
+                        let panel_est_h = (if hide_header { 0.0 } else { header_height })
+                            + rendered_body_h
+                            + if has_sidebar_divider { 1.0 } else { 0.0 };
 
                         let item_node = stack.container(item_raw_key, item_desc, |panel_ui| {
+                            if !hide_header {
                             let eff_header_row = panel_ui.scoped_key(header_row_raw_key);
                             let eff_header_main = panel_ui.scoped_key(header_main_raw_key);
                             let eff_header_trailing = panel_ui.scoped_key(header_trailing_raw_key);
@@ -5374,6 +5409,7 @@ impl<'a> ViewBuilder<'a> {
                                             .with_dragging(snap.is_drag_source)
                                             .with_density(density)
                                             .with_variant(variant)
+                                            .with_title_style(title_style)
                                             .with_drag_handle_visibility(drag_handle_visibility)
                                             .with_chevron_visibility(chevron_visibility)
                                             .with_chevron_placement(chevron_placement)
@@ -5468,6 +5504,7 @@ impl<'a> ViewBuilder<'a> {
                                     });
                                 },
                             );
+                            }
 
                             match body_height {
                                 PanelBodySlotHeight::Skipped => {}
