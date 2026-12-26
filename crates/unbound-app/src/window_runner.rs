@@ -1304,6 +1304,9 @@ impl<A: Application> WindowedRunner<A> {
         self.win32_dcomp_window_enabled = warmup.win32_dcomp_window_enabled;
         self.startup_trace = warmup.startup_trace;
         self.deferred_show_on_first_frame = warmup.deferred_show;
+        if warmup.deferred_show {
+            self.residency.set_visible(false);
+        }
         self.preloaded_gpu = warmup.preloaded_gpu;
         self.preloaded_gpu_ready = warmup.preloaded_gpu_ready;
         self.preloaded_font_db = warmup.preloaded_font_db;
@@ -5815,15 +5818,6 @@ impl<A: Application> Drop for WindowedRunner<A> {
     }
 }
 
-/// 单行窗口化应用入口函数（无头模式下自动分流至无头宿主，ADR-0082）。
-fn prepare_windowed_startup<A: Application>(
-    mut config: WindowConfig,
-    runner: WindowedRunner<A>,
-) -> (WindowConfig, WindowedRunner<A>) {
-    let warmup = crate::startup_warmup::prepare_startup_warmup(&mut config, "Unbound App", None);
-    (config, runner.with_startup_warmup(warmup))
-}
-
 /// 单窗口运行器显式宿主启动选项（Spec #2910）。
 ///
 /// 刻意不实现 [`Default`]，强制调用方在构造期显式声明 [`crate::host_capabilities::HostProfile`]
@@ -6028,6 +6022,10 @@ pub fn run_windowed_with_options_and_launch<A: Application + 'static>(
         config = icon.apply_to_window_config_for_theme(config, initial_dark);
     }
 
+    let warmup = host_capabilities
+        .desktop_startup_warmup
+        .then(|| crate::startup_warmup::prepare_startup_warmup(&mut config, "Unbound App", None));
+
     let mut runner =
         WindowedRunner::with_host_capabilities(options.app, &config, host_capabilities);
     runner.app_icon = resolved_icon;
@@ -6046,11 +6044,9 @@ pub fn run_windowed_with_options_and_launch<A: Application + 'static>(
     if let Some(on_brc) = options.on_before_render_context {
         runner.on_before_render_context = Some(on_brc);
     }
-    let (config, runner) = if host_capabilities.desktop_startup_warmup {
-        prepare_windowed_startup(config, runner)
-    } else {
-        (config, runner)
-    };
+    if let Some(warmup) = warmup {
+        runner = runner.with_startup_warmup(warmup);
+    }
     PlatformWindow::new(&config)?.run(runner)
 }
 
@@ -7376,5 +7372,46 @@ mod tests {
         set_idle_memory_reclaim_hook(None);
         trigger_idle_memory_reclaim();
         assert_eq!(CALL_COUNT.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn windowed_runner_with_startup_warmup_syncs_dcomp_and_residency_visibility() {
+        struct WarmupRunnerApp;
+        impl crate::Application for WarmupRunnerApp {
+            type State = ();
+            fn init(&mut self, _: &mut crate::AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: crate::AppEvent,
+                _: &mut crate::AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, _: &mut ViewBuilder<'_>) {}
+        }
+
+        let config = WindowConfig {
+            visible: true,
+            win32_no_redirection_bitmap: false,
+            ..Default::default()
+        };
+        let runner = WindowedRunner::with_host_capabilities(
+            WarmupRunnerApp,
+            &config,
+            crate::host_capabilities::HostCapabilities::desktop_app(),
+        )
+        .with_startup_warmup(crate::startup_warmup::WindowedStartupWarmup {
+            startup_trace: crate::startup_trace::StartupTrace::disabled(),
+            preloaded_font_db: None,
+            preloaded_gpu: None,
+            preloaded_gpu_ready: None,
+            deferred_show: true,
+            win32_dcomp_window_enabled: true,
+        });
+
+        assert!(runner.win32_dcomp_window_enabled);
+        assert!(runner.deferred_show_on_first_frame);
+        assert!(!runner.residency.is_visible());
     }
 }
