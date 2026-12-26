@@ -10851,6 +10851,158 @@ fn view_builder_rich_text_spans_wrapped_measures_height_by_container_width() {
 }
 
 #[test]
+fn view_builder_rich_text_line_default_passes_hover_through_to_parent_card() {
+    const CARD_KEY: u64 = 99_210;
+    const LINE_KEY: u64 = 99_211;
+
+    struct DriveCardApp;
+    impl Application for DriveCardApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let card_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(240.0))
+                .height(Dim::px(60.0))
+                .flags(NodeFlags::INTERACTIVE);
+            ui.container(CARD_KEY, card_desc, |ui| {
+                let base = TextStyle::sized(14.0);
+                let spans = vec![unbound_text::TextSpan::new(
+                    0..3,
+                    base.clone(),
+                    unbound_theme::Token::PRIMARY,
+                )];
+                ui.rich_text_spans(LINE_KEY, "95% used", spans, base);
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(DriveCardApp, Vec2::new(640.0, 480.0));
+    let _ = rt.frame(0.016);
+
+    let line_node = rt.world.find_key(LINE_KEY).expect("line node must exist");
+    let line_rect = rt.world.get(line_node).expect("line data").world_rect;
+    let center = line_rect.center();
+    assert_eq!(
+        rt.router().pick(center).map(|r| r.node),
+        Some(CARD_KEY),
+        "default rich_text_line must not emit a HitRegion blocking parent card"
+    );
+    let _ = rt.pointer_move(center);
+    assert_eq!(
+        rt.context().hovered,
+        Some(CARD_KEY),
+        "pointer over default rich_text_line must pass hover through to parent card"
+    );
+    assert_ne!(
+        rt.cursor(),
+        CursorKind::Text,
+        "default rich_text_line must not switch cursor to I-beam"
+    );
+}
+
+#[test]
+fn view_builder_rich_text_line_selectable_respects_pointer_through() {
+    const SELECTABLE_KEY: u64 = 99_221;
+    const ANCESTOR_THROUGH_KEY: u64 = 99_222;
+    const NODE_THROUGH_KEY: u64 = 99_223;
+
+    struct SelectableRichApp;
+    impl Application for SelectableRichApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let root = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(300.0))
+                .gap(4.0);
+            ui.container(99_220, root, |ui| {
+                let make_desc = || {
+                    unbound_widgets::RichTextLineDesc::new(
+                        Rect::new(0.0, 0.0, 200.0, 20.0),
+                        "selectable sample",
+                        Vec::new(),
+                    )
+                    .with_selectable(true)
+                };
+
+                // 1. 显式 selectable=true 且无 POINTER_THROUGH：发射 CursorKind::Text 命中区。
+                ui.rich_text_line(SELECTABLE_KEY, make_desc());
+
+                // 2. 祖先容器声明 POINTER_THROUGH：即便 selectable=true 也不得发射阻断命中区。
+                let passthrough_box = RawNodeDesc::container()
+                    .width(Dim::px(200.0))
+                    .height(Dim::px(24.0))
+                    .flags(NodeFlags::POINTER_THROUGH);
+                ui.container(99_229, passthrough_box, |ui| {
+                    ui.rich_text_line(ANCESTOR_THROUGH_KEY, make_desc());
+                });
+
+                // 3. 节点自身被标记 POINTER_THROUGH：发射期同样抑制命中区。
+                let node_id = ui.rich_text_line(NODE_THROUGH_KEY, make_desc());
+                if let Some(node_data) = ui.world.get_mut(node_id) {
+                    node_data.desc = node_data.desc.flags(NodeFlags::POINTER_THROUGH);
+                }
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(SelectableRichApp, Vec2::new(640.0, 480.0));
+    let _ = rt.frame(0.016);
+
+    let sel_center = rt
+        .widget_rect(SELECTABLE_KEY)
+        .expect("selectable rich_text_line rect must exist")
+        .center();
+    let sel_region = rt
+        .router()
+        .pick(sel_center)
+        .expect("selectable rich_text_line must emit a HitRegion");
+    assert_eq!(sel_region.node, SELECTABLE_KEY);
+    assert_eq!(sel_region.cursor, Some(CursorKind::Text));
+
+    let ancestor_center = rt
+        .widget_rect(ANCESTOR_THROUGH_KEY)
+        .expect("ancestor POINTER_THROUGH rich_text_line rect must exist")
+        .center();
+    assert!(
+        rt.router().pick(ancestor_center).is_none(),
+        "rich_text_line inside POINTER_THROUGH ancestor must not emit a HitRegion"
+    );
+
+    let node_center = rt
+        .widget_rect(NODE_THROUGH_KEY)
+        .expect("self POINTER_THROUGH rich_text_line rect must exist")
+        .center();
+    assert!(
+        rt.router().pick(node_center).is_none(),
+        "rich_text_line with POINTER_THROUGH on itself must not emit a HitRegion"
+    );
+}
+
+#[test]
 fn capture_element_snapshot_strips_scroll_clip_and_normalizes_subtree() {
     struct ScrolledCardApp;
     impl Application for ScrolledCardApp {

@@ -73,6 +73,8 @@ pub struct RichTextLineDesc {
     pub word_wrap: bool,
     /// 自动换行时的显式最大宽度（逻辑像素；`None` 表示在 `word_wrap == true` 时取 `rect.width()`）。
     pub max_width: Option<f32>,
+    /// 是否允许文本选择与 I-beam 光标交互（默认 `false`，纯展示不发射命中区、不拦截父级 hover）。
+    pub selectable: bool,
 }
 
 impl RichTextLineDesc {
@@ -92,6 +94,7 @@ impl RichTextLineDesc {
             z: 500,
             word_wrap: false,
             max_width: None,
+            selectable: false,
         }
     }
 
@@ -159,6 +162,13 @@ impl RichTextLineDesc {
     #[must_use]
     pub const fn with_max_width(mut self, max_width: Option<f32>) -> Self {
         self.max_width = max_width;
+        self
+    }
+
+    /// 显式开启或关闭文本选区交互（仅当为 `true` 时发射 `CONTROL_LAYER` + `CursorKind::Text` 命中区）。
+    #[must_use]
+    pub const fn with_selectable(mut self, selectable: bool) -> Self {
+        self.selectable = selectable;
         self
     }
 
@@ -292,14 +302,16 @@ pub fn emit_rich_text_line(
     let mut a11y = A11yNode::static_text(a11y_label, desc.rect);
     a11y.disabled = control.disabled;
 
+    let hit = desc.selectable.then(|| {
+        HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
+            .with_shape(Shape::Rect)
+            .with_cursor(CursorKind::Text)
+    });
+
     WidgetOutput {
         primitives,
         payloads,
-        hit: Some(
-            HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
-                .with_shape(Shape::Rect)
-                .with_cursor(CursorKind::Text),
-        ),
+        hit,
         a11y: Some(a11y),
         focusable: false,
         ..Default::default()
@@ -446,5 +458,40 @@ mod tests {
             unbound_gpu::data::pack_rgba8(rgba_fg)
         );
         assert_ne!(out.primitives[1].prim_type_and_flags & direct_flag, 0);
+    }
+
+    #[test]
+    fn emit_rich_text_line_default_is_non_interactive_without_hit_region() {
+        let desc = RichTextLineDesc::new(
+            Rect::new(0.0, 0.0, 180.0, 20.0),
+            "85% used",
+            sample_spans(),
+        );
+        assert!(!desc.selectable);
+        let out = emit_rich_text_line(42, &desc, &[], &[], ControlState::default());
+        assert!(
+            out.hit.is_none(),
+            "default RichTextLineDesc must not emit a blocking HitRegion or I-beam cursor"
+        );
+    }
+
+    #[test]
+    fn emit_rich_text_line_with_selectable_emits_text_cursor_hit_region() {
+        let rect = Rect::new(4.0, 8.0, 240.0, 20.0);
+        let desc = RichTextLineDesc::new(rect, "let name = 42;", sample_spans())
+            .with_selectable(true);
+        assert!(desc.selectable);
+        let out = emit_rich_text_line(43, &desc, &[], &[], ControlState::default());
+        let hit = out
+            .hit
+            .expect("selectable RichTextLineDesc must emit a HitRegion");
+        assert_eq!(hit.node, 43);
+        assert_eq!(hit.layer, CONTROL_LAYER);
+        assert_eq!(hit.bounds, rect);
+        assert_eq!(hit.cursor, Some(CursorKind::Text));
+
+        let toggled_off = desc.with_selectable(false);
+        let out_off = emit_rich_text_line(43, &toggled_off, &[], &[], ControlState::default());
+        assert!(out_off.hit.is_none());
     }
 }
