@@ -2233,6 +2233,24 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
+    /// 一次性接管 [`crate::startup_warmup::WindowedStartupWarmup`] 中的预热句柄与窗口策略结果，
+    /// 同步回写 `primary_config` 的 `win32_no_redirection_bitmap` 与延迟显窗可见态，
+    /// 确保原生建窗配置与协调器主窗 GPU 交换链策略严格一致。
+    pub(crate) fn apply_startup_warmup(
+        &mut self,
+        warmup: crate::startup_warmup::WindowedStartupWarmup,
+    ) {
+        self.primary_config.win32_no_redirection_bitmap = warmup.win32_dcomp_window_enabled;
+        if warmup.deferred_show {
+            self.primary_config.visible = false;
+        }
+        self.primary_deferred_show = warmup.deferred_show;
+        self.startup_trace = warmup.startup_trace;
+        self.preloaded_gpu = warmup.preloaded_gpu;
+        self.preloaded_gpu_ready = warmup.preloaded_gpu_ready;
+        self.preloaded_font_db = warmup.preloaded_font_db;
+    }
+
     /// 绑定每个原生窗口创建完成后的回调钩子（例如挂载系统托盘）。
     #[must_use]
     pub fn with_on_window_created(
@@ -11303,6 +11321,27 @@ where
         return run_multi_window_headless(config, factory, launch, startup_trace);
     }
 
+    let (primary_config, coordinator) =
+        prepare_multi_window_coordinator(config, factory, launch, startup_trace);
+    PlatformWindow::new(&primary_config)?.run(coordinator)
+}
+
+/// 组装多窗口运行器启动期的主窗 [`WindowConfig`] 与 [`MultiWindowCoordinator`]（单一事实源）。
+///
+/// 严格保证 `prepare_startup_warmup_with_trace` 在构造 `MultiWindowCoordinator` 之前收敛，
+/// 并通过 [`MultiWindowCoordinator::apply_startup_warmup`] 同步回写 `primary_config` 的
+/// `win32_no_redirection_bitmap` 与延迟显窗可见态，杜绝 `PlatformWindow::new(&primary_config)`
+/// 与协调器内部 `primary_config` 失步导致 Windows `WS_EX_NOREDIRECTIONBITMAP` 空白窗口。
+fn prepare_multi_window_coordinator<A, F>(
+    config: MultiWindowConfig<A>,
+    factory: F,
+    launch: crate::launch::LaunchOptions,
+    startup_trace: crate::startup_trace::StartupTrace,
+) -> (WindowConfig, MultiWindowCoordinator<A>)
+where
+    A: Application + 'static,
+    F: MultiWindowFactory<A> + 'static,
+{
     let host_capabilities = config.host_capabilities;
     let resolved_icon = config.app_icon.or_else(|| {
         host_capabilities
@@ -11314,6 +11353,21 @@ where
         let initial_dark = unbound_platform::system_prefers_dark_mode().unwrap_or(false);
         primary_config = icon.apply_to_window_config_for_theme(primary_config, initial_dark);
     }
+    let (warmup, remaining_trace) = if host_capabilities.desktop_startup_warmup {
+        // 启动期并发重叠：先收敛字体库冷启、Windows GPU 预热、DComp 策略与零白屏延迟显窗，
+        // 再用收敛后的 `primary_config` 构造协调器，确保原生建窗配置与 GPU 交换链策略严格一致。
+        (
+            Some(crate::startup_warmup::prepare_startup_warmup_with_trace(
+                startup_trace,
+                &mut primary_config,
+                "Unbound Multi-Window App",
+                config.pipeline_cache_path.clone(),
+            )),
+            None,
+        )
+    } else {
+        (None, Some(startup_trace))
+    };
     let mut coordinator =
         MultiWindowCoordinator::new_with_host(primary_config.clone(), host_capabilities, factory);
     coordinator.on_window_created = config.on_window_created;
@@ -11324,20 +11378,9 @@ where
     coordinator.primary_splash = config.splash;
     coordinator.primary_startup_handle = config.startup_handle;
     coordinator.pipeline_cache_path = config.pipeline_cache_path;
-    if host_capabilities.desktop_startup_warmup {
-        // 启动期并发重叠：统一收口字体库冷启、Windows GPU 预热、DComp 策略与零白屏延迟显窗。
-        let warmup = crate::startup_warmup::prepare_startup_warmup_with_trace(
-            startup_trace,
-            &mut primary_config,
-            "Unbound Multi-Window App",
-            coordinator.pipeline_cache_path.clone(),
-        );
-        coordinator.primary_deferred_show = warmup.deferred_show;
-        coordinator.startup_trace = warmup.startup_trace;
-        coordinator.preloaded_gpu = warmup.preloaded_gpu;
-        coordinator.preloaded_gpu_ready = warmup.preloaded_gpu_ready;
-        coordinator.preloaded_font_db = warmup.preloaded_font_db;
-    } else {
+    if let Some(warmup) = warmup {
+        coordinator.apply_startup_warmup(warmup);
+    } else if let Some(startup_trace) = remaining_trace {
         coordinator.startup_trace = startup_trace;
     }
     #[cfg(feature = "control-plane")]
@@ -11349,7 +11392,9 @@ where
         coordinator.control_custom_commands = config.custom_commands;
         coordinator.control_gateway_extension = config.gateway_extension;
     }
-    PlatformWindow::new(&primary_config)?.run(coordinator)
+    #[cfg(not(feature = "control-plane"))]
+    let _ = launch;
+    (primary_config, coordinator)
 }
 
 /// 当运行器检测到无头启动模式时，自动分流至对应无头宿主（ADR-0082）。
@@ -16519,5 +16564,114 @@ mod tests {
                 .loading_feedback_policy(),
             expected
         );
+    }
+
+    #[test]
+    fn multi_window_apply_startup_warmup_syncs_dcomp_and_deferred_show_into_primary_config() {
+        struct WarmupSyncApp;
+        impl crate::Application for WarmupSyncApp {
+            type State = ();
+            fn init(&mut self, _: &mut crate::AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: crate::AppEvent,
+                _: &mut crate::AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, _: &mut ViewBuilder<'_>) {}
+        }
+
+        let initial_cfg = WindowConfig {
+            visible: true,
+            win32_no_redirection_bitmap: false,
+            ..Default::default()
+        };
+        let mut coord = MultiWindowCoordinator::new_with_host(
+            initial_cfg,
+            crate::host_capabilities::HostCapabilities::desktop_app(),
+            |_: WindowId, _: &WindowConfig| WarmupSyncApp,
+        );
+        let warmup = crate::startup_warmup::WindowedStartupWarmup {
+            startup_trace: crate::startup_trace::StartupTrace::disabled(),
+            preloaded_font_db: None,
+            preloaded_gpu: None,
+            preloaded_gpu_ready: None,
+            deferred_show: true,
+            win32_dcomp_window_enabled: true,
+        };
+        coord.apply_startup_warmup(warmup);
+
+        assert!(coord.primary_deferred_show);
+        assert!(!coord.primary_config.visible);
+        assert!(coord.primary_config.win32_no_redirection_bitmap);
+        assert!(
+            crate::win32_dcomp_bridge::should_enable_win32_no_redirection_bitmap(
+                &coord.primary_config,
+                coord.primary_config.win32_no_redirection_bitmap,
+            ),
+            "coordinator primary_config must retain Win32DComp flag so attach_window_gpu binds DirectComposition"
+        );
+    }
+
+    #[test]
+    fn prepare_multi_window_coordinator_keeps_platform_and_coordinator_primary_config_in_sync() {
+        struct PrepareSyncApp;
+        impl crate::Application for PrepareSyncApp {
+            type State = ();
+            fn init(&mut self, _: &mut crate::AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: crate::AppEvent,
+                _: &mut crate::AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, _: &mut ViewBuilder<'_>) {}
+        }
+
+        let desktop_cfg = MultiWindowConfig::with_host(
+            crate::host_capabilities::HostProfile::DesktopApp,
+            WindowConfig {
+                visible: true,
+                ..Default::default()
+            },
+        );
+        let (platform_cfg, coord) = prepare_multi_window_coordinator(
+            desktop_cfg,
+            |_: WindowId, _: &WindowConfig| PrepareSyncApp,
+            crate::launch::LaunchOptions::default(),
+            crate::startup_trace::StartupTrace::disabled(),
+        );
+        assert!(!platform_cfg.visible);
+        assert_eq!(coord.primary_config.visible, platform_cfg.visible);
+        assert_eq!(
+            coord.primary_config.win32_no_redirection_bitmap,
+            platform_cfg.win32_no_redirection_bitmap
+        );
+        assert!(coord.primary_deferred_show);
+
+        let bare_cfg = MultiWindowConfig::with_host(
+            crate::host_capabilities::HostProfile::BareSurface,
+            WindowConfig {
+                visible: true,
+                ..Default::default()
+            },
+        );
+        let (bare_platform_cfg, bare_coord) = prepare_multi_window_coordinator(
+            bare_cfg,
+            |_: WindowId, _: &WindowConfig| PrepareSyncApp,
+            crate::launch::LaunchOptions::default(),
+            crate::startup_trace::StartupTrace::disabled(),
+        );
+        assert!(bare_platform_cfg.visible);
+        assert_eq!(bare_coord.primary_config.visible, bare_platform_cfg.visible);
+        assert_eq!(
+            bare_coord.primary_config.win32_no_redirection_bitmap,
+            bare_platform_cfg.win32_no_redirection_bitmap
+        );
+        assert!(!bare_coord.primary_deferred_show);
     }
 }
