@@ -143,6 +143,18 @@ impl<A: Application> AppRuntime<A> {
             let mut resolved = desc.clone();
             resolved.rect = rect;
             resolved.z = resolve_text_z(entry.z_base, entry.depth_z);
+            // 若当前节点或其任意祖先带有 `NodeFlags::POINTER_THROUGH`，强制抑制文本选区命中区，
+            // 确保即便显式设置 `selectable: true` 也不会阻断下层交互与父级 hover。
+            if resolved.selectable {
+                let mut cur = entry.node;
+                while let Some(node_data) = self.world.get(cur) {
+                    if node_data.desc.has(unbound_abi::NodeFlags::POINTER_THROUGH) {
+                        resolved.selectable = false;
+                        break;
+                    }
+                    cur = node_data.parent;
+                }
+            }
             let font_scale = self.ctx.font_scale();
             if (font_scale - 1.0).abs() > 1e-4 {
                 resolved.base_style = scale_text_style(&resolved.base_style, font_scale);

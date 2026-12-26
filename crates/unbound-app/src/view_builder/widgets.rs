@@ -8672,13 +8672,42 @@ impl<'a> ViewBuilder<'a> {
         self.text_elided(key, text, style, color)
     }
 
+    /// 检查当前父链上下文是否带有 [`NodeFlags::POINTER_THROUGH`] 或处于纯展示 Tooltip 浮层内。
+    fn has_ancestor_pointer_through(&self) -> bool {
+        if self.in_tooltip_overlay {
+            return true;
+        }
+        let mut cur = self.parent;
+        while let Some(node_data) = self.world.get(cur) {
+            if node_data.desc.has(NodeFlags::POINTER_THROUGH) {
+                return true;
+            }
+            cur = node_data.parent;
+        }
+        false
+    }
+
     /// Place a rich text widget rendering colored [`unbound_text::TextSpan`] runs.
+    ///
+    /// 默认为非交互纯展示（不发射命中区、不改光标、不抢父级 hover）；仅当显式
+    /// `.with_selectable(true)` 且节点与祖先上下文均未声明 [`NodeFlags::POINTER_THROUGH`] 时
+    /// 才发射 `CursorKind::Text` 命中区。
     ///
     /// 当 `desc.word_wrap == true` 时自动设置 `width: 100%`、`min_width: 0px`、`flex_shrink: 1.0`
     /// 与 [`NodeFlags::WRAP`]，使布局器在求解期按父容器可用宽度动态折行测量真实高度。
     #[track_caller]
-    pub fn rich_text_line(&mut self, key: u64, desc: unbound_widgets::RichTextLineDesc) -> NodeId {
+    pub fn rich_text_line(
+        &mut self,
+        key: u64,
+        mut desc: unbound_widgets::RichTextLineDesc,
+    ) -> NodeId {
         let mut node_desc = RawNodeDesc::container().key(key);
+        if self.has_ancestor_pointer_through() {
+            desc.selectable = false;
+            node_desc = node_desc.flags(NodeFlags::POINTER_THROUGH);
+        } else if !desc.selectable {
+            node_desc = node_desc.flags(NodeFlags::POINTER_THROUGH);
+        }
         if desc.word_wrap {
             node_desc = node_desc.width(Dim::percent(100.0)).flags(NodeFlags::WRAP);
             node_desc.min_width = Dim::px(0.0);
