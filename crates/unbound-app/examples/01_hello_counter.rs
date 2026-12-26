@@ -4,7 +4,7 @@
 //! - [`Application`] 契约：`init`、`reduce`、`view`。
 //! - 基于 flex 列与行布局的高易用性声明式 [`ViewBuilder`]。
 //! - 响应式按钮、徽章与运行时主题切换。
-//! - 单行窗口启动器 [`unbound_app::run_windowed`]。
+//! - 单行窗口启动器 [`unbound_app::run_windowed_with_host`]。
 
 use unbound_app::prelude::*;
 use unbound_input::PointerButton;
@@ -146,5 +146,5 @@ fn main() -> Result<(), PlatformError> {
         height: 600,
         ..Default::default()
     };
-    run_windowed(CounterApp, config)
+    run_windowed_with_host(HostProfile::DesktopApp, CounterApp, config)
 }

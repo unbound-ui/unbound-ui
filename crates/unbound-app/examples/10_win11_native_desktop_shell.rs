@@ -124,5 +124,5 @@ fn main() -> Result<(), PlatformError> {
         backdrop: Some(WindowBackdropMaterial::Mica),
         ..Default::default()
     };
-    run_windowed(Win11ShellApp, config)
+    run_windowed_with_host(HostProfile::DesktopApp, Win11ShellApp, config)
 }

@@ -36,9 +36,9 @@ use unbound_app::appearance::{
 use raw_window_handle::HasDisplayHandle;
 use unbound_app::ThemeTransitionDriver;
 use unbound_app::{
-    AppKey, AppRuntime, CloseAction, DirtyFlags, Locale, Modifiers as AppModifiers,
+    AppKey, AppRuntime, CloseAction, DirtyFlags, HostProfile, Locale, Modifiers as AppModifiers,
     MultiWindowConfig, WindowCommand as RuntimeWindowCommand, WindowResidencyState,
-    decide_window_close, run_multi_window_with_config, should_exit_windowless,
+    decide_window_close, run_multi_window_with_host_config, should_exit_windowless,
 };
 use unbound_gpu::atlas::{AtlasKind, AtlasSet, AtlasUpload};
 use unbound_gpu::data::PassLayer;
@@ -1950,7 +1950,7 @@ fn run_gallery(options: GalleryOptions) {
         };
         let primary_config = kind.default_window_config(Locale::EnUs);
         let mut initialized_windows = FxHashSet::default();
-        let mw_config = MultiWindowConfig::new(primary_config)
+        let mw_config = MultiWindowConfig::with_host(HostProfile::DesktopApp, primary_config)
             .with_control_plane_config(
                 unbound_app::control_plane::ControlPlaneConfig::default().with_app_name("showcase"),
             )
@@ -1965,7 +1965,7 @@ fn run_gallery(options: GalleryOptions) {
             );
         let mut primary_created = false;
         let factory_hub = Arc::clone(&hub);
-        if let Err(error) = run_multi_window_with_config(
+        if let Err(error) = run_multi_window_with_host_config(
             mw_config,
             move |_id: unbound_platform::WindowId, _cfg: &WindowConfig| {
                 let req = if !primary_created {
@@ -2103,7 +2103,7 @@ fn run_gallery(options: GalleryOptions) {
             other => Err(format!("unknown showcase extension `{other}`")),
         });
     let preview_snapshot_pool = unbound_app::SnapshotCachePool::with_defaults();
-    let mw_config = MultiWindowConfig::new(primary_config)
+    let mw_config = MultiWindowConfig::with_host(HostProfile::DesktopApp, primary_config)
         .with_control_plane_config(
             unbound_app::control_plane::ControlPlaneConfig::default().with_app_name("showcase"),
         )
@@ -2125,7 +2125,7 @@ fn run_gallery(options: GalleryOptions) {
 
     let mut primary_created = false;
     let factory_hub = Arc::clone(&hub);
-    if let Err(error) = run_multi_window_with_config(
+    if let Err(error) = run_multi_window_with_host_config(
         mw_config,
         move |_id: unbound_platform::WindowId, _cfg: &WindowConfig| {
             if !primary_created {

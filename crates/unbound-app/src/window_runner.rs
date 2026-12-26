@@ -6054,95 +6054,11 @@ pub fn run_windowed_with_options_and_launch<A: Application + 'static>(
     PlatformWindow::new(&config)?.run(runner)
 }
 
-pub fn run_windowed<A: Application + 'static>(
-    app: A,
-    config: WindowConfig,
-) -> Result<(), PlatformError> {
-    run_windowed_with_host(
-        crate::host_capabilities::HostProfile::DesktopApp,
-        app,
-        config,
-    )
-}
-
-/// 带原生窗口句柄（`HWND`）就绪回调的单行窗口化应用入口函数（无头模式下自动跳过 `on_hwnd` 并分流）。
-pub fn run_windowed_with_hwnd<A: Application + 'static>(
-    app: A,
-    config: WindowConfig,
-    on_hwnd: impl FnMut(isize) + Send + 'static,
-) -> Result<(), PlatformError> {
-    run_windowed_with_options(
-        WindowedRunOptions::new(
-            crate::host_capabilities::HostProfile::DesktopApp,
-            config,
-            app,
-        )
-        .with_hwnd_callback(on_hwnd),
-    )
-}
-
-/// 带宿主帧回调的窗口化应用入口函数（无头模式下复用 `on_frame` 并自动分流）。
-///
-/// 帧回调拿到运行时的可变引用，因此宿主可以在 UI 线程上做任何事——
-/// 最典型的用法是排空 Agent 的跨线程请求。
-pub fn run_windowed_with_frame_callback<A: Application + 'static>(
-    app: A,
-    config: WindowConfig,
-    on_frame: impl FnMut(&mut AppRuntime<A>) + Send + 'static,
-) -> Result<(), PlatformError> {
-    run_windowed_with_options(
-        WindowedRunOptions::new(
-            crate::host_capabilities::HostProfile::DesktopApp,
-            config,
-            app,
-        )
-        .with_frame_callback(on_frame),
-    )
-}
-
-/// 同时带窗口句柄回调与宿主帧回调的窗口化应用入口函数（无头模式下静默跳过 `on_hwnd` 并复用 `on_frame`）。
-///
-/// 两个钩子各司其职：句柄回调在窗口创建后触发一次，帧回调每帧触发。
-pub fn run_windowed_with_hooks<A: Application + 'static>(
-    app: A,
-    config: WindowConfig,
-    on_hwnd: impl FnMut(isize) + Send + 'static,
-    on_frame: impl FnMut(&mut AppRuntime<A>) + Send + 'static,
-) -> Result<(), PlatformError> {
-    run_windowed_with_options(
-        WindowedRunOptions::new(
-            crate::host_capabilities::HostProfile::DesktopApp,
-            config,
-            app,
-        )
-        .with_hwnd_callback(on_hwnd)
-        .with_frame_callback(on_frame),
-    )
-}
-
 type WindowedHeadlessFrameCallback<A> = Box<dyn FnMut(&mut AppRuntime<A>)>;
 
 /// 单窗口宿主携带受管离屏快照宿主的每帧渲染前上下文回调类型（ADR-0117）。
 pub type SingleWindowBeforeRenderContextHook<A> =
     Box<dyn FnMut(&mut crate::BeforeRenderContext<'_, A>) -> crate::DirtyFlags + Send + 'static>;
-
-/// 带受管帧前渲染上下文回调的单窗口化应用入口函数（ADR-0117）。
-pub fn run_windowed_with_before_render_context<A: Application + 'static>(
-    app: A,
-    config: WindowConfig,
-    on_before_render_context: impl FnMut(&mut crate::BeforeRenderContext<'_, A>) -> crate::DirtyFlags
-    + Send
-    + 'static,
-) -> Result<(), PlatformError> {
-    run_windowed_with_options(
-        WindowedRunOptions::new(
-            crate::host_capabilities::HostProfile::DesktopApp,
-            config,
-            app,
-        )
-        .with_before_render_context(on_before_render_context),
-    )
-}
 
 /// 单窗运行器无头模式分流实现（ADR-0082）。
 fn run_windowed_headless<A: Application + 'static>(

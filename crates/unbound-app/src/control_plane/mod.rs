@@ -913,7 +913,7 @@ pub type HeadlessFrameCallback<A> = Box<dyn FnMut(&mut AppRuntime<A>)>;
 pub struct HeadlessSingleWindowHooks<A: Application> {
     /// 单窗绑定的宿主能力集（默认 `HostCapabilities::desktop_app()`）。
     pub host_capabilities: crate::host_capabilities::HostCapabilities,
-    /// 每帧步进前执行的宿主回调（与 `run_windowed_with_hooks` 的 `on_frame` 同构）。
+    /// 每帧步进前执行的宿主回调（与 `WindowedRunOptions::with_frame_callback` 同构）。
     pub on_frame: Option<HeadlessFrameCallback<A>>,
     /// UI 线程 `app.*` 控制面扩展处理器。
     pub extension: Option<ExtensionCallback<A>>,

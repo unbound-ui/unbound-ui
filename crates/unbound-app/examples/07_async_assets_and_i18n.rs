@@ -171,5 +171,5 @@ fn main() -> Result<(), PlatformError> {
         height: 600,
         ..Default::default()
     };
-    run_windowed(AsyncI18nApp, config)
+    run_windowed_with_host(HostProfile::DesktopApp, AsyncI18nApp, config)
 }

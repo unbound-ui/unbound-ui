@@ -409,7 +409,8 @@ pub use multi_window::{
     BeforeGpuRecoveryHook, BeforeRenderContextHook, BeforeRenderHook, DragProxyCompositePayload,
     GhostPurpose, MultiWindowConfig, MultiWindowCoordinator, MultiWindowFactory,
     PendingShieldLiveSync, WindowAcquireStrategy, WindowContext, WindowCreatedHook, WindowGeometry,
-    WindowLaunchToken, run_multi_window, run_multi_window_with_config,
+    WindowLaunchToken, run_multi_window_with_config, run_multi_window_with_host,
+    run_multi_window_with_host_config,
 };
 pub use overlay_manager::OverlayManager;
 pub use panel_stack::{
@@ -707,7 +708,10 @@ pub use unbound_platform::{
 pub use unbound_workspace::{
     LiveDockIndicator, LiveTabDragAction, LiveTabDragPhase, LiveTabDragStartParams, LiveWindowEntry,
 };
-pub use window_runner::ViewportPassFactory;
+pub use window_runner::{
+    ViewportPassFactory, WindowedRunOptions, run_windowed_with_host, run_windowed_with_options,
+    run_windowed_with_options_and_launch,
+};
 pub use workspace_delegate::{
     DelegateCloneProvider, TabAddMenuContext, WorkspaceContentRenderContext, WorkspaceDelegate,
     WorkspaceMenuAction, WorkspaceTabMeta,

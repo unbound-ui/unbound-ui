@@ -17,6 +17,7 @@ pub use crate::date_time::{
     platform_system_date_time_format, probe_system_date_time_format, set_global_date_time_format,
     system_date_time_format_from_platform, weekday_long_name, weekday_short_name,
 };
+pub use crate::host_capabilities::{HostCapabilities, HostProfile};
 pub use crate::icon::AppIcon;
 pub use crate::idle_auto_hide::{
     DEFAULT_IDLE_AUTO_HIDE_DELAY_MS, DEFAULT_IDLE_FADE_IN_MS, DEFAULT_IDLE_FADE_OUT_MS,
@@ -31,8 +32,7 @@ pub use crate::layout_transition::LayoutTransitionConfig;
 pub use crate::multi_window::{
     BeforeGpuRecoveryHook, BeforeRenderContextHook, BeforeRenderHook, MultiWindowConfig,
     MultiWindowCoordinator, MultiWindowFactory, WindowContext, WindowCreatedHook, WindowGeometry,
-    run_multi_window, run_multi_window_with_config, run_multi_window_with_host,
-    run_multi_window_with_host_config,
+    run_multi_window_with_config, run_multi_window_with_host, run_multi_window_with_host_config,
 };
 pub use crate::multi_window_workspace_host::MultiWindowWorkspaceHost;
 pub use crate::panel_stack::{
@@ -87,8 +87,8 @@ pub use crate::tray::{
     compute_tray_menu_popup_rect,
 };
 pub use crate::window_runner::{
-    ViewportPassFactory, WindowedRunOptions, WindowedRunner, run_windowed, run_windowed_with_host,
-    run_windowed_with_hwnd, run_windowed_with_options,
+    ViewportPassFactory, WindowedRunOptions, WindowedRunner, run_windowed_with_host,
+    run_windowed_with_options, run_windowed_with_options_and_launch,
 };
 pub use crate::workspace_delegate::{
     DelegateCloneProvider, DelegateCloseHook, DragHudCustomizeContext,

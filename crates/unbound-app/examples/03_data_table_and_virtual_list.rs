@@ -162,5 +162,5 @@ fn main() -> Result<(), PlatformError> {
         height: 700,
         ..Default::default()
     };
-    run_windowed(DataTableApp, config)
+    run_windowed_with_host(HostProfile::DesktopApp, DataTableApp, config)
 }

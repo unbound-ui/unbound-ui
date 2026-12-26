@@ -308,7 +308,7 @@ impl MicaBackdrop {
 
     /// 是否还需要后续帧才能完成云母呈现。
     ///
-    /// 自绘宿主（不走 `run_windowed`）没有事件驱动时，应在每帧末尾据此
+    /// 自绘宿主（不走 `run_windowed_with_host`）没有事件驱动时，应在每帧末尾据此
     /// 继续请求重绘并 `invalidate()`，否则纹理可能停在「已生成但从未提交」。
     #[must_use]
     pub fn needs_frame(&self) -> bool {

@@ -2504,3 +2504,28 @@ Win32 `CreateWindowExW` 扩展窗口样式位，指示操作系统不为该窗�
 
 `unbound-surfaces::command_palette::CommandPaletteHost` 提供的载体无关命令面板浮层控制器（详见 `ADR-0171`），封装 `CommandPaletteState`、`CommandRegistry` / `KeymapOverrides` 实时同步、`recency` 权重追踪与打开前焦点快照归还，遵守 IME 组合态保护与统一 `Overlay` / `Esc` 退栈契约（`ADR-0165` / `ADR-0166`）。
 
+## `HostCapabilities`（宿主能力集）
+
+`unbound-app::host_capabilities::HostCapabilities` 定义的跨子系统唯一宿主能力事实源（详见 `ADR-0172`），显式控制 DevTools、性能浮层、普通文本右键复制兜底、缩放 OSD、桌面外壳命令组、外部拖拽 HUD、跨窗停靠、平台文件拖放、平台无障碍、默认窗口图标、桌面启动预热、无头自动分流与控制面策略；刻意不实现 `Default`，支持按字段覆写并按单窗口粒度绑定。
+
+## `HostProfile`（宿主形态预设）
+
+`unbound-app::host_capabilities::HostProfile` 定义的两态命名宿主预设枚举（`DesktopApp` 与 `BareSurface`，详见 `ADR-0172`），用于一键生成对应的 `HostCapabilities` 矩阵；不实现 `Default`，并在窗口启动入口强制显式传入以实现编译期防呆。它不承载任何上层游戏或编辑器业务概念。
+
+## `BareSurface`（裸表面宿主）
+
+`HostProfile::BareSurface` 所代表的零桌面壳泄漏宿主形态（详见 `ADR-0172`），面向实时渲染程序、游戏宿主或自定义 3D 视口应用：默认关闭全部桌面壳交互、右键兜底、缩放 OSD、桌面快捷键、外部拖拽 HUD、跨窗停靠与平台拖放/无障碍默认装配，保留 `allow_headless_routing = true` 与 `ControlPlanePolicy::Auto`（Release 常规启动零监听零开销）。
+
+## 审查拦截模式（Inspect Intercept Lock）
+
+DevTools 提供的显式视口输入拦截锁定态（详见 `ADR-0172`）。在 `BareSurface` 下常规态默认关闭（零右键注入、零 `Shift+右键` 钩子）；开启后全量吸收视口指针、滚轮与调试右键事件而不穿透到底层宿主画面，按 `Esc`、关闭开关或关闭 DevTools 立即退出并恢复 100% 透传。
+
+## 局部输入直通域（Local Input Passthrough Scope）
+
+通过 `FocusScope::with_input_passthrough(true)` 或 `ViewBuilder::input_passthrough_scope` 声明的节点/焦点域级直通边界（详见 `ADR-0172`）。它允许 `DesktopApp` 整窗内的嵌入式视口子树在获得焦点或命中时局部套用 `BareSurface` 输入放行规则，而焦点移回周围编辑器面板时自动恢复完整桌面交互，无需在运行期改写整窗 `HostCapabilities`。
+
+## `CrashPreset::BareSurface`（裸表面崩溃治理档位）
+
+`unbound-app::crash::CrashPreset::BareSurface` 定义的实时渲染/裸表面宿主崩溃处理档位（详见 `ADR-0172`）：默认关闭阻塞式原生崩溃弹窗、剪贴板自动覆盖、全内存转储与主线程看门狗，同时保留平台原生硬件崩溃守卫与无锁帧飞行记录仪。
+
+
