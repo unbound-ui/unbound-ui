@@ -539,6 +539,7 @@ impl<A: Application> AppRuntime<A> {
                     .header_main_keys
                     .get(&node)
                     .or_else(|| ps.header_row_keys.get(&node))
+                    .or_else(|| ps.hidden_header_body_keys.get(&node))
                     .cloned()
             {
                 let menu_ctx = ps

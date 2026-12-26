@@ -8,10 +8,10 @@ use unbound_math::{Rect, Vec2};
 use unbound_widgets::reorder::DropPlacement;
 use unbound_widgets::{
     ChevronPlacement, ChevronVisibility, ContextMenuService, DragHandleVisibility,
-    HeaderTrailingVisibility, MenuItem, PANEL_STACK_DEFAULT_FLEX_WEIGHT, PanelSizing,
-    PanelStackDensity, PanelStackItem, PanelStackLabels, PanelStackMenuContext, PanelStackState,
-    PanelStackVariant, REORDER_GHOST_BAR_HEIGHT, REORDER_INSERTION_LINE_HEIGHT, ScrollPersistence,
-    stable_reorder_item_id,
+    HeaderTrailingVisibility, MenuItem, PANEL_STACK_DEFAULT_FLEX_WEIGHT, PanelHeaderTitleStyle,
+    PanelSizing, PanelStackDensity, PanelStackItem, PanelStackLabels, PanelStackMenuContext,
+    PanelStackState, PanelStackVariant, REORDER_GHOST_BAR_HEIGHT, REORDER_INSERTION_LINE_HEIGHT,
+    ScrollPersistence, stable_reorder_item_id,
 };
 
 use crate::persistence::PersistedPanelStackState;
@@ -181,6 +181,7 @@ pub struct PanelStackConfig {
     pub scope: UiStateScope,
     pub scroll_persistence: ScrollPersistence,
     pub variant: PanelStackVariant,
+    pub title_style: PanelHeaderTitleStyle,
     pub show_dividers: bool,
     pub density: PanelStackDensity,
     pub drag_handle_visibility: DragHandleVisibility,
@@ -200,6 +201,7 @@ impl fmt::Debug for PanelStackConfig {
             .field("scope", &self.scope)
             .field("scroll_persistence", &self.scroll_persistence)
             .field("variant", &self.variant)
+            .field("title_style", &self.title_style)
             .field("show_dividers", &self.show_dividers)
             .field("density", &self.density)
             .field("drag_handle_visibility", &self.drag_handle_visibility)
@@ -231,6 +233,7 @@ impl PanelStackConfig {
             scope,
             scroll_persistence,
             variant: PanelStackVariant::Sidebar,
+            title_style: PanelHeaderTitleStyle::Prominent,
             show_dividers: true,
             density: PanelStackDensity::Balanced,
             drag_handle_visibility: DragHandleVisibility::OnHover,
@@ -248,6 +251,12 @@ impl PanelStackConfig {
     #[must_use]
     pub const fn with_variant(mut self, variant: PanelStackVariant) -> Self {
         self.variant = variant;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_title_style(mut self, style: PanelHeaderTitleStyle) -> Self {
+        self.title_style = style;
         self
     }
 
@@ -358,6 +367,7 @@ pub struct PanelLayoutInput {
     pub progress: f32,
     pub should_build_body: bool,
     pub measured_body_height: Option<f32>,
+    pub hide_header: bool,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -401,8 +411,9 @@ pub fn compute_panel_stack_layout(
     };
     let safe_header = header_height.max(0.0);
     let safe_gap = gap.max(0.0);
+    let visible_header_count = panels.iter().filter(|p| !p.hide_header).count();
     let total_headers_and_gaps =
-        safe_header * (count as f32) + safe_gap * (count.saturating_sub(1) as f32);
+        safe_header * (visible_header_count as f32) + safe_gap * (count.saturating_sub(1) as f32);
 
     let mut fixed_body_sum = 0.0_f32;
     let mut flex_indices: Vec<(usize, f32, f32, f32)> = Vec::new();
@@ -470,7 +481,14 @@ pub fn compute_panel_stack_layout(
                 flex_resolved[idx] = Some(((min_h * p).max(0.0), min_h.max(0.0)));
             }
         } else {
-            let mut remaining = (safe_viewport - total_headers_and_gaps - fixed_body_sum).max(0.0);
+            let flex_fill_factor = flex_indices
+                .iter()
+                .map(|&(_, _, _, p)| p)
+                .sum::<f32>()
+                .clamp(0.0, 1.0);
+            let mut remaining = ((safe_viewport - total_headers_and_gaps - fixed_body_sum)
+                .max(0.0))
+                * flex_fill_factor;
             let mut unresolved: Vec<(usize, f32, f32, f32)> = flex_indices.clone();
 
             loop {
@@ -627,6 +645,7 @@ pub struct PanelStackRuntimeState {
     pub last_measured_body_heights: FxHashMap<String, f32>,
     pub header_main_keys: FxHashMap<u64, String>,
     pub header_row_keys: FxHashMap<u64, String>,
+    pub hidden_header_body_keys: FxHashMap<u64, String>,
     pub ordered_item_keys: Vec<(String, u64)>,
     pub pending_resize_ops: Arc<Mutex<Vec<PanelStackResizeOp>>>,
     pub active_resize_drag: Option<PanelStackResizeDrag>,
@@ -657,6 +676,7 @@ impl Default for PanelStackRuntimeState {
             last_measured_body_heights: FxHashMap::default(),
             header_main_keys: FxHashMap::default(),
             header_row_keys: FxHashMap::default(),
+            hidden_header_body_keys: FxHashMap::default(),
             ordered_item_keys: Vec::new(),
             pending_resize_ops: Arc::new(Mutex::new(Vec::new())),
             active_resize_drag: None,
@@ -815,6 +835,7 @@ mod tests {
                 progress: 1.0,
                 should_build_body: true,
                 measured_body_height: Some(100.0),
+                hide_header: false,
             },
             PanelLayoutInput {
                 id: "outline".to_owned(),
@@ -822,6 +843,7 @@ mod tests {
                 progress: 1.0,
                 should_build_body: true,
                 measured_body_height: None,
+                hide_header: false,
             },
             PanelLayoutInput {
                 id: "inspector".to_owned(),
@@ -829,6 +851,7 @@ mod tests {
                 progress: 1.0,
                 should_build_body: true,
                 measured_body_height: None,
+                hide_header: false,
             },
         ];
         let plan = compute_panel_stack_layout(600.0, 32.0, 0.0, &panels);
@@ -865,6 +888,7 @@ mod tests {
                 progress: 1.0,
                 should_build_body: true,
                 measured_body_height: Some(100.0),
+                hide_header: false,
             },
             PanelLayoutInput {
                 id: "outline".to_owned(),
@@ -872,6 +896,7 @@ mod tests {
                 progress: 1.0,
                 should_build_body: true,
                 measured_body_height: None,
+                hide_header: false,
             },
             PanelLayoutInput {
                 id: "layers".to_owned(),
@@ -879,6 +904,7 @@ mod tests {
                 progress: 1.0,
                 should_build_body: true,
                 measured_body_height: None,
+                hide_header: false,
             },
         ];
         let plan = compute_panel_stack_layout(300.0, 32.0, 0.0, &panels);
@@ -908,6 +934,7 @@ mod tests {
                 progress: 1.0,
                 should_build_body: true,
                 measured_body_height: None,
+                hide_header: false,
             },
             PanelLayoutInput {
                 id: "layers".to_owned(),
@@ -915,6 +942,7 @@ mod tests {
                 progress: 1.0,
                 should_build_body: true,
                 measured_body_height: None,
+                hide_header: false,
             },
         ];
         let plan = compute_panel_stack_layout(220.0, 32.0, 0.0, &panels);
@@ -944,6 +972,7 @@ mod tests {
                 progress: 0.0,
                 should_build_body: false,
                 measured_body_height: Some(120.0),
+                hide_header: false,
             },
             PanelLayoutInput {
                 id: "animating".to_owned(),
@@ -951,6 +980,7 @@ mod tests {
                 progress: 0.5,
                 should_build_body: true,
                 measured_body_height: Some(120.0),
+                hide_header: false,
             },
         ];
         let plan = compute_panel_stack_layout(500.0, 32.0, 0.0, &panels);
@@ -1031,6 +1061,7 @@ mod tests {
                 progress: 1.0,
                 should_build_body: true,
                 measured_body_height: None,
+                hide_header: false,
             },
             PanelLayoutInput {
                 id: "smart".to_owned(),
@@ -1038,6 +1069,7 @@ mod tests {
                 progress: 0.0,
                 should_build_body: false,
                 measured_body_height: Some(60.0),
+                hide_header: false,
             },
             PanelLayoutInput {
                 id: "fav".to_owned(),
@@ -1045,6 +1077,7 @@ mod tests {
                 progress: 0.0,
                 should_build_body: false,
                 measured_body_height: Some(60.0),
+                hide_header: false,
             },
         ];
 
@@ -1139,5 +1172,125 @@ mod tests {
         assert!(menu.patch_items(token, rebuilt));
         assert!(menu.is_open());
         assert_eq!(menu.session_token(), token);
+    }
+
+    #[test]
+    fn single_flex_panel_open_and_close_animates_proportionally_without_snap() {
+        for progress in [0.15_f32, 0.5_f32, 0.85_f32] {
+            let panels = vec![
+                PanelLayoutInput {
+                    id: "a".to_owned(),
+                    sizing: PanelSizing::flex_weighted(1.0, 48.0),
+                    progress,
+                    should_build_body: true,
+                    measured_body_height: None,
+                    hide_header: false,
+                },
+                PanelLayoutInput {
+                    id: "b".to_owned(),
+                    sizing: PanelSizing::flex_weighted(2.0, 96.0),
+                    progress: 0.0,
+                    should_build_body: false,
+                    measured_body_height: None,
+                    hide_header: false,
+                },
+                PanelLayoutInput {
+                    id: "c".to_owned(),
+                    sizing: PanelSizing::flex_weighted(1.0, 48.0),
+                    progress: 0.0,
+                    should_build_body: false,
+                    measured_body_height: None,
+                    hide_header: false,
+                },
+            ];
+            let plan = compute_panel_stack_layout(500.0, 32.0, 0.0, &panels);
+            assert!(!plan.overflows_viewport);
+            match plan.body_heights[0] {
+                PanelBodySlotHeight::Fixed { slot_height, .. } => {
+                    let expected = 404.0 * progress;
+                    assert!(
+                        (slot_height - expected).abs() < 0.5,
+                        "progress={progress}: expected slot_height≈{expected}, got {slot_height}"
+                    );
+                }
+                other => panic!("expected Fixed height, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn second_flex_panel_opening_keeps_total_viewport_filled_smoothly() {
+        let panels = vec![
+            PanelLayoutInput {
+                id: "a".to_owned(),
+                sizing: PanelSizing::flex_weighted(1.0, 48.0),
+                progress: 1.0,
+                should_build_body: true,
+                measured_body_height: None,
+                hide_header: false,
+            },
+            PanelLayoutInput {
+                id: "b".to_owned(),
+                sizing: PanelSizing::flex_weighted(1.0, 48.0),
+                progress: 0.5,
+                should_build_body: true,
+                measured_body_height: None,
+                hide_header: false,
+            },
+        ];
+        let plan = compute_panel_stack_layout(464.0, 32.0, 0.0, &panels);
+        assert!(!plan.overflows_viewport);
+        match (plan.body_heights[0], plan.body_heights[1]) {
+            (
+                PanelBodySlotHeight::Fixed {
+                    slot_height: ha, ..
+                },
+                PanelBodySlotHeight::Fixed {
+                    slot_height: hb, ..
+                },
+            ) => {
+                assert!((ha + hb - 400.0).abs() < 0.5);
+                assert!((ha / hb - 2.0).abs() < 0.05);
+            }
+            other => panic!("expected Fixed heights, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn hide_header_panel_excludes_header_height_from_budget() {
+        let panels = vec![
+            PanelLayoutInput {
+                id: "volumes".to_owned(),
+                sizing: PanelSizing::flex_weighted(1.0, 48.0),
+                progress: 1.0,
+                should_build_body: true,
+                measured_body_height: None,
+                hide_header: true,
+            },
+            PanelLayoutInput {
+                id: "nav".to_owned(),
+                sizing: PanelSizing::flex_weighted(1.0, 48.0),
+                progress: 1.0,
+                should_build_body: true,
+                measured_body_height: None,
+                hide_header: false,
+            },
+        ];
+        let plan = compute_panel_stack_layout(432.0, 32.0, 0.0, &panels);
+        assert!(!plan.overflows_viewport);
+        match (plan.body_heights[0], plan.body_heights[1]) {
+            (
+                PanelBodySlotHeight::Fixed {
+                    slot_height: h0, ..
+                },
+                PanelBodySlotHeight::Fixed {
+                    slot_height: h1, ..
+                },
+            ) => {
+                assert!((h0 - 200.0).abs() < 0.5);
+                assert!((h1 - 200.0).abs() < 0.5);
+            }
+            other => panic!("expected Fixed heights, got {other:?}"),
+        }
     }
 }

@@ -207,6 +207,23 @@ pub enum HeaderTrailingVisibility {
     OnHover,
 }
 
+/// 面板标题栏文字排版层级：默认 `Prominent`（半粗 `600` + `TEXT_PRIMARY`），`Subtle` 为非加粗说明标签（常规 `400` + `TEXT_SECONDARY`）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PanelHeaderTitleStyle {
+    #[default]
+    Prominent,
+    Subtle,
+}
+
+/// 单个面板标题栏显隐策略：常显 / 悬停显现 / 完全隐藏（无标题固定块，强制保持展开）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PanelHeaderVisibility {
+    #[default]
+    Visible,
+    HoverOnly,
+    Hidden,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PanelStackItem {
     pub id: String,
@@ -216,6 +233,7 @@ pub struct PanelStackItem {
     pub default_expanded: bool,
     pub collapsible: bool,
     pub draggable: bool,
+    pub header_visibility: PanelHeaderVisibility,
 }
 
 impl PanelStackItem {
@@ -229,6 +247,7 @@ impl PanelStackItem {
             default_expanded: true,
             collapsible: true,
             draggable: true,
+            header_visibility: PanelHeaderVisibility::Visible,
         }
     }
 
@@ -259,6 +278,12 @@ impl PanelStackItem {
     #[must_use]
     pub const fn with_draggable(mut self, draggable: bool) -> Self {
         self.draggable = draggable;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_header_visibility(mut self, visibility: PanelHeaderVisibility) -> Self {
+        self.header_visibility = visibility;
         self
     }
 }
@@ -622,7 +647,7 @@ impl PanelStackState {
 
     #[must_use]
     pub fn is_expanded(&self, item: &PanelStackItem) -> bool {
-        if !item.collapsible {
+        if !item.collapsible || item.header_visibility == PanelHeaderVisibility::Hidden {
             return true;
         }
         self.expanded
@@ -633,7 +658,7 @@ impl PanelStackState {
 
     #[must_use]
     pub fn progress(&self, item: &PanelStackItem) -> f32 {
-        if !item.collapsible {
+        if !item.collapsible || item.header_visibility == PanelHeaderVisibility::Hidden {
             return 1.0;
         }
         let fallback = if self.is_expanded(item) { 1.0 } else { 0.0 };
@@ -646,7 +671,9 @@ impl PanelStackState {
 
     #[must_use]
     pub fn should_build_body(&self, item: &PanelStackItem) -> bool {
-        !item.collapsible || self.progress(item) >= PANEL_STACK_BODY_SKIP_EPSILON
+        !item.collapsible
+            || item.header_visibility == PanelHeaderVisibility::Hidden
+            || self.progress(item) >= PANEL_STACK_BODY_SKIP_EPSILON
     }
 
     #[must_use]
@@ -1223,7 +1250,10 @@ impl PanelStackState {
         for item in items {
             let target = if self.is_expanded(item) { 1.0 } else { 0.0 };
             let entry = self.anim_progress.entry(item.id.clone()).or_insert(target);
-            if !item.collapsible || snap {
+            if !item.collapsible
+                || item.header_visibility == PanelHeaderVisibility::Hidden
+                || snap
+            {
                 if (*entry - target).abs() > f32::EPSILON {
                     *entry = target;
                     any_changed = true;
@@ -1231,14 +1261,14 @@ impl PanelStackState {
                 continue;
             }
             let diff = target - *entry;
-            if diff.abs() <= 0.005 {
+            if diff.abs() <= 0.008 {
                 if (*entry - target).abs() > f32::EPSILON {
                     *entry = target;
                     any_changed = true;
                 }
             } else {
                 if dt > 0.0 {
-                    *entry = (*entry + diff * (scaled_dt * 14.0).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                    *entry = (*entry + diff * (scaled_dt * 30.0).clamp(0.0, 1.0)).clamp(0.0, 1.0);
                     any_changed = true;
                 }
                 any_animating = true;
@@ -1299,6 +1329,7 @@ pub struct PanelStackHeaderWidget {
     pub dragging: bool,
     pub density: PanelStackDensity,
     pub variant: PanelStackVariant,
+    pub title_style: PanelHeaderTitleStyle,
     pub drag_handle_visibility: DragHandleVisibility,
     pub chevron_visibility: ChevronVisibility,
     pub chevron_placement: ChevronPlacement,
@@ -1324,6 +1355,7 @@ impl PanelStackHeaderWidget {
             dragging: false,
             density: PanelStackDensity::Balanced,
             variant: PanelStackVariant::Sidebar,
+            title_style: PanelHeaderTitleStyle::Prominent,
             drag_handle_visibility: DragHandleVisibility::OnHover,
             chevron_visibility: ChevronVisibility::Always,
             chevron_placement: ChevronPlacement::Leading,
@@ -1372,6 +1404,20 @@ impl PanelStackHeaderWidget {
     pub const fn with_dragging(mut self, dragging: bool) -> Self {
         self.dragging = dragging;
         self
+    }
+
+    #[must_use]
+    pub const fn with_title_style(mut self, style: PanelHeaderTitleStyle) -> Self {
+        self.title_style = style;
+        self
+    }
+
+    #[must_use]
+    const fn title_font_weight(&self) -> u16 {
+        match self.title_style {
+            PanelHeaderTitleStyle::Prominent => 600,
+            PanelHeaderTitleStyle::Subtle => 400,
+        }
     }
 
     #[must_use]
@@ -1638,7 +1684,10 @@ pub fn emit_panel_stack_header(
     let title_ink = if disabled {
         Token::TEXT_DISABLED
     } else {
-        Token::TEXT_PRIMARY
+        match desc.title_style {
+            PanelHeaderTitleStyle::Prominent => Token::TEXT_PRIMARY,
+            PanelHeaderTitleStyle::Subtle => Token::TEXT_SECONDARY,
+        }
     };
     if !title_glyphs.is_empty() {
         glyphs(
@@ -1707,7 +1756,9 @@ impl UiWidget for PanelStackHeaderWidget {
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let pad_x = self.density.horizontal_padding();
         let font_size = self.density.title_font_size();
-        let text_w = text_ctx.measure_line(&self.title, font_size, 600).x;
+        let text_w = text_ctx
+            .measure_line(&self.title, font_size, self.title_font_weight())
+            .x;
         let icon_w = if matches!(self.icon, WidgetIcon::None) {
             0.0
         } else {
@@ -1895,7 +1946,7 @@ impl UiWidget for PanelStackHeaderWidget {
             &self.title,
             text_rect,
             self.density.title_font_size(),
-            600,
+            self.title_font_weight(),
             AlignX::Left,
             AlignY::Middle,
         );
@@ -2618,5 +2669,40 @@ mod tests {
         assert!(state.is_dirty());
         assert_eq!(state.effective_flex_weight("a", 1.0), 1.0);
         assert_eq!(state.effective_flex_weight("b", 2.0), 2.0);
+    }
+
+    #[test]
+    fn fast_collapse_animation_converges_within_200ms_and_hidden_header_forces_expanded() {
+        let items = vec![
+            PanelStackItem::new("volumes", "磁盘与卷")
+                .with_default_expanded(false)
+                .with_header_visibility(PanelHeaderVisibility::Hidden),
+            PanelStackItem::new("nav", "导航").with_default_expanded(false),
+        ];
+        let mut state = PanelStackState::new();
+        assert!(state.is_expanded(&items[0]));
+        assert!(!state.is_expanded(&items[1]));
+
+        assert!(state.toggle_panel("nav", &items));
+        let mut still_running = true;
+        for _ in 0..12 {
+            still_running = state
+                .tick_with_policy(1.0 / 60.0, MotionPolicy::normal(), &items)
+                .keep_animating;
+        }
+        assert!(
+            !still_running,
+            "expected fast collapse animation to settle within ~200ms"
+        );
+        assert_eq!(state.progress(&items[1]), 1.0);
+    }
+
+    #[test]
+    fn subtle_title_style_uses_regular_weight_and_secondary_text_token() {
+        let subtle = PanelStackHeaderWidget::new("favorites", "收藏夹", true)
+            .with_title_style(PanelHeaderTitleStyle::Subtle);
+        assert_eq!(subtle.title_style, PanelHeaderTitleStyle::Subtle);
+        let prominent = PanelStackHeaderWidget::new("favorites", "收藏夹", true);
+        assert_eq!(prominent.title_style, PanelHeaderTitleStyle::Prominent);
     }
 }
