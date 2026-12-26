@@ -1631,22 +1631,7 @@ pub struct MultiWindowConfig<A: Application> {
     pub gateway_extension: Option<GatewayExtensionCallback>,
 }
 
-impl<A: Application> Default for MultiWindowConfig<A> {
-    fn default() -> Self {
-        Self::new(WindowConfig::default())
-    }
-}
-
 impl<A: Application> MultiWindowConfig<A> {
-    /// 基于主窗口配置构造默认多窗口配置（过渡兼容入口，使用 `DesktopApp` 能力集）。
-    #[must_use]
-    pub fn new(primary_config: WindowConfig) -> Self {
-        Self::with_host_capabilities(
-            crate::host_capabilities::HostCapabilities::desktop_app(),
-            primary_config,
-        )
-    }
-
     /// 按显式 [`crate::host_capabilities::HostProfile`] 构造多窗口配置。
     #[must_use]
     pub fn with_host(
@@ -11298,19 +11283,7 @@ where
     run_multi_window_with_config(config, factory)
 }
 
-/// 启动多窗口共享设备应用的顶层入口函数（过渡兼容入口，默认 `DesktopApp`）。
-///
-/// # Errors
-/// 平台窗口创建或事件循环初始化失败时返回 [`PlatformError`]。
-pub fn run_multi_window<A, F>(primary_config: WindowConfig, factory: F) -> Result<(), PlatformError>
-where
-    A: Application + 'static,
-    F: MultiWindowFactory<A> + 'static,
-{
-    run_multi_window_with_config(MultiWindowConfig::new(primary_config), factory)
-}
-
-/// 使用 [`MultiWindowConfig`] 启动多窗口共享设备应用（支持 `on_window_created` 与 `on_before_render` 钩子）。
+/// 使用显式构造的 [`MultiWindowConfig`] 启动多窗口共享设备应用（支持 `on_window_created` 与 `on_before_render` 钩子）。
 ///
 /// # Errors
 /// 平台窗口创建或事件循环初始化失败时返回 [`PlatformError`]。
@@ -12703,20 +12676,21 @@ mod tests {
         let log_ref = Rc::clone(&log);
         let handles_ref = Rc::clone(&uploaded_handles);
 
-        let config = MultiWindowConfig::<TaggedApp>::new(primary_cfg.clone())
-            .with_on_before_render(move |id, runtime| {
-                let mut entries = log_ref.borrow_mut();
-                let seq = entries.len() as u32 + 1;
-                entries.push((id, seq));
-                let handle = runtime.asset_hub_mut().upload_external_rgba8(
-                    2,
-                    2,
-                    true,
-                    vec![255u8; 2 * 2 * 4],
-                );
-                handles_ref.borrow_mut().push((id, handle));
-                DirtyFlags::PAINT
-            });
+        let config = MultiWindowConfig::<TaggedApp>::with_host(
+            crate::host_capabilities::HostProfile::DesktopApp,
+            primary_cfg.clone(),
+        )
+        .with_on_before_render(move |id, runtime| {
+            let mut entries = log_ref.borrow_mut();
+            let seq = entries.len() as u32 + 1;
+            entries.push((id, seq));
+            let handle =
+                runtime
+                    .asset_hub_mut()
+                    .upload_external_rgba8(2, 2, true, vec![255u8; 2 * 2 * 4]);
+            handles_ref.borrow_mut().push((id, handle));
+            DirtyFlags::PAINT
+        });
         assert!(config.on_before_render.is_some());
 
         let mut coord =
@@ -12820,7 +12794,10 @@ mod tests {
     #[test]
     fn multi_window_without_on_before_render_preserves_default_behavior() {
         let cfg = WindowConfig::default().with_title("DefaultNoHook");
-        let config = MultiWindowConfig::<TaggedApp>::new(cfg.clone());
+        let config = MultiWindowConfig::<TaggedApp>::with_host(
+            crate::host_capabilities::HostProfile::DesktopApp,
+            cfg.clone(),
+        );
         assert!(config.on_before_render.is_none());
 
         let mut coord =
@@ -14718,11 +14695,14 @@ mod tests {
         let ui_ext: ExtensionCallback<TaggedApp> =
             Box::new(|_rt, method, _params| Ok(serde_json::json!({ "ui": method })));
 
-        let config = MultiWindowConfig::<TaggedApp>::new(primary_cfg.clone())
-            .with_control_plane_config(ctl_cfg)
-            .with_control_extension(ui_ext)
-            .with_custom_commands(vec![custom_cmd.clone()])
-            .with_gateway_extension(gw_ext);
+        let config = MultiWindowConfig::<TaggedApp>::with_host(
+            crate::host_capabilities::HostProfile::DesktopApp,
+            primary_cfg.clone(),
+        )
+        .with_control_plane_config(ctl_cfg)
+        .with_control_extension(ui_ext)
+        .with_custom_commands(vec![custom_cmd.clone()])
+        .with_gateway_extension(gw_ext);
 
         assert_eq!(config.control_plane_config.app_name, "mw-ctl-unit");
         assert!(config.control_extension.is_some());
@@ -16026,12 +16006,18 @@ mod tests {
 
     #[test]
     fn multi_window_config_with_pipeline_cache_path_stores_custom_path() {
-        let default_cfg = MultiWindowConfig::<TaggedApp>::default();
+        let default_cfg = MultiWindowConfig::<TaggedApp>::with_host(
+            crate::host_capabilities::HostProfile::DesktopApp,
+            WindowConfig::default(),
+        );
         assert!(default_cfg.pipeline_cache_path.is_none());
 
         let custom = std::path::PathBuf::from("custom_cache/vk_pipeline_cache.bin");
-        let cfg =
-            MultiWindowConfig::<TaggedApp>::default().with_pipeline_cache_path(custom.clone());
+        let cfg = MultiWindowConfig::<TaggedApp>::with_host(
+            crate::host_capabilities::HostProfile::DesktopApp,
+            WindowConfig::default(),
+        )
+        .with_pipeline_cache_path(custom.clone());
         assert_eq!(cfg.pipeline_cache_path, Some(custom));
     }
 
@@ -16332,10 +16318,13 @@ mod tests {
         let hook_calls = Arc::new(AtomicUsize::new(0));
         let hook_calls_clone = Arc::clone(&hook_calls);
 
-        let cfg =
-            MultiWindowConfig::<TaggedApp>::default().with_on_before_gpu_recovery(move || {
-                hook_calls_clone.fetch_add(1, Ordering::SeqCst);
-            });
+        let cfg = MultiWindowConfig::<TaggedApp>::with_host(
+            crate::host_capabilities::HostProfile::DesktopApp,
+            WindowConfig::default(),
+        )
+        .with_on_before_gpu_recovery(move || {
+            hook_calls_clone.fetch_add(1, Ordering::SeqCst);
+        });
         assert!(cfg.on_before_gpu_recovery.is_some());
 
         let mut coord = MultiWindowCoordinator::new(
@@ -16366,10 +16355,13 @@ mod tests {
         let hook_calls = Arc::new(AtomicUsize::new(0));
         let hook_calls_clone = Arc::clone(&hook_calls);
 
-        let cfg =
-            MultiWindowConfig::<TaggedApp>::default().with_on_before_gpu_recovery(move || {
-                hook_calls_clone.fetch_add(1, Ordering::SeqCst);
-            });
+        let cfg = MultiWindowConfig::<TaggedApp>::with_host(
+            crate::host_capabilities::HostProfile::DesktopApp,
+            WindowConfig::default(),
+        )
+        .with_on_before_gpu_recovery(move || {
+            hook_calls_clone.fetch_add(1, Ordering::SeqCst);
+        });
 
         let mut coord = MultiWindowCoordinator::new(
             WindowConfig::default(),

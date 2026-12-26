@@ -88,5 +88,5 @@ fn main() -> Result<(), PlatformError> {
         height: 600,
         ..Default::default()
     };
-    run_windowed(HeadlessAgentDemoApp, config)
+    run_windowed_with_host(HostProfile::DesktopApp, HeadlessAgentDemoApp, config)
 }

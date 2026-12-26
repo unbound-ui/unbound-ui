@@ -3015,10 +3015,13 @@ fn multi_window_coordinator_exposes_custom_commands_and_gateway_extension_over_h
         }
     });
 
-    let mw_cfg = MultiWindowConfig::<ControlTestApp>::new(primary_cfg.clone())
-        .with_control_plane_config(ctl_cfg)
-        .with_custom_commands(custom_cmds)
-        .with_gateway_extension(gw_ext);
+    let mw_cfg = MultiWindowConfig::<ControlTestApp>::with_host(
+        unbound_app::HostProfile::DesktopApp,
+        primary_cfg.clone(),
+    )
+    .with_control_plane_config(ctl_cfg)
+    .with_custom_commands(custom_cmds)
+    .with_gateway_extension(gw_ext);
 
     let mut coord =
         MultiWindowCoordinator::new(primary_cfg.clone(), |_id: WindowId, _: &WindowConfig| {

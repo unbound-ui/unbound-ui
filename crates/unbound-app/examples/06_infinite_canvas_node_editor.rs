@@ -121,5 +121,5 @@ fn main() -> Result<(), PlatformError> {
         height: 768,
         ..Default::default()
     };
-    run_windowed(CanvasApp, config)
+    run_windowed_with_host(HostProfile::DesktopApp, CanvasApp, config)
 }

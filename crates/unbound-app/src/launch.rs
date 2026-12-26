@@ -1,7 +1,7 @@
 //! 框架统一启动模式解析与保留参数剥离（ADR-0082）。
 //!
 //! 本模块提供无副作用的进程启动探测能力，使运行器（`run_multi_window_with_config`、
-//! `run_windowed_with_hooks`、`unbound_ui::run_app`）、崩溃处理（`crash`）以及上层业务 CLI
+//! `run_windowed_with_options`、`unbound_ui::run_app`）、崩溃处理（`crash`）以及上层业务 CLI
 //! 能够基于同一套「CLI 优先于环境变量」契约统一裁决窗口化与无头模式，并自动剥离框架保留旗标。
 
 /// 框架统一启动模式（ADR-0082）。

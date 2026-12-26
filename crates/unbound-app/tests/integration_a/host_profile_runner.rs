@@ -543,3 +543,227 @@ mod control_plane_host_profile_tests {
         let _ = std::fs::remove_dir_all(&runtime_dir);
     }
 }
+
+/// 端到端验证 `HostProfile::BareSurface` 未经显式覆写时的完整零桌面泄漏基线（Spec #2910 / #2918）：
+/// 1. 零桌面右键注入（普通只读文本右键不弹出内置复制菜单）；
+/// 2. 零桌面与调试快捷键拦截（`F6`、`F9`、`F12`、`Ctrl+F`、`Ctrl+Shift+P/I/C/O`、`Ctrl+=`、`Ctrl+0` 100% 透传）；
+/// 3. 零 `Ctrl+滚轮` 缩放与零 `ScaleOsd`；
+/// 4. 零外部拖拽 HUD；
+/// 5. 零 OLE 拖放注册与零默认无障碍装配（同时完整保留调用方 `decorations`）；
+/// 6. 零跨窗停靠（单窗与多窗运行器均不装配停靠能力）；
+/// 7. 零控制面监听（Release 常规启动 `Auto` 零监听，`Disabled` 不可被启动参数覆写）及 `CrashPreset::BareSurface` 预设契约。
+#[test]
+fn bare_surface_e2e_zero_desktop_leakage_matrix() {
+    use unbound_abi::{Dim, RawNodeDesc};
+    use unbound_app::crash::CrashPreset;
+    use unbound_app::{AppKey, AppRuntime, Modifiers};
+    use unbound_input::PointerButton;
+    use unbound_math::Vec2;
+    use unbound_text::TextStyle;
+
+    const ROOT_KEY: u64 = 0xB4E0_0001;
+    const HUD_TEXT_KEY: u64 = 0xB4E0_0002;
+
+    struct BareHudApp {
+        received_wheels: usize,
+        received_keys: usize,
+    }
+
+    impl Application for BareHudApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::Wheel { .. } => self.received_wheels += 1,
+                AppEvent::Key { pressed: true, .. } => self.received_keys += 1,
+                _ => {}
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                ROOT_KEY,
+                RawNodeDesc::container()
+                    .column()
+                    .width(Dim::px(800.0))
+                    .height(Dim::px(600.0)),
+                |root| {
+                    root.text(HUD_TEXT_KEY, "HUD Score 12345", TextStyle::default());
+                },
+            );
+        }
+    }
+
+    // 1. 单窗与多窗显式宿主配置：零 OLE 拖放、零默认无障碍、完整保留 decorations。
+    let raw_win_cfg = WindowConfig {
+        title: "Bare E2E".to_owned(),
+        decorations: true,
+        enable_file_drop: true,
+        enable_a11y: true,
+        ..WindowConfig::default()
+    };
+    let single_opts = WindowedRunOptions::new(
+        HostProfile::BareSurface,
+        raw_win_cfg.clone(),
+        BareHudApp {
+            received_wheels: 0,
+            received_keys: 0,
+        },
+    );
+    let resolved_single = single_opts.resolve_window_config();
+    assert!(
+        resolved_single.decorations,
+        "BareSurface must preserve caller decorations"
+    );
+    assert!(
+        !resolved_single.enable_file_drop,
+        "BareSurface must disable OLE/platform file drop registration by default"
+    );
+    assert!(
+        !resolved_single.enable_a11y,
+        "BareSurface must disable platform a11y bridge by default"
+    );
+
+    let multi_cfg =
+        MultiWindowConfig::<DummyHostApp>::with_host(HostProfile::BareSurface, raw_win_cfg.clone());
+    let resolved_multi = multi_cfg.resolve_primary_window_config();
+    assert!(resolved_multi.decorations);
+    assert!(!resolved_multi.enable_file_drop);
+    assert!(!resolved_multi.enable_a11y);
+
+    // 2. 运行器级零默认图标、零外部拖拽 HUD、零跨窗停靠。
+    let caps = HostProfile::BareSurface.capabilities();
+    let runner = WindowedRunner::with_host_capabilities(DummyHostApp, &resolved_single, caps);
+    assert!(!runner.has_app_icon());
+    assert!(!runner.host_capabilities().external_drag_hud);
+    assert!(!runner.host_capabilities().cross_window_docking);
+    assert!(!runner.host_capabilities().desktop_startup_warmup);
+
+    let vd = VirtualDesktopHarness::new_with_host(resolved_multi, caps, PureBareFactory);
+    let primary_id = vd.primary_window_id();
+    assert_eq!(
+        vd.coordinator().window_host_profile(primary_id),
+        Some(HostProfile::BareSurface)
+    );
+    assert_eq!(
+        vd.coordinator().window_has_app_icon(primary_id),
+        Some(false)
+    );
+    assert!(
+        !vd.coordinator()
+            .window_host_capabilities(primary_id)
+            .expect("primary caps")
+            .cross_window_docking
+    );
+
+    // 3. 运行时端到端输入、右键、缩放与外部拖拽 HUD 零泄漏验证。
+    let mut rt = AppRuntime::with_host_capabilities(
+        BareHudApp {
+            received_wheels: 0,
+            received_keys: 0,
+        },
+        Vec2::new(800.0, 600.0),
+        caps,
+    );
+    let _ = rt.frame(0.016);
+
+    // 3a. 零桌面右键注入（普通只读文本右键不弹出复制兜底菜单）。
+    let hud_rect = rt.widget_rect(HUD_TEXT_KEY).expect("HUD text rect");
+    let pos = hud_rect.center();
+    rt.pointer_move(pos);
+    let _ = rt.pointer_down(pos, PointerButton::Right);
+    let _ = rt.pointer_up(pos, PointerButton::Right);
+    let _ = rt.frame(0.016);
+    assert!(
+        rt.builtin_text_context_menu_item_rect(0).is_none(),
+        "BareSurface must not open desktop copy fallback menu on plain HUD text"
+    );
+
+    // 3b. 零 Ctrl+滚轮缩放与零 ScaleOsd。
+    assert!(!rt.context().scale_osd_config().enabled);
+    assert!(!rt.context().scale_osd_config().ctrl_wheel_zoom);
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    };
+    let ctrl_shift = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Modifiers::default()
+    };
+    rt.set_modifiers(ctrl);
+    let (_, wheel_consumed) = rt.wheel_consumed(Vec2::new(400.0, 300.0), Vec2::new(0.0, 1.0));
+    assert!(!wheel_consumed, "BareSurface Ctrl+Wheel must pass through");
+    assert!((rt.context().ui_scale() - 1.0).abs() < f32::EPSILON);
+    rt.set_modifiers(Modifiers::default());
+
+    // 3c. 零外部拖拽 HUD 与零跨窗停靠准入。
+    assert!(rt.active_managed_external_drag_hud_spec().is_none());
+    assert!(!rt.dock_drop_enabled());
+    assert!(!rt.runtime_accepts_dock_drop());
+
+    // 3d. 零桌面与调试快捷键拦截（100% 透传）。
+    let desktop_and_debug_probes = [
+        (AppKey::F(6), Modifiers::default()),
+        (AppKey::F(9), Modifiers::default()),
+        (AppKey::F(12), Modifiers::default()),
+        (AppKey::Character('f'), ctrl),
+        (AppKey::Character('='), ctrl),
+        (AppKey::Character('0'), ctrl),
+        (AppKey::Character('p'), ctrl_shift),
+        (AppKey::Character('i'), ctrl_shift),
+        (AppKey::Character('c'), ctrl_shift),
+        (AppKey::Character('o'), ctrl_shift),
+    ];
+    for (key, mods) in desktop_and_debug_probes {
+        let (_, consumed) = rt.key_with_repeat_consumed(key, true, mods, false);
+        assert!(
+            !consumed,
+            "BareSurface default must not intercept {key:?} ({mods:?})"
+        );
+    }
+
+    // 4. 零控制面监听基线（Release 常规启动零监听，Disabled 不可被启动参数覆写）。
+    let empty_args = vec!["bare-host".to_owned()];
+    let ctl_args = vec!["bare-host".to_owned(), "--ctl".to_owned()];
+    let normal_launch = LaunchOptions::default();
+    let headless_launch = LaunchOptions {
+        mode: LaunchMode::HeadlessUi,
+        ctl: true,
+        ..LaunchOptions::default()
+    };
+    assert!(
+        !caps.resolve_control_plane_enabled(false, normal_launch, &empty_args, None, None),
+        "BareSurface Release normal launch must not listen on control plane"
+    );
+    let locked_down = caps
+        .with_allow_headless_routing(false)
+        .with_control_plane_policy(ControlPlanePolicy::Disabled);
+    assert!(!locked_down.effective_headless_routing(headless_launch));
+    assert!(
+        !locked_down.resolve_control_plane_enabled(
+            true,
+            headless_launch,
+            &ctl_args,
+            Some("1"),
+            Some("1")
+        ),
+        "ControlPlanePolicy::Disabled must never be overridden by flags or env"
+    );
+
+    // 5. CrashPreset::BareSurface 默认关闭交互弹窗、剪贴板、全内存转储与看门狗，保留原生崩溃守卫。
+    let crash_policy = CrashPreset::BareSurface.default_policy();
+    assert!(!crash_policy.interactive_dialog);
+    assert!(!crash_policy.copy_to_clipboard);
+    assert!(!crash_policy.include_full_memory_dump);
+    assert!(crash_policy.native_guard);
+    assert!(crash_policy.watchdog_threshold.is_none());
+}

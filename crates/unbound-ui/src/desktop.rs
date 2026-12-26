@@ -1053,7 +1053,7 @@ fn run_app_headless<A: UnboundApp>(
 ) -> Result<(), String> {
     if launch.offscreen && !launch.is_service() {
         return Err(
-            "unbound-ui Facade run_app does not support --offscreen Vulkan rendering yet; use unbound_app::run_multi_window_with_config or omit --offscreen"
+            "unbound-ui Facade run_app does not support --offscreen Vulkan rendering yet; use unbound_app::run_multi_window_with_host_config or omit --offscreen"
                 .to_owned(),
         );
     }
