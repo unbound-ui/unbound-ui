@@ -413,7 +413,7 @@ clippy-changed *ARGS:
 clippy-changed *ARGS:
     @python3 scripts/diff_scoped_check.py clippy-changed {{ARGS}}
 
-# 覆盖框架 gate-check：在语言守卫之外同步校验清单文档、矢量描边、集成测试单二进制布局、弹窗自适应高度与快捷键静态防回潮门禁
+# 覆盖框架 gate-check：在注释与提交门禁之外同步校验清单文档、矢量描边、集成测试单二进制布局、弹窗自适应高度与快捷键静态防回潮门禁
 gate-check:
     @pengj-templates-cli gate check
     @just check-no-dot-stamping
